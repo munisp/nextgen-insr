@@ -390,6 +390,8 @@ import { memberRenewalsRouter } from "./routers/memberRenewals";
 import { memberEndorsementsRouter } from "./routers/memberEndorsements";
 import { memberQuotesRouter } from "./routers/memberQuotes";
 import { actuarialRatesAdminRouter } from "./routers/actuarialRatesAdmin";
+import { actuaryRouter } from "./routers/actuary";
+import { actuaryAdminRouter } from "./routers/actuaryAdmin";
 import { memberOnboardingRouter } from "./routers/memberOnboarding";
 import { memberFeedbackRouter } from "./routers/memberFeedback";
 import { memberPhoneRouter } from "./routers/memberPhone";
@@ -1326,6 +1328,22 @@ export const appRouter = router({
   // active filed rates; quote-path rewiring is stage A1b.
   // Router count 490 -> 491.
   actuarialRatesAdmin: actuarialRatesAdminRouter,
+  // 2026-11-29 (C6 port, closes T-C5-1): W34-D actuary engine surface ported
+  // from the deleted insureportal/ tree. `actuary` = read/quote surface
+  // (rateQuote/reserveEstimate/capitalReport/adequacyMonitor/accumulationMap/
+  // referrals), `actuaryAdmin` = actuary_admin-gated lifecycle surface
+  // (upsertRateVersion/approveRun/upsertAssumptionSet/manageReferralRules),
+  // both behind the fail-closed Permify guard in
+  // server/routers/actuaryRoleGuard.ts. Relationship to actuarialRatesAdmin
+  // (disjoint tables, dual-registry — documented, not drift) is in the
+  // actuaryAdmin.ts header. Router FILE count 506 -> 508, measured via
+  // ls server/routers/*.ts | grep -v '\.test\.' | wc -l (sprint95's honest
+  // count; the historical "Router count N" comments above use an older,
+  // drifted metric — 542 keys are registered at this head, measured by
+  // counting top-level appRouter entries — so this note cites only the
+  // measured file count).
+  actuary: actuaryRouter,
+  actuaryAdmin: actuaryAdminRouter,
 });
 
 export type AppRouter = typeof appRouter;

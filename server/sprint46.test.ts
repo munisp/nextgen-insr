@@ -409,7 +409,20 @@ describe("Sprint 46: Data Integrity", () => {
     // Honest-count drift, not a weakening — the gate still counts
     // information_schema at runtime; if the measured number differs, the
     // measured number wins. 282 + 1 = 283.
-    expect(stats.totalTables).toBe(283);
+    // 2026-11-29 (C6 port, closes T-C5-1): +12 tables act_* from migration
+    // 0096_actuary_engine.sql — the W34-D actuary schema section ported
+    // verbatim into drizzle/schema.ts from the deleted insureportal/ tree
+    // (commit f959477b): act_product_lines, act_rate_versions,
+    // act_rating_tables, act_assumption_sets, act_reserve_runs,
+    // act_capital_runs, act_referrals, act_referral_rules,
+    // act_exposure_limits, act_accumulation_cells, act_adequacy_alerts,
+    // act_model_registry. The two sibling actuarial_reserves/actuarial_tables
+    // predate this port and are NOT part of the +12. Measured 295 against
+    // PGlite 2026-11-29 after `drizzle-kit push` of the full root schema
+    // (BASE TABLE, current schema — this gate's runtime information_schema
+    // count). Honest-count drift, not a weakening; measured number wins.
+    // 283 + 12 = 295.
+    expect(stats.totalTables).toBe(295);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

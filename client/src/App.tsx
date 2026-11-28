@@ -56,6 +56,17 @@ const SupervisorDashboard = lazy(() => import("./pages/SupervisorDashboard"));
 // ─── Insurance Role Dashboards ───────────────────────────────────────────────
 const UnderwriterDashboard = lazy(() => import("./pages/UnderwriterDashboard"));
 const ActuaryDashboard = lazy(() => import("./pages/ActuaryDashboard"));
+// ─── W34-D Actuary Engine portal pages ─────────────────────────────────────
+// 2026-11-29 (C6 port, closes T-C5-1): ported from the deleted insureportal/
+// tree (commit f959477b). Feature-flag gated (VITE_ACTUARY_ENGINE — see
+// client/src/pages/actuary/featureFlag.ts); the flag renders an honest
+// disabled state, never fabricated data.
+const ActuaryEngineDashboard = lazy(() => import("./pages/actuary/Dashboard"));
+const ActuaryEngineAdequacy = lazy(() => import("./pages/actuary/Adequacy"));
+const ActuaryEngineCapital = lazy(() => import("./pages/actuary/Capital"));
+const ActuaryEngineTriangles = lazy(() => import("./pages/actuary/Triangles"));
+const ActuaryEngineReferrals = lazy(() => import("./pages/actuary/Referrals"));
+const ActuaryEngineRateAdmin = lazy(() => import("./pages/actuary/RateAdmin"));
 const ClaimsDashboard = lazy(() => import("./pages/ClaimsDashboard"));
 const BrokerDashboard = lazy(() => import("./pages/BrokerDashboard"));
 const PolicyholderDashboard = lazy(() => import("./pages/PolicyholderDashboard"));
@@ -2294,6 +2305,26 @@ function AuthenticatedApp() {
         </Route>
         <Route path="/actuary-dashboard">
           <Suspense fallback={<SkeletonDashboard />}><ActuaryDashboard /></Suspense>
+        </Route>
+        {/* ─── W34-D Actuary Engine portal (2026-11-29 C6 port, closes
+             T-C5-1; feature-flagged — see actuary/ActuaryFeatureGate) ──── */}
+        <Route path="/actuary-engine">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineDashboard /></Suspense>
+        </Route>
+        <Route path="/actuary-engine/adequacy">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineAdequacy /></Suspense>
+        </Route>
+        <Route path="/actuary-engine/capital">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineCapital /></Suspense>
+        </Route>
+        <Route path="/actuary-engine/triangles">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineTriangles /></Suspense>
+        </Route>
+        <Route path="/actuary-engine/referrals">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineReferrals /></Suspense>
+        </Route>
+        <Route path="/actuary-engine/rate-admin">
+          <Suspense fallback={<SkeletonDashboard />}><ActuaryEngineRateAdmin /></Suspense>
         </Route>
         <Route path="/claims-dashboard">
           <Suspense fallback={<SkeletonDashboard />}><ClaimsDashboard /></Suspense>
