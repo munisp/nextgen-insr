@@ -135,8 +135,16 @@ describe("Sprint 95: Router Implementation", () => {
   // PG-count rate limit, no image persistence, no funds writes, no new
   // tables). 498 + 1 = 499, measured via
   // ls server/routers/*.ts | grep -v .test.
-  it("should have 499 router files", () => {
-    expect(routerFiles.length).toBe(499);
+  // 2026-11-28 (C3 insureportal port): +7 new router files, all from the
+  // DECON-excluded port set — insuranceCart.ts, insuranceCatalog.ts,
+  // naicomCompliance.ts, nigeriaPaymentRails.ts, policyOrders.ts,
+  // posFirmwareOTA.ts, posTerminalFleet.ts. (The C3 staged set also touched
+  // pensionCollection.ts and savingsProducts.ts, but those files already
+  // existed pre-port — extensions, not additions.) Honest-count drift, not
+  // a weakening: 499 + 7 = 506, measured via
+  // ls server/routers/*.ts | grep -v .test.
+  it("should have 506 router files", () => {
+    expect(routerFiles.length).toBe(506);
   });
 
   it("should have zero empty routers (router({}))", () => {
