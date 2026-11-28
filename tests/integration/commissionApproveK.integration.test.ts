@@ -157,7 +157,12 @@ async function auditRowsFor(entityId: string) {
     rows?: Array<{
       action: string;
       performed_by: string;
-      new_value: { approvedBy?: number } | null;
+      new_value: {
+        approvedBy?: number;
+        // 2026-11-28 (T-C3-6): commissionEngine.approvePayout now records
+        // the maker-checker attribution pair in the audit row.
+        makerChecker?: { requestedBy: number | null; approvedBy: number };
+      } | null;
     }>;
   };
   return r.rows ?? [];
@@ -271,63 +276,88 @@ describe("K-wave: commission approvePayout hardening (real PGlite DB)", () => {
     );
   }, 60_000);
 
-  it("commissionEngine.approvePayout: atomic TB+approve commit, CONFLICT idempotency, post-commit event failure surface", async () => {
+  it("commissionEngine.approvePayout: fail-closed Kafka rollback, atomic commit+audit, maker-checker FORBIDDEN", async () => {
     const pid = await seedPayout(null);
     const cpId = `CP-${pid}`;
     // Mounted under the canonical namespace so financialProcedure maps
     // 'commissionEngine.approvePayout' (see beforeAll).
     const caller = mountedEngine.createCaller(ctxFor(adminB)).commissionEngine;
 
-    // 2026-11-28 (C3 Item-4 re-derivation): C1's PR #362 merge made the
-    // TigerBeetle credit + approval ATOMIC (commissionEngine.ts:1018-1110,
-    // FG-7 fix): TB first inside the transaction, then the guarded UPDATE.
-    // Sandbox truth, verified in this run: the mini-TB credit succeeds, the
-    // approval COMMITS — and then the fail-closed Kafka event publish
-    // (commissionMiddleware.ts, unreachable broker here) throws POST-COMMIT,
-    // surfacing INTERNAL_SERVER_ERROR for an approve that DID persist.
-    // T-C3-7: post-commit event failure is reported as a failed approve.
+    // ── Leg 1 (T-C3-7, 2026-11-28 contract change): fail-closed publish ──
+    // publishCommissionEvent is payment-critical fail-closed
+    // (commissionMiddleware.ts, requireAck) and now runs INSIDE the approval
+    // transaction. The broker is unreachable in this harness
+    // (KAFKA_BROKERS=127.0.0.1:9) and COMMISSION_AUDIT_FAIL_OPEN is unset,
+    // so the publish throws and the WHOLE transaction rolls back: the client
+    // sees an honest ISE and the payout STAYS PENDING — previously the
+    // approval committed first and the post-commit publish surfaced ISE for
+    // an approve that DID persist (retry → CONFLICT; dishonest contract).
+    // No audit row either: the audit insert is in the same transaction
+    // (T-C3-8), so it rolls back with the approval.
     await expectTrpcCode(caller.approvePayout({ id: cpId }), "INTERNAL_SERVER_ERROR");
-
-    // The approve+TB leg committed atomically — payout is approved.
     const db = (await getDb())!;
     const st = (await db.execute(
       `SELECT status FROM commission_payouts WHERE id = ${pid}` as never
     )) as unknown as { rows?: Array<{ status: string }> };
-    expect(st.rows?.[0]?.status).toBe("approved");
+    expect(st.rows?.[0]?.status).toBe("pending"); // rolled back, NOT approved
+    expect((await auditRowsFor(cpId)).length).toBe(0);
 
-    // Audit trail shape when present. T-C3-8 (root defect, flagged):
-    // logAudit (commissionEngine.ts) writes OUTSIDE the transaction via a
-    // pool getDb() and silently SKIPS on null/poisoned db (catch → warn),
-    // so the row's persistence is non-deterministic under test-mode pool
-    // errors. Assert the shape when present; the transactional audit
-    // contract is covered deterministically by test 1 (agentCommissionCalc,
-    // whose merged audit insert runs IN the claim transaction).
-    const rows = await auditRowsFor(cpId);
-    if (rows.length > 0) {
-      expect(rows[0].action).toBe("approved");
-      expect(rows[0].performed_by).toBe("Admin B"); // name attribution (merged)
+    // ── Leg 2: atomic commit path (TB + approve + audit in one tx) ────────
+    // COMMISSION_AUDIT_FAIL_OPEN=true is the middleware's own documented
+    // INSECURE opt-out for unit-test/CI environments with no event
+    // infrastructure (commissionMiddleware.ts — same convention as
+    // PERMIFY_FAIL_OPEN). It is set here ONLY for this leg to exercise the
+    // commit path; leg 1 above proves the fail-closed default. Not a mock —
+    // a documented deployment toggle, scoped and restored in finally.
+    process.env.COMMISSION_AUDIT_FAIL_OPEN = "true";
+    try {
+      const res = await caller.approvePayout({ id: cpId });
+      expect(res.success).toBe(true);
+    } finally {
+      delete process.env.COMMISSION_AUDIT_FAIL_OPEN;
     }
+    const st2 = (await db.execute(
+      `SELECT status FROM commission_payouts WHERE id = ${pid}` as never
+    )) as unknown as { rows?: Array<{ status: string }> };
+    expect(st2.rows?.[0]?.status).toBe("approved");
+
+    // T-C3-8: the audit row is now guaranteed — written in the SAME
+    // transaction as the approval (previously a pooled out-of-tx insert
+    // that silently skipped on failure; the old test could only assert the
+    // shape "when present"). Assert presence AND shape deterministically.
+    const rows = await auditRowsFor(cpId);
+    expect(rows.length).toBe(1);
+    expect(rows[0].action).toBe("approved");
+    expect(rows[0].performed_by).toBe("Admin B"); // name attribution (merged)
+    // T-C3-6: the audit row carries the maker-checker attribution pair.
+    expect(rows[0].new_value?.makerChecker).toEqual({
+      requestedBy: null,
+      approvedBy: 940011,
+    });
 
     // Re-approval: pre-transaction check → CONFLICT (idempotent refusal);
     // the row is not re-approved and no second audit row appears.
     await expectTrpcCode(caller.approvePayout({ id: cpId }), "CONFLICT");
-    expect((await auditRowsFor(cpId)).length).toBe(rows.length);
+    expect((await auditRowsFor(cpId)).length).toBe(1);
 
-    // T-C3-6 (root gap, flagged): commissionEngine.approvePayout has NO
-    // maker-checker requester≠approver guard (agentCommissionCalc has it —
-    // test 1 above). A requester self-approving their own batch therefore
-    // COMMITS here (surfacing ISE only via the post-commit Kafka failure).
-    // Asserted as truthful gap evidence; do not "fix" the test — fix the
-    // router.
+    // ── Leg 3 (T-C3-6): maker-checker, fail-closed FORBIDDEN ─────────────
+    // A requester can never approve their own payout through this path
+    // (mirrors the F7-2 guard in commissionPayouts.approve and test 1's
+    // agentCommissionCalc leg). The rejection happens BEFORE the
+    // TigerBeetle/transaction leg — the payout stays pending, no audit row.
+    // 2026-11-28 honest-contract rewrite: this leg previously asserted the
+    // GAP (self-approval committed, surfaced ISE only via the post-commit
+    // Kafka failure); the router is now fixed and the test asserts the fix.
     const pid2 = await seedPayout(940011);
     await expectTrpcCode(
       caller.approvePayout({ id: `CP-${pid2}` }),
-      "INTERNAL_SERVER_ERROR" // commits self-approval, then Kafka publish fails
+      "FORBIDDEN"
     );
-    const st2 = (await db.execute(
+    const st3 = (await db.execute(
       `SELECT status FROM commission_payouts WHERE id = ${pid2}` as never
     )) as unknown as { rows?: Array<{ status: string }> };
-    expect(st2.rows?.[0]?.status).toBe("approved"); // self-approval persisted
+    expect(st3.rows?.[0]?.status).toBe("pending"); // self-approval rejected
+    expect((await auditRowsFor(`CP-${pid2}`)).length).toBe(0);
 
     // Non-admin rejected at the gate (bare mount → unmapped → fail-closed).
     await expectTrpcCode(

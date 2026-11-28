@@ -43,6 +43,14 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=3072
 
+      # 2026-11-28 (C4b, merge-plan §4 decision 1): the insureportal parse
+      # sweep is retargeted onto the unified root tree as
+      # scripts/check-parse.mjs (HARD fail, no ratchet — the W22-B
+      # SyntaxError class). Root tsc does not cover drizzle/ or tests/, so
+      # this sweep closes that hole on every PR.
+      - name: Parse/bundle gate (hard fail on any parse error)
+        run: node scripts/check-parse.mjs
+
       - name: Build frontend with Vite
         run: pnpm build
 

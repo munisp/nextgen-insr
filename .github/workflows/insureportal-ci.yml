@@ -18,8 +18,12 @@ on:
     paths:
       - 'insureportal/**'
       - 'scripts/check-insureportal-parse.mjs'
-      - 'scripts/check-insureportal-tsc-baseline.mjs'
-      - 'scripts/insureportal-tsc-baseline.json'
+      # 2026-11-28 (C4b, merge-plan §4): the ip tsc gate is RETIRED (see the
+      # gates job below) — its scripts remain on disk marked for C5 deletion
+      # but no longer gate CI, so they are removed from the trigger paths.
+      # The retargeted root sweep is triggered here too so changes to it are
+      # exercised on PRs that also touch insureportal/**.
+      - 'scripts/check-parse.mjs'
       - '.github/workflows/insureportal-ci.yml'
 
 env:
@@ -54,14 +58,17 @@ jobs:
       - name: Parse/bundle gate (hard fail on any parse error)
         run: node scripts/check-insureportal-parse.mjs
 
-      # Ratchet gate: `tsc --noEmit` error count must not exceed the
-      # MEASURED baseline in scripts/insureportal-tsc-baseline.json
-      # (1345 on 2026-11-26 (W23) — real pre-existing debt, deliberately
-      # not fixed here). The baseline may only shrink.
-      - name: Typecheck (error-count ratchet)
-        run: node scripts/check-insureportal-tsc-baseline.mjs
-        env:
-          NODE_OPTIONS: --max-old-space-size=3072
+      # 2026-11-28 (C4b, merge-plan §4 decision 2): the insureportal tsc
+      # ratchet gate is RETIRED. Its baseline reached 0 errors (W32-final)
+      # and every ported file now typechecks under the ROOT ratchet
+      # (scripts/tsc-baseline.json, baseline 0, hard-gated in ci.yml's
+      # node-quality and typecheck jobs), so the ip gate's remaining scope
+      # is the fully-ported, frozen pre-deletion tree that C5 deletes. The
+      # gate scripts (scripts/check-insureportal-tsc-baseline.mjs +
+      # scripts/insureportal-tsc-baseline.json) stay on disk — marked for
+      # deletion in C5 — but no longer run in CI.
+      - name: Retired gate marker (ip tsc ratchet moved to root)
+        run: echo "insureportal tsc ratchet retired 2026-11-28 (C4b); root tsc ratchet (0) absorbs it — merge-plan §4 decision 2"
 
       # 2026-11-27 (W25): hard build gate. Before the W25 T1 port, the
       # client build could not succeed at all — 309 files imported
