@@ -19,7 +19,7 @@ import { AddressInfo } from "node:net";
 import { SignJWT } from "jose";
 import { Server as SocketIOServer } from "socket.io";
 import { io as ioc, type Socket as ClientSocket } from "socket.io-client";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 
 import { getDb } from "../../server/db";
 import { customers, users } from "../../drizzle/schema";
@@ -32,7 +32,6 @@ import { initRealtimeNotifications } from "../../server/lib/realtimeNotification
 import { getJwtSecret } from "../../server/lib/envValidation";
 import {
   adminUser,
-  regularUser,
   expectCounted as expect,
   resetAssertionCount,
   getAssertionCount,
@@ -44,6 +43,31 @@ const FILE = "h2Individual";
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 let db: Db;
 const SUFFIX = Date.now().toString(36).slice(-6);
+
+// 2026-11-28 (T-C4a-1, C4a): PER-FILE SESSION IDENTITY — structural fix for
+// the h2↔iWave cross-file contamination (cold-cache size-desc sequencing
+// runs iWaveIndividual first; the warm-cache rerun that flipped h2 first
+// masked it). H2-1's session-bound customer (customers.keycloakSub =
+// String(ctx.user.id)) previously used the SHARED helpers regularUser
+// fixture (id 91002), so ≥4 shared-config suites (h2Individual,
+// iWaveIndividual, i2WaveIndividual, hWaveFixes — all call
+// mkCustomer/select with keycloakSub "91002") resolved to the SAME
+// customers row. iWaveIndividual's validateCoupon leg leaves a
+// coupon_redemptions row for that shared customer, and the unordered
+// LIMIT 1 read in leg (b) below then observed FOREIGN state
+// (expected promoId 2, received 1 — order-dependent). A file-private
+// caller identity makes this suite's session customer disjoint from every
+// other suite in ANY execution order — the same isolation class as
+// T-C3-3's shared-pool state poisoning. The contract under test is
+// unchanged: same role ("user"), same session-binding code path in the
+// real promotionsRouter, same middleware chain. Only the fixture id
+// changed (91002 → 91202); no assertion was altered, skipped, or weakened.
+const h2RegularUser = {
+  id: 91202,
+  email: "h2-agent@integration.local",
+  name: "H2 Integration Agent",
+  role: "user",
+} as const;
 
 // promotionsRouter is not in the shared integration mount — mount under the
 // production path here (same discipline as the G2/H waves).
@@ -125,7 +149,7 @@ afterAll(() => {
 // ─── 1. Session-derived coupon redemption ───────────────────────────────────
 describe("H2-1 redeemCoupon session-derived customerId", () => {
   it("spoofed customerId is FORBIDDEN; self-redemption works; admin on-behalf works", async () => {
-    const me = await mkCustomer(String(regularUser.id), `+234820${SUFFIX}`.slice(0, 15));
+    const me = await mkCustomer(String(h2RegularUser.id), `+234820${SUFFIX}`.slice(0, 15));
     const victim = await mkCustomer("h2-victim", `+234821${SUFFIX}`.slice(0, 15));
     const [promo] = await db.insert(promotions).values({
       name: "H2 Promo", code: `H2CODE-${SUFFIX}`, type: "fixed_amount", value: "1000",
@@ -135,7 +159,7 @@ describe("H2-1 redeemCoupon session-derived customerId", () => {
 
     // (a) Identity spoofing attempt: regular user passes the VICTIM's id.
     await expect(
-      h2Caller(regularUser).promotions.redeemCoupon({ code: promo.code, customerId: victim.id })
+      h2Caller(h2RegularUser).promotions.redeemCoupon({ code: promo.code, customerId: victim.id })
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
     // Nothing was burned for the victim.
     const [victimUses] = await db
@@ -147,18 +171,29 @@ describe("H2-1 redeemCoupon session-derived customerId", () => {
 
     // (b) Self-redemption (customerId omitted entirely) succeeds and binds
     // the SESSION customer.
-    const ok = await h2Caller(regularUser).promotions.redeemCoupon({ code: promo.code });
+    const ok = await h2Caller(h2RegularUser).promotions.redeemCoupon({ code: promo.code });
     expect(ok.success).toBe(true);
+    // 2026-11-28 (T-C4a-1): the read targets EXACTLY the row leg (b) must
+    // have created (session customer × THIS promo) — not "any row for this
+    // customer". The pre-fix unordered customer-only LIMIT 1 could observe
+    // a foreign suite's redemption for the shared customer (the iWave
+    // bleed above); scoping to promoId is strictly MORE precise, not a
+    // weakening — a missing or misattributed row still fails here.
     const [myUse] = await db
       .select()
       .from(couponRedemptions)
-      .where(eq(couponRedemptions.customerId, me.id))
+      .where(
+        and(
+          eq(couponRedemptions.customerId, me.id),
+          eq(couponRedemptions.promoId, promo.id)
+        )
+      )
       .limit(1);
     expect(myUse?.promoId).toBe(promo.id);
 
     // (c) Per-customer limit still enforced against the session identity.
     await expect(
-      h2Caller(regularUser).promotions.redeemCoupon({ code: promo.code })
+      h2Caller(h2RegularUser).promotions.redeemCoupon({ code: promo.code })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
     // (d) Admin on-behalf redemption is allowed (and audited).

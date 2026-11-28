@@ -5604,6 +5604,30 @@ export * from "./schema.additions";
 // file or schema.additions.ts (verified 2026-09-19).
 export * from "./schema.innovations";
 
+// ─── Loyalty points ledger (definition in insurance-extended-schema.ts) ──────
+// 2026-11-28 (T-C3-4, C4a): loyalty_transactions is written in production by
+// promotions.ts earnPoints (:422), redeemPoints (:511) and applyReferral
+// (:628/:634), but its pgTable definition lived ONLY in the
+// insurance-extended-schema.ts sidecar, which the canonical schema chain
+// (this file — the path drizzle.config.ts reads) never exported. No
+// migration created the table either, so drizzle-kit push targets
+// (integration PGlite, rehearsal, preview) lacked it and every ledger
+// insert failed with 42P01 (relation "loyalty_transactions" does not
+// exist). Re-exported here following the same sidecar re-export pattern as
+// schema.additions/schema.innovations above; paired with migration
+// drizzle/0095_loyalty_transactions.sql (hand-authored transcription of the
+// sidecar definition, as with 0093). SELECTIVE export on purpose: the
+// sibling sidecar tables (promotions, loyalty_accounts, coupon_redemptions)
+// are tracked separately — exporting them here would change the measured
+// sprint46 information_schema count by more than this fix's +1. No name
+// collisions with this file, schema.additions.ts or schema.innovations.ts
+// (verified 2026-11-28: only LoyaltyHistory/loyalty_history exist here).
+export { loyaltyTransactions } from "./insurance-extended-schema";
+export type {
+  LoyaltyTransaction,
+  InsertLoyaltyTransaction,
+} from "./insurance-extended-schema";
+
 // ─── Wave F2 insurance audit fixes (append-only) ────────────────────────────
 // 1:1 lifecycle extension for `policies` (INS-1/8/9): lapse/expiry sweep state,
 // grace-period configuration, arrears ledger, and waiting-period reset on

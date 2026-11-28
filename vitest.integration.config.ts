@@ -35,10 +35,13 @@ export default defineConfig({
     // end), which is incompatible with this config's shared single-fork module
     // state (a pool error poisons server/db's cached error for every later
     // file). The isolated config gives each ported file a fresh fork.
+    // 2026-11-28 (T-C3-4): tc34LoyaltyTransactions follows the same per-suite
+    // PGlite respawn harness and is excluded here for the same reason.
     exclude: [
       "tests/integration/commissionApproveK.integration.test.ts",
       "tests/integration/disputeResolutionW31.integration.test.ts",
       "tests/integration/merchantPayoutH2.integration.test.ts",
+      "tests/integration/tc34LoyaltyTransactions.integration.test.ts",
       "tests/integration/w29Analytics.integration.test.ts",
       "tests/integration/w30SavingsPension.integration.test.ts",
       "tests/integration/w31FloatStatsReplenishment.integration.test.ts",
