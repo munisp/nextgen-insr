@@ -67,6 +67,40 @@ jobs:
           # contract and e2e jobs).
           REDIS_URL: redis://localhost:6379
 
+  # 2026-11-28 (C4b, merge-plan §4 decision 3 + R8): the 11 per-suite-PGlite
+  # ported integration suites (10 insureportal-ported + tc34) run under
+  # vitest.integration.isolated.config.ts — which NO CI job previously
+  # invoked (verified by grep: no workflow or npm script referenced it;
+  # the `integration` job above runs vitest.integration.config.ts, whose
+  # exclude list covers exactly these files). This job closes that silent
+  # coverage gap. No PGlite scratch-install block is needed: the root
+  # pnpm-lock already carries the proven pair (@electric-sql/pglite 0.5.4 +
+  # pglite-socket 0.2.7, resolved against 0.5.4), so decision 3's
+  # "if needed" clause is satisfied by the root install. Each suite spawns
+  # its OWN PGlite wire server, so no postgres/redis services are required.
+  integration-ported:
+    name: Ported PGlite Integration Suites (isolated)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run ported integration suites (isolated forks, per-suite PGlite)
+        run: npx vitest run --config vitest.integration.isolated.config.ts
+
   e2e:
     runs-on: ubuntu-24.04  # 2026-11-26 (W22): pinned from ubuntu-latest (rolling to ubuntu-26.04 — W15 failure class); no apt-installed packages in this job, safe on noble
 

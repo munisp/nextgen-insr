@@ -61,7 +61,7 @@
 // 13. Open Source — Drizzle ORM, tRPC, Zod
 // ─────────────────────────────────────────────────────────────────────────────
 import { TRPCError } from "@trpc/server";
-import { eq, ne, desc, and, count, sql, gte, lte } from "drizzle-orm";
+import { eq, ne, desc, and, or, isNull, count, sql, gte, lte } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -308,7 +308,24 @@ async function ensureDefaults() {
 const defaultsReady: Promise<void> = ensureDefaults();
 
 // ── Audit helper ────────────────────────────────────────────────────────────
+// 2026-11-28 (T-C3-8, NAICOM audit integrity): this helper previously
+// re-acquired the POOLED connection via getDb() and inserted OUTSIDE the
+// caller's transaction, and swallowed every failure (null/noop db → silent
+// return; insert error → catch → logger.warn). Under pool churn the audit
+// row silently vanished while the mutation committed — non-deterministic
+// compliance audit loss. The caller's transaction executor is now a REQUIRED
+// first parameter and insert errors PROPAGATE (fail-closed: a failed audit
+// insert rolls the mutation back with it). Every mutation callsite in this
+// router wraps its write + audit in db.transaction(...) and passes tx.
+// The executor type is structural (method syntax, no `any`) so both the
+// pooled db handle and a drizzle transaction handle satisfy it.
+type AuditExecutor = {
+  insert(table: typeof commissionAuditTrail): {
+    values(values: Record<string, unknown>): PromiseLike<unknown>;
+  };
+};
 async function logAudit(
+  tx: AuditExecutor,
   entityType: string,
   entityId: string,
   action: string,
@@ -317,23 +334,20 @@ async function logAudit(
   newValue?: any,
   reason?: string
 ) {
-  const db = await getDb();
-  if (!db || (db as any)._isNoop) return;
-  try {
-    await db.insert(commissionAuditTrail).values({
-      entityType,
-      entityId,
-      action,
-      performedBy,
-      previousValue: previousValue
-        ? JSON.parse(JSON.stringify(previousValue))
-        : null,
-      newValue: newValue ? JSON.parse(JSON.stringify(newValue)) : null,
-      reason,
-    });
-  } catch (e: any) {
-    logger.warn(`[CommissionEngine] Audit log failed: ${e.message}`);
-  }
+  // No try/catch, no null-db skip (T-C3-8): audit persistence is guaranteed
+  // by the caller's transaction — if this insert fails the whole mutation
+  // rolls back and the caller surfaces an honest error.
+  await tx.insert(commissionAuditTrail).values({
+    entityType,
+    entityId,
+    action,
+    performedBy,
+    previousValue: previousValue
+      ? JSON.parse(JSON.stringify(previousValue))
+      : null,
+    newValue: newValue ? JSON.parse(JSON.stringify(newValue)) : null,
+    reason,
+  });
 }
 
 // ── Helper: format tier from DB row ─────────────────────────────────────────
@@ -435,21 +449,27 @@ export const commissionEngineRouter = router({
           updates.bonusRate = String(input.bonusRate);
         if (input.isActive !== undefined) updates.isActive = input.isActive;
 
-        const [updated] = await db
-          .update(commissionTiers)
-          .set(updates as any)
-          .where(eq(commissionTiers.tierId, input.id))
-          .returning();
-
-        // Audit trail
-        await logAudit(
-          "tier",
-          input.id,
-          "updated",
-          ctx.user?.name ?? "admin",
-          existing,
-          updated
-        );
+        // 2026-11-28 (T-C3-8): the update and its audit row are written in
+        // ONE transaction — previously the audit insert ran outside any tx
+        // on the pooled connection and silently skipped on failure.
+        const updated = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(commissionTiers)
+            .set(updates as any)
+            .where(eq(commissionTiers.tierId, input.id))
+            .returning();
+          // Audit trail — in the same transaction (fail-closed, T-C3-8).
+          await logAudit(
+            tx,
+            "tier",
+            input.id,
+            "updated",
+            ctx.user?.name ?? "admin",
+            existing,
+            row
+          );
+          return row;
+        });
 
         // [Kafka] Publish tier update event
         await publishCommissionEvent({
@@ -511,29 +531,35 @@ export const commissionEngineRouter = router({
         const nextNum = Number(maxRow.c) + 1;
         const tierId = `CT-${String(nextNum).padStart(3, "0")}`;
 
-        const [created] = await db
-          .insert(commissionTiers)
-          .values({
+        // 2026-11-28 (T-C3-8): insert + audit atomically in one transaction
+        // (the audit insert previously ran outside any tx on the pooled
+        // connection and silently skipped on failure).
+        const created = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .insert(commissionTiers)
+            .values({
+              tierId,
+              name: input.name,
+              transactionType: input.transactionType,
+              minVolume: String(input.minVolume),
+              maxVolume: String(input.maxVolume),
+              rate: String(input.rate),
+              flatFee: String(input.flatFee),
+              bonusRate: String(input.bonusRate),
+              agentRole: input.agentRole,
+            })
+            .returning();
+          await logAudit(
+            tx,
+            "tier",
             tierId,
-            name: input.name,
-            transactionType: input.transactionType,
-            minVolume: String(input.minVolume),
-            maxVolume: String(input.maxVolume),
-            rate: String(input.rate),
-            flatFee: String(input.flatFee),
-            bonusRate: String(input.bonusRate),
-            agentRole: input.agentRole,
-          })
-          .returning();
-
-        await logAudit(
-          "tier",
-          tierId,
-          "created",
-          ctx.user?.name ?? "admin",
-          null,
-          created
-        );
+            "created",
+            ctx.user?.name ?? "admin",
+            null,
+            row
+          );
+          return row;
+        });
         await publishCommissionEvent({
           eventType: "commission.tier.created" as any,
           agentId: "SYSTEM",
@@ -581,19 +607,24 @@ export const commissionEngineRouter = router({
           .limit(1);
         if (!existing) return { success: false, error: "Tier not found" };
 
-        await db
-          .update(commissionTiers)
-          .set({ isActive: false, updatedAt: new Date() })
-          .where(eq(commissionTiers.tierId, input.id));
-
-        await logAudit(
-          "tier",
-          input.id,
-          "deleted",
-          ctx.user?.name ?? "admin",
-          existing,
-          { isActive: false }
-        );
+        // 2026-11-28 (T-C3-8): deactivate + audit atomically in one
+        // transaction (the audit insert previously ran outside any tx on
+        // the pooled connection and silently skipped on failure).
+        await db.transaction(async (tx) => {
+          await tx
+            .update(commissionTiers)
+            .set({ isActive: false, updatedAt: new Date() })
+            .where(eq(commissionTiers.tierId, input.id));
+          await logAudit(
+            tx,
+            "tier",
+            input.id,
+            "deleted",
+            ctx.user?.name ?? "admin",
+            existing,
+            { isActive: false }
+          );
+        });
         await publishCommissionEvent({
           eventType: "commission.tier.deleted" as any,
           agentId: "SYSTEM",
@@ -682,27 +713,33 @@ export const commissionEngineRouter = router({
           .limit(1);
         if (!existing) return { success: false, error: "Split not found" };
 
-        const [updated] = await db
-          .update(commissionSplits)
-          .set({
-            superAgentShare: String(input.superAgentShare),
-            masterAgentShare: String(input.masterAgentShare),
-            agentShare: String(input.agentShare),
-            subAgentShare: String(input.subAgentShare),
-            platformShare: String(input.platformShare),
-            updatedAt: new Date(),
-          })
-          .where(eq(commissionSplits.splitId, input.id))
-          .returning();
-
-        await logAudit(
-          "split",
-          input.id,
-          "updated",
-          ctx.user?.name ?? "admin",
-          existing,
-          updated
-        );
+        // 2026-11-28 (T-C3-8): update + audit atomically in one transaction
+        // (the audit insert previously ran outside any tx on the pooled
+        // connection and silently skipped on failure).
+        const updated = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(commissionSplits)
+            .set({
+              superAgentShare: String(input.superAgentShare),
+              masterAgentShare: String(input.masterAgentShare),
+              agentShare: String(input.agentShare),
+              subAgentShare: String(input.subAgentShare),
+              platformShare: String(input.platformShare),
+              updatedAt: new Date(),
+            })
+            .where(eq(commissionSplits.splitId, input.id))
+            .returning();
+          await logAudit(
+            tx,
+            "split",
+            input.id,
+            "updated",
+            ctx.user?.name ?? "admin",
+            existing,
+            row
+          );
+          return row;
+        });
 
         // [Redis] Invalidate split cache
         await invalidateSplitCache();
@@ -774,27 +811,33 @@ export const commissionEngineRouter = router({
         const nextNum = Number(maxRow.c) + 1;
         const splitId = `CS-${String(nextNum).padStart(3, "0")}`;
 
-        const [created] = await db
-          .insert(commissionSplits)
-          .values({
+        // 2026-11-28 (T-C3-8): insert + audit atomically in one transaction
+        // (the audit insert previously ran outside any tx on the pooled
+        // connection and silently skipped on failure).
+        const created = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .insert(commissionSplits)
+            .values({
+              splitId,
+              transactionType: input.transactionType,
+              superAgentShare: String(input.superAgentShare),
+              masterAgentShare: String(input.masterAgentShare),
+              agentShare: String(input.agentShare),
+              subAgentShare: String(input.subAgentShare),
+              platformShare: String(input.platformShare),
+            })
+            .returning();
+          await logAudit(
+            tx,
+            "split",
             splitId,
-            transactionType: input.transactionType,
-            superAgentShare: String(input.superAgentShare),
-            masterAgentShare: String(input.masterAgentShare),
-            agentShare: String(input.agentShare),
-            subAgentShare: String(input.subAgentShare),
-            platformShare: String(input.platformShare),
-          })
-          .returning();
-
-        await logAudit(
-          "split",
-          splitId,
-          "created",
-          ctx.user?.name ?? "admin",
-          null,
-          created
-        );
+            "created",
+            ctx.user?.name ?? "admin",
+            null,
+            row
+          );
+          return row;
+        });
         await invalidateSplitCache();
         await publishCommissionEvent({
           eventType: "commission.split.created" as any,
@@ -1054,6 +1097,29 @@ export const commissionEngineRouter = router({
           });
         }
 
+        // 2026-11-28 (T-C3-6): maker-checker separation of duties,
+        // fail-closed — mirrors the canonical F7-2 guard in
+        // commissionPayouts.approve (server/routers/commissionPayouts.ts)
+        // and agentCommissionCalc.approvePayout. A recorded requester can
+        // NEVER approve their own payout (requestedBy NULL = system-computed
+        // batch, approvable by any admin — documented). Rejection is an
+        // honest typed FORBIDDEN, never a silent skip. Checked here BEFORE
+        // the TigerBeetle leg (no phantom ledger transfer for a rejected
+        // approval) AND re-asserted atomically in the guarded UPDATE's
+        // WHERE clause below so the decision cannot be raced
+        // (read-then-write window closed — same belt-and-suspenders shape
+        // as the F7-2 single-statement claim).
+        if (
+          payout.requestedBy != null &&
+          payout.requestedBy === ctx.user?.id
+        ) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "Maker-checker violation: the payout requester cannot approve their own payout",
+          });
+        }
+
         const { row: updated, tbResult } = await db.transaction(async (tx) => {
           // [TigerBeetle] Record double-entry credit via Go sidecar — first
           // and inside the transaction, so a sidecar outage rolls back the
@@ -1083,14 +1149,26 @@ export const commissionEngineRouter = router({
               updatedAt: new Date(),
             })
             // Concurrent-approval guard: exactly one approver flips the row.
+            // 2026-11-28 (T-C3-6): the maker-checker predicate is ALSO
+            // enforced atomically in this claim (requestedBy IS NULL =
+            // system-computed batch — documented — or strictly someone
+            // else's), so a requester can never self-approve regardless of
+            // any read-then-write race against the pre-check above.
             .where(
               and(
                 eq(commissionPayouts.id, numericId),
-                ne(commissionPayouts.status, "approved")
+                ne(commissionPayouts.status, "approved"),
+                or(
+                  isNull(commissionPayouts.requestedBy),
+                  ne(commissionPayouts.requestedBy, ctx.user?.id ?? -1)
+                )
               )
             )
             .returning();
           if (!row) {
+            // The pre-check above already distinguished FORBIDDEN
+            // (self-approval) from CONFLICT (wrong state); reaching this
+            // branch means the row flipped concurrently — honest CONFLICT.
             throw new TRPCError({
               code: "CONFLICT",
               message: "Payout is already approved",
@@ -1099,25 +1177,70 @@ export const commissionEngineRouter = router({
           logger.info(
             `[Commission] Payout ${input.id} approved, TB: ${tbResult.transferId}`
           );
+          // 2026-11-28 (T-C3-8): the audit row is written INSIDE this
+          // transaction via the tx handle (previously logAudit re-acquired
+          // the pooled connection outside the tx and silently skipped on
+          // failure — NAICOM audit-integrity gap). Maker-checker metadata
+          // (T-C3-6) records the requester/approver pair for the audit
+          // trail.
           await logAudit(
+            tx,
             "payout",
             input.id,
             "approved",
             ctx.user?.name ?? "admin",
             payout,
-            row
+            {
+              ...row,
+              makerChecker: {
+                requestedBy: payout.requestedBy ?? null,
+                approvedBy: ctx.user?.id ?? 0,
+              },
+            }
           );
+          // 2026-11-28 (T-C3-7) KAFKA PUBLISH CONTRACT DECISION — recorded:
+          // this fail-closed publish previously ran AFTER the transaction
+          // committed, so a broker outage surfaced INTERNAL_SERVER_ERROR to
+          // the client for an approval that HAD persisted (a retry then
+          // CONFLICTed — a dishonest contract). Two honest options were
+          // weighed:
+          //   (a) at-least-once post-commit via a durable outbox with
+          //       retry/DLQ — REJECTED here: the repo's outbox_messages
+          //       table exists only in drizzle/schema.enhancements.ts (no
+          //       migration in the drizzle chain) and its relay worker
+          //       (drizzlePerformance.processOutboxMessages) publishes via
+          //       Dapr, not this Kafka path; wiring a second bus semantics
+          //       for one event is not an existing platform pattern.
+          //   (b) fail-closed pre-commit publish INSIDE the transaction —
+          //       CHOSEN: it matches the middleware's own declared contract
+          //       (commissionMiddleware.publishCommissionEvent: payment-
+          //       critical, requireAck, "refusing to proceed without event
+          //       log") and the settlement middleware pattern. A broker
+          //       outage now ROLLS THE APPROVAL BACK: the payout stays
+          //       pending, the client gets an honest error, and a retry is
+          //       safe (guarded UPDATE + TB dedup by deterministic ref).
+          // Residual dual-write window (documented, accepted): if the broker
+          // acks and the subsequent COMMIT fails, a phantom event exists —
+          // consumers must treat metadata.payoutId as the idempotency key.
+          // This is the same accepted tradeoff as the in-transaction
+          // TigerBeetle call (FG-7). The publish is the LAST statement in
+          // the transaction so the phantom window is commit-failure only.
+          // Never silent-drop: a publish failure throws and rolls back.
+          await publishCommissionEvent({
+            eventType: "commission.payout.approved" as any,
+            agentId: payout.agentId,
+            amount: parseFloat(payout.amount as string),
+            metadata: { payoutId: input.id, tbTransferId: tbResult.transferId },
+          });
           return { row, tbResult };
         });
 
-        // [Kafka] Publish payout approved event
-        await publishCommissionEvent({
-          eventType: "commission.payout.approved" as any,
-          agentId: payout.agentId,
-          amount: parseFloat(payout.amount as string),
-          metadata: { payoutId: input.id, tbTransferId: tbResult.transferId },
-        });
-        // [Fluvio] Stream payout event
+        // [Fluvio] Stream payout event — post-commit, fail-open notification
+        // semantics for this non-critical event type (see
+        // commissionMiddleware.streamCommissionEvent; "payout.approved" is
+        // not in FLUVIO_CRITICAL_COMMISSION_EVENTS). If the transaction
+        // above rolled back, this line is never reached — the stream can
+        // never announce an approval that did not persist.
         await streamCommissionEvent({
           eventType: "payout.approved",
           agentId: payout.agentId,

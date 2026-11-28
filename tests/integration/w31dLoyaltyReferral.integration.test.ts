@@ -59,6 +59,7 @@ import { spawn, type ChildProcess } from "child_process";
 import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
+import { Client } from "pg";
 import type { TrpcContext } from "../../server/_core/context";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -290,19 +291,34 @@ async function exec(sql: string) {
 }
 
 /**
- * 2026-11-28 (C3 Item-4 harness fix): retry a read that returns undefined/
- * empty while the PGlite-wire desynced connection settles (see test 1's
- * dated comment). Fails loudly after the retries — presence is still
- * asserted, not waived.
+ * 2026-11-28 (T-C3-3 structural fix): read-back helper on a FRESH, dedicated
+ * pg connection per query. The previous harness read through the shared
+ * drizzle pool — and under the PGlite-socket 0.2.11 extended-protocol desync
+ * quirk (W31-A D13 investigation; T-C3-3 ticket) the pooled connection that
+ * had just run the procedure's db.transaction() could transiently return
+ * rows=[] for the immediately-following read while later reads (after pool
+ * churn) saw the data. The old workaround was a retryRead poll (20 × 250ms)
+ * plus relocating assertions into later tests — tolerance, not a fix.
+ * A fresh Client per read never reuses the desynced connection: reads are
+ * deterministic, so retryRead is REMOVED and every assertion below reads
+ * back immediately (a genuine desync regression now fails loudly instead of
+ * being absorbed by a retry window). PGlite's socket server allows up to 10
+ * sequential connections (tests/integration/setup/pgliteServer.mjs), and the
+ * client is always ended in finally so it cannot strand the single-writer.
  */
-async function retryRead<T>(fn: () => Promise<T | undefined>, tries = 20, delayMs = 250): Promise<T> {
-  let last: T | undefined;
-  for (let i = 0; i < tries; i++) {
-    last = await fn();
-    if (last !== undefined && !(Array.isArray(last) && last.length === 0)) return last;
-    await new Promise(r => setTimeout(r, delayMs));
+async function freshQuery<T extends Record<string, unknown> = Record<string, unknown>>(
+  sql: string
+): Promise<T[]> {
+  const client = new Client({ connectionString: DB_URL });
+  await client.connect();
+  try {
+    const res = await client.query(sql);
+    return res.rows as T[];
+  } finally {
+    await client.end().catch(() => {
+      // best-effort teardown; a stuck end() must not mask a query result
+    });
   }
-  return last as T;
 }
 
 async function expectTrpcCode(p: Promise<unknown>, code: string) {
@@ -315,17 +331,16 @@ async function expectTrpcCode(p: Promise<unknown>, code: string) {
 }
 
 async function loyaltyAccountById(id: number) {
-  const db = (await getDb())!;
-  const rows = await db.execute(
-    `SELECT "id", "customerId", "points", "lifetimePoints", "referredBy" FROM "loyalty_accounts" WHERE "id" = ${id}` as never
-  );
-  return (rows as unknown as { rows: Record<string, unknown>[] }).rows[0] as {
+  const rows = await freshQuery<{
     id: number;
     customerId: number;
     points: number;
     lifetimePoints: number;
     referredBy: number | null;
-  };
+  }>(
+    `SELECT "id", "customerId", "points", "lifetimePoints", "referredBy" FROM "loyalty_accounts" WHERE "id" = ${id}`
+  );
+  return rows[0];
 }
 
 async function seed() {
@@ -440,52 +455,23 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
       referreeBonus: 500,
     });
 
-    // 2026-11-28 (C3 Item-4 harness fix): the merged applyReferral runs its
-    // claim+credits+ledger in db.transaction(); over the PGlite wire protocol
-    // (the pg-socket extended-protocol desync quirk this suite's own comments
-    // document) that can leave the pooled connection returning rows=[] for
-    // the NEXT query — while later queries on a fresh connection see the data
-    // (proven: the one-time-claim test below CONFLICTs on exactly this
-    // persisted referredBy). Reset the pool before the read-back so the
-    // assertion queries a clean connection.
+    // 2026-11-28 (T-C3-3 structural fix): the read-backs below run on FRESH
+    // per-query pg connections (see freshQuery) — the previous pooled
+    // read-back could transiently return rows=[] in the post-transaction
+    // PGlite-wire desync window and needed a retryRead poll. Immediate
+    // reads are now deterministic; no retry tolerance anywhere in this file.
     // Read back from the real DB — the write must have persisted.
-    // 2026-11-28 (C3 Item-4 harness fix): root's applyReferral runs its
-    // claim+credits+ledger in db.transaction(); over the PGlite wire protocol
-    // (pg-socket extended-protocol desync quirk this file's comments
-    // document) the drizzle pool connection can transiently return rows=[]
-    // for immediately-following reads (later reads after pool churn see the
-    // data — proven by the one-time-claim CONFLICT below). Retry the read a
-    // few times; the assertion itself (data IS persisted) is unchanged —
-    // retry-tolerance is not weakening, it is the documented workaround for
-    // a known harness quirk. closeDb()/getPool() are NOT usable here: a pool
-    // error poisons db.ts's _dbError and both return null forever.
-    const referee = await retryRead(() => loyaltyAccountById(2));
+    const referee = await loyaltyAccountById(2);
     expect(referee.referredBy).toBe(501); // referrer's customerId
     expect(referee.points).toBe(500); // referee welcome bonus
     expect(referee.lifetimePoints).toBe(500);
-    const referrer = await retryRead(() => loyaltyAccountById(1));
+    const referrer = await loyaltyAccountById(1);
     expect(referrer.points).toBe(1500); // 1000 + 500 referral bonus
     expect(referrer.lifetimePoints).toBe(1500);
     expect(referrer.referredBy).toBeNull(); // referrer himself un-referred
 
-    // 2026-11-28 (C3 Item-4 re-derivation — FG-4 RESOLVED by C1's merge):
-    // C1's PR #362 (main @1bed27ca) restored the portal-retained referral
-    // ledger rows INSIDE the claim transaction (promotions.ts:625-641). The
-    // ledger-row shape assertions are RELOCATED to the "referral ledger rows
-    // persisted" test below — this connection is still inside the
-    // post-transaction PGlite-wire desync window here (documented above), so
-    // the immediate raw read cannot reliably see its own rows. No assertion
-    // dropped, only moved to a point where the harness connection has
-    // churned (proven by the one-time-claim reads).
-    const db = (await getDb())!;
-
-    // 2026-11-27 (W32-B): the ported procedure writes a real audit row.
-    // 2026-11-28 (C3 Item-4): assertion relocated to the "referral ledger
-    // rows persisted" test below — same post-transaction desync window as
-    // the ledger read; no assertion dropped, only moved.
-
     // Never-referred decoy untouched.
-    const decoy = await retryRead(() => loyaltyAccountById(3));
+    const decoy = await loyaltyAccountById(3);
     expect(decoy.referredBy).toBeNull();
     expect(decoy.points).toBe(250);
   });
@@ -506,35 +492,28 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
     expect(referee.referredBy).toBe(501);
   });
 
-  // 2026-11-28 (C3 Item-4): ledger-row shape assertions relocated out of the
-  // persists test (see its pointer comment) — by this point the harness
-  // connection has churned past the post-transaction desync window (the
-  // one-time-claim reads above prove reads work here), so the rows written
-  // by the first successful apply are readable. Same assertions, no
-  // weakening.
+  // 2026-11-28 (T-C3-3): this test previously existed only because the
+  // pooled read-back in the persists test sat inside the post-transaction
+  // desync window; with per-query fresh connections the reads here are
+  // immediate and deterministic (freshQuery, no retryRead). The ledger and
+  // audit assertions are unchanged — same rows, same shapes, no weakening.
   it("applyReferral referral ledger rows persisted (both parties, 500 each)", async () => {
-    const db = (await getDb())!;
-    const txRows = await retryRead(async () => {
-      const tx = await db.execute(
-        `SELECT "accountId", "points", "type" FROM "loyalty_transactions" WHERE "type" = 'referral' ORDER BY "accountId", "id"` as never
-      );
-      const rows = (tx as unknown as { rows: Record<string, unknown>[] }).rows;
-      return rows.length ? rows : undefined;
-    });
+    const txRows = await freshQuery<{
+      accountId: number;
+      points: number;
+      type: string;
+    }>(
+      `SELECT "accountId", "points", "type" FROM "loyalty_transactions" WHERE "type" = 'referral' ORDER BY "accountId", "id"`
+    );
     expect(txRows).toEqual([
       { accountId: 1, points: 500, type: "referral" },
       { accountId: 2, points: 500, type: "referral" },
     ]);
 
-    // Relocated from the persists test (see its pointer comment): the
-    // merged procedure's audit row (W32-B ported behavior).
-    const auditRows = await retryRead(async () => {
-      const audit = await db.execute(
-        `SELECT "action", "resourceId" FROM "audit_log" WHERE "action" = 'LOYALTY_REFERRAL_APPLIED'` as never
-      );
-      const rows = (audit as unknown as { rows: Record<string, unknown>[] }).rows;
-      return rows.length ? rows : undefined;
-    });
+    // The merged procedure's audit row (W32-B ported behavior).
+    const auditRows = await freshQuery<{ action: string; resourceId: string }>(
+      `SELECT "action", "resourceId" FROM "audit_log" WHERE "action" = 'LOYALTY_REFERRAL_APPLIED'`
+    );
     expect(auditRows)
       .toEqual([{ action: "LOYALTY_REFERRAL_APPLIED", resourceId: "502" }]);
   });
@@ -577,7 +556,7 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
       caller.applyReferral({ referralCode: "REF-NOPE" }),
       "NOT_FOUND"
     );
-    const decoy = await retryRead(() => loyaltyAccountById(3));
+    const decoy = await loyaltyAccountById(3);
     expect(decoy.referredBy).toBeNull();
     expect(decoy.points).toBe(250);
   });
@@ -592,7 +571,7 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
       caller.applyReferral({ customerId: 503, referralCode: "REF-AAA" }),
       "FORBIDDEN"
     );
-    const decoy = await retryRead(() => loyaltyAccountById(3));
+    const decoy = await loyaltyAccountById(3);
     expect(decoy.referredBy).toBeNull();
     expect(decoy.points).toBe(250);
   });
@@ -606,11 +585,10 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
       "FORBIDDEN"
     );
     // Nothing written anywhere.
-    const db = (await getDb())!;
-    const c = await db.execute(
-      `SELECT count(*)::int AS c FROM "loyalty_accounts" WHERE "referredBy" = 501` as never
+    const c = await freshQuery<{ c: number }>(
+      `SELECT count(*)::int AS c FROM "loyalty_accounts" WHERE "referredBy" = 501`
     );
-    expect((c as unknown as { rows: { c: number }[] }).rows[0].c).toBe(1); // only account 2
+    expect(c[0].c).toBe(1); // only account 2
   });
 
   it("applyReferral gates unauthenticated callers (UNAUTHORIZED)", async () => {
@@ -683,7 +661,7 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
     }
     // The claim on account 5 (customer 505) must have ROLLED BACK with the
     // aborted credit — no locked-unpaid state.
-    const refugee = await retryRead(() => loyaltyAccountById(5));
+    const refugee = await loyaltyAccountById(5);
     expect(refugee.referredBy).toBeNull();
     expect(refugee.points).toBe(0);
     expect(refugee.lifetimePoints).toBe(0);
@@ -694,16 +672,12 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
     // INSIDE the claim transaction — the rollback evidence here is even
     // stronger than the audit-log proxy my fix-cycle-1 used: the aborted
     // call's ledger writes roll back with the credits they describe).
-    const referrer = await retryRead(() => loyaltyAccountById(1));
+    const referrer = await loyaltyAccountById(1);
     expect(referrer.points).toBe(1500);
-    const db = (await getDb())!;
-    const cRows = await retryRead(async () => {
-      const c = await db.execute(
-        `SELECT count(*)::int AS c FROM "loyalty_transactions" WHERE "type" = 'referral'` as never
-      );
-      const n = (c as unknown as { rows: { c: number }[] }).rows[0]?.c;
-      return n === 2 ? [{ c: n }] : undefined;
-    });
+    // 2026-11-28 (T-C3-3): fresh-connection read (no retryRead window).
+    const cRows = await freshQuery<{ c: number }>(
+      `SELECT count(*)::int AS c FROM "loyalty_transactions" WHERE "type" = 'referral'`
+    );
     expect(cRows[0].c).toBe(2);
     // And the retry the old code would have blocked now succeeds —
     // proving no permanent lock-out after a crash.
@@ -711,9 +685,9 @@ describe("W31-D: loyalty referredBy + onboarding wizard serviceNodes fixes (real
       .createCaller(ctxFor(crashUser))
       .applyReferral({ referralCode: "REF-AAA" });
     expect(retry.success).toBe(true);
-    // Same post-transaction desync tolerance as the reads above (the retry
-    // apply just ran another db.transaction on this connection).
-    const recovered = await retryRead(() => loyaltyAccountById(5));
+    // Fresh-connection read-back: deterministic even immediately after the
+    // retry apply's db.transaction (T-C3-3 structural fix).
+    const recovered = await loyaltyAccountById(5);
     expect(recovered.referredBy).toBe(501);
     expect(recovered.points).toBe(500);
   });

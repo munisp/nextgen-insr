@@ -2,6 +2,12 @@
 /**
  * InsurePortal TypeScript error-count ratchet gate.
  *
+ * ⚠ 2026-11-28 (C4b, merge-plan §4 decision 2): RETIRED — MARKED FOR
+ * DELETION IN C5. The gate no longer runs in CI (insureportal-ci.yml
+ * retired-marker step): its baseline reached 0 errors (W32-final) and the
+ * ported code is absorbed by the root tsc ratchet (scripts/tsc-baseline.json,
+ * baseline 0). Kept on disk only until C5 deletes the insureportal tree.
+ *
  * 2026-11-26 (W23): Added with the insureportal CI coverage job after
  * W22-B proved no workflow typechecks insureportal/ (root tsconfig
  * excludes it; scripts/check-tsc-baseline.mjs only covers the ROOT
