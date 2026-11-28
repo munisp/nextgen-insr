@@ -390,7 +390,12 @@ describe("Sprint 46: Data Integrity", () => {
     // 2026-10-24 (W11-B2): +1 table ux_events (privacy-minimal UX
     // instrumentation backbone; no PII payloads, idempotent clientEventId).
     // 276 + 1 = 277.
-    expect(stats.totalTables).toBe(277);
+    // 2026-11-28 (C3 insureportal port, W30): +5 tables from migration 0093
+    // (savings/pension domain): savings_products, savings_accounts,
+    // savings_ledger, pfa_registry, pension_contributions. Honest-count
+    // drift, not a weakening — runtime information_schema count wins.
+    // 277 + 5 = 282.
+    expect(stats.totalTables).toBe(282);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

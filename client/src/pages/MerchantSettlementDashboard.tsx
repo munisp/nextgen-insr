@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import { trpc } from "@/lib/trpc";
@@ -6,11 +5,21 @@ import { Loader2, RefreshCw, Download, Search, Filter } from "lucide-react";
 import { toast } from "sonner";
 
 export default function MerchantSettlementDashboard() {
+  // 2026-11-28 (C3 port fix): root's merchantSettlementDashboard.getStats
+  // deliberately throws NOT_IMPLEMENTED ("no merchant-settlement store is
+  // delivered"). The ported page previously read phantom fields off the
+  // never-typed result and rendered FABRICATED activity rows — both
+  // forbidden phantom-data patterns. It now surfaces the real proc state:
+  // loading, the truthful NOT_IMPLEMENTED error, or (should the store ever
+  // be delivered) the stats cards.
   const {
     data: stats,
     isLoading,
+    error,
     refetch,
-  } = trpc.merchantSettlementDashboard.getStats.useQuery();
+  } = trpc.merchantSettlementDashboard.getStats.useQuery(undefined, {
+    retry: false,
+  });
   const [searchTerm, setSearchTerm] = useState("");
 
   return (
@@ -56,101 +65,56 @@ export default function MerchantSettlementDashboard() {
               Loading dashboard data...
             </span>
           </div>
+        ) : error ? (
+          <div className="bg-gray-800/30 border border-gray-700 rounded-lg p-6">
+            <h2 className="text-lg font-semibold mb-2">
+              Settlement statistics unavailable
+            </h2>
+            <p className="text-gray-400 text-sm">{error.message}</p>
+            <p className="text-gray-500 text-xs mt-2">
+              No fabricated figures are shown. When a merchant-settlement
+              store is delivered, this dashboard will render its real stats.
+            </p>
+          </div>
+        ) : stats ? (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {Object.entries(stats as Record<string, unknown>).map(
+              ([key, value]) => (
+                <div
+                  key={key}
+                  className="bg-gray-800/50 border border-gray-700 rounded-lg p-4"
+                >
+                  <p className="text-xs text-gray-400 mb-1 capitalize">
+                    {key.replace(/([A-Z])/g, " $1").trim()}
+                  </p>
+                  <p className="text-xl font-bold text-blue-400">
+                    {String(value ?? "—")}
+                  </p>
+                </div>
+              )
+            )}
+          </div>
         ) : (
-          <>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Settlements</p>
-                <p className="text-xl font-bold text-blue-400">
-                  {String(stats?.totalSettlements ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Settled Amount</p>
-                <p className="text-xl font-bold text-emerald-400">
-                  {String(stats?.settledAmount ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Pending Amount</p>
-                <p className="text-xl font-bold text-amber-400">
-                  {String(stats?.pendingAmount ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Total Fees</p>
-                <p className="text-xl font-bold text-rose-400">
-                  {String(stats?.totalFees ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Avg Time</p>
-                <p className="text-xl font-bold text-purple-400">
-                  {String(stats?.avgSettlementTime ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">T+0</p>
-                <p className="text-xl font-bold text-cyan-400">
-                  {String(stats?.t0Settlements ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">T+1</p>
-                <p className="text-xl font-bold text-indigo-400">
-                  {String(stats?.t1Settlements ?? "—")}
-                </p>
-              </div>
-              <div className="bg-gray-800/50 border border-gray-700 rounded-lg p-4">
-                <p className="text-xs text-gray-400 mb-1">Active Merchants</p>
-                <p className="text-xl font-bold text-orange-400">
-                  {String(stats?.merchantsActive ?? "—")}
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-gray-800/30 border border-gray-700 rounded-lg p-6">
-              <h2 className="text-lg font-semibold mb-4">Overview</h2>
-              <div className="text-gray-400 text-sm">
-                <p>
-                  This module provides comprehensive management capabilities for
-                  merchant settlement.
-                </p>
-                <p className="mt-2">
-                  Use the search and filter controls above to find specific
-                  records. Click Refresh to update data in real-time.
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-gray-800/30 border border-gray-700 rounded-lg p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-lg font-semibold">Recent Activity</h2>
-                <button className="flex items-center gap-1 text-sm text-blue-400 hover:text-blue-300">
-                  <Filter className="w-4 h-4" /> Filter
-                </button>
-              </div>
-              <div className="space-y-3">
-                {[1, 2, 3, 4, 5].map(i => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between py-3 border-b border-gray-700/50 last:border-0"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-2 h-2 rounded-full bg-blue-500" />
-                      <span className="text-sm text-gray-300">
-                        Activity record #{i}
-                      </span>
-                    </div>
-                    <span className="text-xs text-gray-500">
-                      {new Date(Date.now() - i * 3600000).toLocaleString()}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </>
+          <div className="bg-gray-800/30 border border-gray-700 rounded-lg p-6">
+            <h2 className="text-lg font-semibold mb-2">No settlement data</h2>
+            <p className="text-gray-400 text-sm">
+              The settlement store returned no records.
+            </p>
+          </div>
         )}
+
+        <div className="bg-gray-800/30 border border-gray-700 rounded-lg p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-semibold">Recent Activity</h2>
+            <button className="flex items-center gap-1 text-sm text-blue-400 hover:text-blue-300">
+              <Filter className="w-4 h-4" /> Filter
+            </button>
+          </div>
+          <p className="text-gray-500 text-sm">
+            No settlement activity is delivered by the backend yet — no
+            synthetic records are shown.
+          </p>
+        </div>
       </div>
     </DashboardLayout>
   );

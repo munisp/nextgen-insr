@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -89,36 +88,43 @@ export default function MerchantAcquirerGateway() {
                 <thead>
                   <tr className="border-b">
                     <th className="text-left py-3 px-2">Merchant</th>
-                    <th className="text-left py-3 px-2">MCC</th>
-                    <th className="text-left py-3 px-2">Terminals</th>
-                    <th className="text-left py-3 px-2">Monthly Volume</th>
-                    <th className="text-left py-3 px-2">Acquirer</th>
+                    <th className="text-left py-3 px-2">Code</th>
+                    <th className="text-left py-3 px-2">Category</th>
+                    <th className="text-left py-3 px-2">Total Volume</th>
+                    <th className="text-left py-3 px-2">Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(list.data?.merchants ?? [])
+                  {/* 2026-11-28 (C3 port fix): listMerchants returns
+                      { data: Merchant[], total } — the ported page read a
+                      phantom .merchants property and phantom fields
+                      (mcc/terminalCount/monthlyVolume) that root's merchants
+                      table does not have. Re-derived to the real shape. */}
+                  {(list.data?.data ?? [])
                     .filter(
-                      (item: any) =>
+                      item =>
                         !search ||
                         JSON.stringify(item)
                           .toLowerCase()
                           .includes(search.toLowerCase())
                     )
-                    .map((item: any) => (
+                    .map(item => (
                       <tr
-                        key={item.id || item.agentId}
+                        key={item.id}
                         className="border-b hover:bg-muted/50"
                       >
                         <td className="py-3 px-2">
-                          <div className="font-medium">{item.name}</div>
+                          <div className="font-medium">{item.businessName}</div>
                           <div className="text-xs text-muted-foreground">
-                            {item.id}
+                            {item.ownerName}
                           </div>
                         </td>
-                        <td className="py-3 px-2">{item.mcc}</td>
-                        <td className="py-3 px-2">{item.terminalCount}</td>
+                        <td className="py-3 px-2 font-mono text-xs">
+                          {item.merchantCode}
+                        </td>
+                        <td className="py-3 px-2">{item.category}</td>
                         <td className="py-3 px-2">
-                          ₦{item.monthlyVolume?.toLocaleString()}
+                          ₦{Number(item.totalVolume).toLocaleString()}
                         </td>
                         <td className="py-3 px-2">
                           <Badge

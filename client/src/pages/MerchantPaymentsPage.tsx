@@ -1,20 +1,29 @@
-// @ts-nocheck
 import { useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import { trpc } from "@/lib/trpc";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Store, QrCode, CreditCard, TrendingUp } from "lucide-react";
+import { Store, QrCode, CreditCard } from "lucide-react";
 
 export default function MerchantPaymentsPage() {
   const [tab, setTab] = useState<"transactions" | "merchants" | "qr">(
     "transactions"
   );
+  // 2026-11-28 (C3 port fix): re-derived against root's REAL contract. The
+  // ported page aliased merchantPayments.list three times (transactions /
+  // merchants / qr — a copy-paste port defect) and called a non-existent
+  // merchantPayments.analytics proc. Root delivers:
+  //   merchantPayments.list       → { data: Transaction[], total }
+  //   merchantPayments.getSummary → { total, volumeNGN, mdrFeesNGN, limits }
+  //   merchantAcquirerGateway.listMerchants → { data: Merchant[], total }
+  // There is NO qr-code store proc in root — that tab renders an honest
+  // unavailable state instead of phantom rows.
   const transactions = trpc.merchantPayments.list.useQuery({ limit: 20 });
-  const merchants = trpc.merchantPayments.list.useQuery({ limit: 20 });
-  const qrCodes = trpc.merchantPayments.list.useQuery({ limit: 20 });
-  const analytics = trpc.merchantPayments.analytics.useQuery();
+  const summary = trpc.merchantPayments.getSummary.useQuery({
+    periodDays: 30,
+  });
+  const merchants = trpc.merchantAcquirerGateway.listMerchants.useQuery();
 
   return (
     <DashboardLayout>
@@ -30,48 +39,48 @@ export default function MerchantPaymentsPage() {
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground">
-                Total Volume
+                Total Volume (30d)
               </CardTitle>
             </CardHeader>
             <CardContent>
               <p className="text-2xl font-bold">
-                NGN {(analytics.data?.totalVolume ?? 0).toLocaleString()}
+                NGN {(summary.data?.volumeNGN ?? 0).toLocaleString()}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground">
-                Transactions
+                Transactions (30d)
               </CardTitle>
             </CardHeader>
             <CardContent>
               <p className="text-2xl font-bold">
-                {(analytics.data?.totalTransactions ?? 0).toLocaleString()}
+                {(summary.data?.total ?? 0).toLocaleString()}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground">
-                Active Merchants
+                MDR Fees (30d)
               </CardTitle>
             </CardHeader>
             <CardContent>
               <p className="text-2xl font-bold">
-                {analytics.data?.active ?? 0}
+                NGN {(summary.data?.mdrFeesNGN ?? 0).toLocaleString()}
               </p>
             </CardContent>
           </Card>
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm text-muted-foreground">
-                Transactions
+                Registered Merchants
               </CardTitle>
             </CardHeader>
             <CardContent>
               <p className="text-2xl font-bold">
-                {analytics.data?.totalTransactions ?? 0}
+                {merchants.data?.total ?? 0}
               </p>
             </CardContent>
           </Card>
@@ -112,28 +121,26 @@ export default function MerchantPaymentsPage() {
                   <thead>
                     <tr className="border-b">
                       <th className="text-left p-2">Ref</th>
-                      <th className="text-left p-2">Merchant</th>
-                      <th className="text-left p-2">Method</th>
+                      <th className="text-left p-2">Type</th>
                       <th className="text-right p-2">Amount</th>
                       <th className="text-left p-2">Status</th>
                       <th className="text-left p-2">Time</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {transactions.data?.merchants?.map((t: any) => (
+                    {(transactions.data?.data ?? []).map(t => (
                       <tr key={t.id} className="border-b">
-                        <td className="p-2 font-mono text-xs">{t.reference}</td>
-                        <td className="p-2">{t.merchantName}</td>
+                        <td className="p-2 font-mono text-xs">{t.ref}</td>
                         <td className="p-2">
-                          <Badge>{t.method}</Badge>
+                          <Badge>{t.type}</Badge>
                         </td>
                         <td className="p-2 text-right font-bold">
-                          NGN {t.amount?.toLocaleString()}
+                          NGN {Number(t.amount).toLocaleString()}
                         </td>
                         <td className="p-2">
                           <Badge
                             variant={
-                              t.status === "successful"
+                              t.status === "success"
                                 ? "default"
                                 : t.status === "pending"
                                   ? "secondary"
@@ -166,22 +173,22 @@ export default function MerchantPaymentsPage() {
                   <thead>
                     <tr className="border-b">
                       <th className="text-left p-2">Name</th>
+                      <th className="text-left p-2">Code</th>
                       <th className="text-left p-2">Category</th>
-                      <th className="text-left p-2">LGA</th>
                       <th className="text-right p-2">Volume</th>
                       <th className="text-left p-2">Status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {merchants.data?.merchants?.map((m: any) => (
+                    {(merchants.data?.data ?? []).map(m => (
                       <tr key={m.id} className="border-b">
                         <td className="p-2 font-semibold">{m.businessName}</td>
-                        <td className="p-2">{m.category}</td>
-                        <td className="p-2">
-                          {m.lga}, {m.state}
+                        <td className="p-2 font-mono text-xs">
+                          {m.merchantCode}
                         </td>
+                        <td className="p-2">{m.category}</td>
                         <td className="p-2 text-right">
-                          NGN {m.totalVolume?.toLocaleString()}
+                          NGN {Number(m.totalVolume).toLocaleString()}
                         </td>
                         <td className="p-2">
                           <Badge
@@ -207,22 +214,11 @@ export default function MerchantPaymentsPage() {
               <CardTitle>QR Codes</CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {qrCodes.data?.merchants?.map((q: any) => (
-                  <div key={q.id} className="border rounded p-3">
-                    <p className="font-semibold">{q.merchantName}</p>
-                    <p className="text-xs text-muted-foreground font-mono">
-                      {q.code}
-                    </p>
-                    <div className="flex items-center justify-between mt-2">
-                      <span className="text-xs">{q.type}</span>
-                      <Badge variant={q.active ? "default" : "secondary"}>
-                        {q.active ? "Active" : "Inactive"}
-                      </Badge>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <p className="text-sm text-muted-foreground">
+                QR-code issuance is not delivered by this backend — no QR
+                store proc exists on the merchant payments router, so no
+                synthetic codes are shown.
+              </p>
             </CardContent>
           </Card>
         )}
