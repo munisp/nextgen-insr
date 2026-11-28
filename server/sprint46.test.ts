@@ -395,7 +395,21 @@ describe("Sprint 46: Data Integrity", () => {
     // savings_ledger, pfa_registry, pension_contributions. Honest-count
     // drift, not a weakening — runtime information_schema count wins.
     // 277 + 5 = 282.
-    expect(stats.totalTables).toBe(282);
+    // 2026-11-28 (T-C3-4, C4a): +1 table loyalty_transactions. The pgTable
+    // definition previously lived ONLY in the
+    // drizzle/insurance-extended-schema.ts sidecar (never exported by
+    // drizzle/schema.ts, never created by any migration), so drizzle-kit
+    // push never materialized it and the promotions.ts earn/redeem/
+    // applyReferral ledger inserts failed 42P01 in production. schema.ts
+    // now re-exports loyaltyTransactions and migration 0095 creates the
+    // table; drizzle-kit push materializes it. Per-item accounting: the
+    // ONLY new push-visible table is loyalty_transactions (+1); the
+    // sibling sidecar tables (promotions, loyalty_accounts,
+    // coupon_redemptions) are deliberately NOT exported by this change.
+    // Honest-count drift, not a weakening — the gate still counts
+    // information_schema at runtime; if the measured number differs, the
+    // measured number wins. 282 + 1 = 283.
+    expect(stats.totalTables).toBe(283);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

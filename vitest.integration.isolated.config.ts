@@ -6,7 +6,10 @@ const templateRoot = path.resolve(import.meta.dirname);
 /**
  * Isolated integration configuration (C3, 2026-11-28).
  *
- * Runs the 10 insureportal-ported integration suites. Unlike
+ * Runs the 11 per-suite-PGlite integration suites (10 insureportal-ported
+ * + tc34LoyaltyTransactions, added 2026-11-28 for T-C3-4 — it follows the
+ * same per-suite PGlite respawn harness: own spawned instance, own DDL +
+ * migration application, pool end in afterAll). Unlike
  * vitest.integration.config.ts (single shared fork), each file gets a FRESH
  * fork (isolate: true) because these suites follow ip's per-suite PGlite
  * respawn harness: they spawn their own PGlite wire server, re-point
@@ -32,6 +35,7 @@ export default defineConfig({
       "tests/integration/commissionApproveK.integration.test.ts",
       "tests/integration/disputeResolutionW31.integration.test.ts",
       "tests/integration/merchantPayoutH2.integration.test.ts",
+      "tests/integration/tc34LoyaltyTransactions.integration.test.ts",
       "tests/integration/w29Analytics.integration.test.ts",
       "tests/integration/w30SavingsPension.integration.test.ts",
       "tests/integration/w31FloatStatsReplenishment.integration.test.ts",
