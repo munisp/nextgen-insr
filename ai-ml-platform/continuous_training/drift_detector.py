@@ -228,7 +228,21 @@ class DriftDetector:
         ref_hist = np.array(ref_stats["histogram"]) + 1e-10
         bin_edges = np.array(ref_stats["bin_edges"])
         new_hist, _ = np.histogram(new_data, bins=bin_edges, density=True)
-        new_hist = new_hist / (new_hist.sum() + 1e-10) + 1e-10
+        # 2026-11-30 (W2-C, ml-audit §11 item 8): when ALL production samples
+        # fall outside the reference bin range, density=True divides 0/0 and
+        # yields NaN bins — and NaN comparisons read as "no drift", the exact
+        # failure live monitoring exists to catch (a total distribution
+        # escape). Clamp to epsilon mass instead: PSI then correctly reports
+        # near-maximal divergence.
+        if not np.isfinite(new_hist).all() or new_hist.sum() <= 0:
+            logger.warning(
+                "drift check '%s': all %d production samples fall outside the "
+                "reference range [%.4g, %.4g] — maximal divergence",
+                feature_name, len(new_data), bin_edges[0], bin_edges[-1],
+            )
+            new_hist = np.full_like(ref_hist, 1e-10)
+        else:
+            new_hist = new_hist / (new_hist.sum() + 1e-10) + 1e-10
         psi = float(np.sum((new_hist - ref_hist) * np.log(new_hist / ref_hist)))
 
         # KS test against the persisted real reference sample. A synthetic
@@ -287,6 +301,150 @@ class DriftDetector:
             is_drifted=is_drifted,
             drift_severity=severity,
         )
+
+
+# ── Live drift monitoring (2026-11-30, W2-C, ml-audit §11 item 8) ────────────
+# inference/api_server.py appends every real prediction request's raw feature
+# vector to <feature_log_dir>/<model>.jsonl. LiveDriftMonitor consumes those
+# logs against the training-time reference distributions persisted by the CT
+# pipeline (drift_references/<model>_reference.json) and writes:
+#   <status_file>  — JSON per-model drift summary (read by api_server /metrics
+#                    and by mlops-governance);
+#   <prom_file>    — Prometheus textfile-exposition (.prom) for node_exporter
+#                    / prom-file_sd scraping.
+# No data → honest "no_data" entries, never fabricated scores.
+
+@dataclass
+class LiveDriftConfig:
+    """Paths and window for live drift computation."""
+    feature_log_dir: Path = Path("continuous_training/inference_logs")
+    reference_dir: Path = Path("continuous_training/drift_references")
+    status_file: Path = Path("continuous_training/inference_logs/drift_status.json")
+    prom_file: Path = Path("continuous_training/inference_logs/ai_ml_drift.prom")
+    # Max most-recent requests scored per model per pass (bounds CPU/RAM).
+    window_size: int = 5000
+
+
+class LiveDriftMonitor:
+    """Computes drift of live inference traffic vs training references."""
+
+    def __init__(
+        self,
+        config: LiveDriftConfig | None = None,
+        drift_config: DriftConfig | None = None,
+    ) -> None:
+        self.config = config or LiveDriftConfig()
+        self._drift_config = drift_config or DriftConfig()
+
+    @staticmethod
+    def read_feature_log(path: Path, window_size: int) -> tuple[list[str], np.ndarray]:
+        """Read the most recent `window_size` records from a JSONL feature log.
+
+        Returns (feature_names, X). Raises ValueError when the log has no
+        usable rows (handled by the caller as an honest no_data state).
+        """
+        names: list[str] | None = None
+        rows: list[list[float]] = []
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # tolerate a torn tail write
+                feats = record.get("features")
+                if not isinstance(feats, dict) or not feats:
+                    continue
+                if names is None:
+                    names = list(feats.keys())
+                rows.append([float(feats.get(n, float("nan"))) for n in names])
+        if names is None or not rows:
+            raise ValueError(f"no usable feature records in {path}")
+        rows = rows[-window_size:]
+        return names, np.asarray(rows, dtype=np.float64)
+
+    def compute_live_drift(
+        self,
+        model_names: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Compute drift for every model with both a request log and a
+        persisted reference. Writes the status JSON + .prom file and returns
+        the status dict."""
+        status: dict[str, Any] = {}
+        log_dir = Path(self.config.feature_log_dir)
+
+        if model_names is None:
+            model_names = sorted(p.stem for p in log_dir.glob("*.jsonl"))
+
+        for model_name in model_names:
+            log_path = log_dir / f"{model_name}.jsonl"
+            ref_path = Path(self.config.reference_dir) / f"{model_name}_reference.json"
+
+            if not log_path.exists():
+                status[model_name] = {"status": "no_data", "reason": "no request log"}
+                continue
+            if not ref_path.exists():
+                status[model_name] = {
+                    "status": "no_reference",
+                    "reason": "no persisted training reference — run the CT "
+                              "pipeline once to persist one",
+                }
+                continue
+
+            try:
+                names, X = self.read_feature_log(log_path, self.config.window_size)
+            except ValueError as exc:
+                status[model_name] = {"status": "no_data", "reason": str(exc)}
+                continue
+
+            detector = DriftDetector(self._drift_config)
+            detector.load_reference(ref_path)
+            report = detector.check_drift(X, names, model_name)
+            status[model_name] = {
+                "status": "computed",
+                "n_requests": int(X.shape[0]),
+                "n_features": report.n_features,
+                "n_drifted": report.n_drifted,
+                "overall_drift_score": round(report.overall_drift_score, 6),
+                "should_retrain": bool(report.should_retrain),
+                "computed_at": report.timestamp,
+            }
+
+        status_path = Path(self.config.status_file)
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(status_path, "w") as f:
+            json.dump(status, f, indent=2)
+
+        self._write_prom(status)
+        return status
+
+    def _write_prom(self, status: dict[str, Any]) -> None:
+        lines = [
+            "# HELP ai_ml_drift_overall_score Latest live PSI drift score per model.",
+            "# TYPE ai_ml_drift_overall_score gauge",
+            "# HELP ai_ml_drift_should_retrain Whether the latest live drift check recommends retraining (1/0).",
+            "# TYPE ai_ml_drift_should_retrain gauge",
+            "# HELP ai_ml_drift_requests_scored Live requests in the latest drift window.",
+            "# TYPE ai_ml_drift_requests_scored gauge",
+        ]
+        for name, entry in sorted(status.items()):
+            if entry.get("status") != "computed":
+                continue
+            lines.append(
+                f'ai_ml_drift_overall_score{{model="{name}"}} {entry["overall_drift_score"]}'
+            )
+            lines.append(
+                f'ai_ml_drift_should_retrain{{model="{name}"}} {1 if entry["should_retrain"] else 0}'
+            )
+            lines.append(
+                f'ai_ml_drift_requests_scored{{model="{name}"}} {entry["n_requests"]}'
+            )
+        prom_path = Path(self.config.prom_file)
+        prom_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(prom_path, "w") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 class PerformanceDriftDetector:

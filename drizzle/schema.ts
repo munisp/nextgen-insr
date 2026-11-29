@@ -5003,6 +5003,33 @@ export const claimDocumentHashes = pgTable(
 );
 export type ClaimDocumentHash = typeof claimDocumentHashes.$inferSelect;
 
+// ─── Fraud Assessments (ML training ledger) ──────────────────────────────────
+// 2026-11-30 (W2-C, ml-audit §11 item 5, migration 0098): one row per real
+// claim risk-scoring call (server/routers/mlScoringService.ts scoreClaim,
+// scorer server/lib/claimRiskScorer.ts). Consumed by the ai-ml-platform
+// continuous training pipeline (continuous_training/data_ingestion.py).
+// snake_case columns match the sibling ML-artifact table ml_score_results
+// (schema.additions.ts). No FKs by design (see migration 0098 header).
+export const fraudAssessments = pgTable(
+  "fraud_assessments",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    policyId: integer("policy_id"),
+    score: numeric("score", { precision: 6, scale: 5 }).notNull(),
+    riskBand: varchar("risk_band", { length: 16 }).notNull(),
+    modelVersion: varchar("model_version", { length: 64 }).notNull(),
+    features: jsonb("features").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    claimIdx: index("fa_claim_idx").on(t.claimId),
+    createdAtIdx: index("fa_created_at_idx").on(t.createdAt),
+  })
+);
+export type FraudAssessment = typeof fraudAssessments.$inferSelect;
+export type InsertFraudAssessment = typeof fraudAssessments.$inferInsert;
+
 // ─── Underwriting Assessments ─────────────────────────────────────────────────
 export const underwritingAssessments = pgTable(
   "underwriting_assessments",

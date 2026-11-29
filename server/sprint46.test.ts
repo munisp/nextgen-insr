@@ -427,9 +427,16 @@ describe("Sprint 46: Data Integrity", () => {
     // non-insurance ERP vertical removed with the erp router (decon-audit
     // REMOVE class; user directive 2026-11-27; production drop DDL:
     // drizzle/0097_decon_drop_erp_vertical.sql). 295 − 2 = 293.
-    // Honest-count drift, not a weakening — the gate still counts
-    // information_schema at runtime; measured number wins.
-    expect(stats.totalTables).toBe(293);
+    // 2026-11-30 (W2-C, ml-audit §11 item 5, migration 0098): +1 table
+    // fraud_assessments — the claim fraud-assessment ledger written by
+    // mlScoringService.scoreClaim and read by the ai-ml continuous-training
+    // pipeline. Measured 294 on 2026-11-30 after `drizzle-kit push` of the
+    // full root schema against a REAL PostgreSQL 16.2 (pgserver bundled
+    // binaries; information_schema.tables BASE TABLE, current schema = 294,
+    // fraud_assessments present). Honest-count drift, not a weakening —
+    // the gate still counts information_schema at runtime; measured number
+    // wins. 293 + 1 = 294.
+    expect(stats.totalTables).toBe(294);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

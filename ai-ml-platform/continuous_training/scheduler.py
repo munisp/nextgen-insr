@@ -61,7 +61,10 @@ class TrainingScheduler:
         pipeline_config: PipelineConfig | None = None,
         state_dir: str | Path = "continuous_training/scheduler",
     ) -> None:
-        self.pipeline_config = pipeline_config or PipelineConfig()
+        # 2026-11-30 (W2-C, T-W2A-2): default config is env-wired so the
+        # deployed scheduler reaches the platform database (compose sets
+        # PG_HOST/… for ai-ml-ct); an explicit config still wins.
+        self.pipeline_config = pipeline_config or PipelineConfig.from_env()
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._state_path = self.state_dir / "scheduler_state.json"

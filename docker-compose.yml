@@ -19,6 +19,9 @@ volumes:
   opensearch_data:
   fluvio_data:
   mlflow_artifacts:
+  # 2026-11-30 (W2-C, ml-audit §11 item 8): inference feature logs + drift
+  # status shared between ai-ml-inference (writer) and ai-ml-ct (consumer).
+  ai_ml_logs:
 
 services:
 
@@ -941,6 +944,14 @@ services:
       # Used by the model registry when promotion hot-reload lands (W2-C);
       # inference itself serves the baked-in weights today.
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # 2026-11-30 (W2-C, ml-audit §11 item 8): per-request feature
+      # distributions for live drift monitoring; shared volume read by the
+      # ai-ml-ct LiveDriftMonitor and /metrics.
+      AI_ML_FEATURE_LOG: "true"
+      AI_ML_FEATURE_LOG_DIR: /ai-ml/inference_logs
+      AI_ML_DRIFT_STATUS_FILE: /ai-ml/inference_logs/drift_status.json
+    volumes:
+      - ai_ml_logs:/ai-ml/inference_logs
     ports:
       - "8300:8000"
     networks:
@@ -961,6 +972,28 @@ services:
       PORT: "8001"
       HEALTHCHECK_PATH: /ct/health
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      # 2026-11-30 (W2-C, T-W2A-4): bound MLflow registry HTTP calls so a
+      # wedged tracking server fails the CT run LOUDLY instead of hanging
+      # the scheduler thread forever.
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: "5"
+      MLFLOW_HTTP_REQUEST_TIMEOUT: "30"
+      # 2026-11-30 (W2-C, T-W2A-2): platform PostgreSQL for continuous
+      # training ingestion (same database the platform services write;
+      # values mirror the postgres service above).
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: insureportal
+      PG_PASSWORD: ${POSTGRES_PASSWORD:-insureportal_dev}
+      PG_DATABASE: insureportal
+      # 2026-11-30 (W2-C, ml-audit §11 item 5): run the training scheduler
+      # loop in this container (default off for local/test imports).
+      CT_SCHEDULER_ENABLED: "true"
+      CT_SCHEDULER_CHECK_SECONDS: "300"
+      # 2026-11-30 (W2-C, item 8): live drift inputs shared with inference.
+      AI_ML_FEATURE_LOG_DIR: /ai-ml/inference_logs
+      AI_ML_DRIFT_STATUS_FILE: /ai-ml/inference_logs/drift_status.json
+    volumes:
+      - ai_ml_logs:/ai-ml/inference_logs
     depends_on:
       postgres:
         condition: service_healthy

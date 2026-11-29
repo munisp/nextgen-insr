@@ -2,7 +2,7 @@ import { TRPCError } from "@trpc/server";
 import { desc, eq, and, count, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { auditLog, claims, policies } from "../../drizzle/schema";
+import { auditLog, claims, fraudAssessments, policies } from "../../drizzle/schema";
 import { mlScoreResults } from "../../drizzle/schema.additions";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
@@ -190,7 +190,7 @@ export const mlScoringServiceRouter = router({
       const database = await getDb();
       if (!database) throw NO_DB();
       const weights = await loadClaimRiskWeights(database);
-      const { features } = await extractClaimFeatures(database, input.claimId);
+      const { features, claim } = await extractClaimFeatures(database, input.claimId);
       const result = computeClaimRiskScore(features, weights);
 
       const [persisted] = await database
@@ -205,6 +205,20 @@ export const mlScoringServiceRouter = router({
           scoredBy: ctx.user?.email ?? ctx.user?.id?.toString() ?? null,
         })
         .returning();
+
+      // 2026-11-30 (W2-C, ml-audit §11 item 5, migration 0098): persist the
+      // same REAL assessment to fraud_assessments — the ledger the ai-ml
+      // continuous-training pipeline reads. Score, band, model version and
+      // the exact feature snapshot are the values just computed above;
+      // nothing is fabricated and no historical rows are backfilled.
+      await database.insert(fraudAssessments).values({
+        claimId: input.claimId,
+        policyId: claim.policyId,
+        score: result.score.toFixed(5),
+        riskBand: result.riskBand,
+        modelVersion: MODEL_TYPE,
+        features: result.featureBreakdown,
+      });
 
       return {
         scoreId: persisted.id,
@@ -224,7 +238,7 @@ export const mlScoringServiceRouter = router({
       const weights = await loadClaimRiskWeights(database);
       const results = [];
       for (const claimId of input.claimIds) {
-        const { features } = await extractClaimFeatures(database, claimId);
+        const { features, claim } = await extractClaimFeatures(database, claimId);
         const result = computeClaimRiskScore(features, weights);
         const [persisted] = await database
           .insert(mlScoreResults)
@@ -238,6 +252,16 @@ export const mlScoringServiceRouter = router({
             scoredBy: ctx.user?.email ?? ctx.user?.id?.toString() ?? null,
           })
           .returning();
+        // 2026-11-30 (W2-C): same fraud_assessments ledger write as
+        // scoreClaim — one real row per scored claim (see scoreClaim).
+        await database.insert(fraudAssessments).values({
+          claimId,
+          policyId: claim.policyId,
+          score: result.score.toFixed(5),
+          riskBand: result.riskBand,
+          modelVersion: MODEL_TYPE,
+          features: result.featureBreakdown,
+        });
         results.push({
           scoreId: persisted.id,
           claimId,

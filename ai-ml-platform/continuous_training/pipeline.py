@@ -78,6 +78,37 @@ class PipelineConfig:
     retrain_interval_hours: float = 24.0
     min_new_samples: int = 1000
 
+    # PostgreSQL (platform database) — 2026-11-30 (W2-C, T-W2A-2): populated
+    # by PipelineConfig.from_env(); the pipeline passes them through to
+    # IngestionConfig so scheduled runs in the ai-ml-ct container reach the
+    # platform database instead of localhost.
+    pg_host: str = "localhost"
+    pg_port: int = 5432
+    pg_database: str = "insuretech"
+    pg_user: str = "insuretech"
+    pg_password: str = ""
+
+    @classmethod
+    def from_env(cls, **overrides: Any) -> "PipelineConfig":
+        """Build a pipeline config whose ingestion points at the platform DB.
+
+        2026-11-30 (W2-C, T-W2A-2): PG resolution is delegated to
+        IngestionConfig.from_env() (single source of truth: PG_HOST/… →
+        libpq PGHOST/… → DATABASE_URL → localhost defaults).
+        """
+        ingestion = IngestionConfig.from_env()
+        cfg = cls(
+            pg_host=ingestion.pg_host,
+            pg_port=ingestion.pg_port,
+            pg_database=ingestion.pg_database,
+            pg_user=ingestion.pg_user,
+            pg_password=ingestion.pg_password,
+        )
+        if overrides:
+            from dataclasses import replace as _replace
+            cfg = _replace(cfg, **overrides)
+        return cfg
+
 
 @dataclass
 class PipelineRun:
@@ -170,7 +201,16 @@ class ContinuousTrainingPipeline:
             ks_pvalue_threshold=self.config.ks_pvalue_threshold,
             drift_feature_pct_threshold=self.config.drift_feature_pct,
         ))
-        self.ingester = PlatformDataIngester(IngestionConfig(
+        # 2026-11-30 (W2-C, T-W2A-2): env-wired ingester — the pipeline's PG
+        # fields are passed as explicit overrides so a PipelineConfig built
+        # by hand keeps working, while PipelineConfig.from_env() (used by the
+        # scheduler/api entry points) carries the compose-provided values.
+        self.ingester = PlatformDataIngester(IngestionConfig.from_env(
+            pg_host=self.config.pg_host,
+            pg_port=self.config.pg_port,
+            pg_database=self.config.pg_database,
+            pg_user=self.config.pg_user,
+            pg_password=self.config.pg_password,
             lakehouse_dir=str(self.config.lakehouse_dir),
         ))
 
@@ -265,17 +305,13 @@ class ContinuousTrainingPipeline:
 
         for model_name, config in MODEL_CONFIGS.items():
             ref_path = self.config.drift_reference_dir / f"{model_name}_reference.json"
-            data_path = self.config.data_dir / f"{model_name.replace('_detection', '_detection').replace('_prediction', '_prediction')}.parquet"
 
-            # Try loading from standard data paths
-            if not data_path.exists():
-                for suffix in ["", "_detection", "_prediction", "_adjudication", "_scoring"]:
-                    candidate = self.config.data_dir / f"{model_name}{suffix}.parquet"
-                    if candidate.exists():
-                        data_path = candidate
-                        break
+            # 2026-11-30 (W2-C): drift-check the FRESHEST data — the just-
+            # ingested live batch when one exists (same resolution order as
+            # _find_data_path), falling back to the original training data.
+            data_path = self._find_data_path(model_name)
 
-            if not data_path.exists():
+            if data_path is None or not data_path.exists():
                 print(f"  [{model_name}] No data file found — skipping drift check")
                 continue
 
@@ -496,12 +532,29 @@ class ContinuousTrainingPipeline:
             f"{primary}={metrics.get(primary, 'N/A')}"
         )
 
+    # 2026-11-30 (W2-C): model → ingestion output-prefix mapping. The
+    # ingester writes `<prefix>_ingested_<epoch>.parquet` with prefixes
+    # claims/fraud/churn/txn (data_ingestion.py ingest_all); the previous
+    # glob `<model_name>*.parquet` matched NONE of them, so retraining
+    # silently always used the stale data/ files even after a successful
+    # live ingestion.
+    _INGESTED_PREFIX = {
+        "claims_adjudication": "claims",
+        "fraud_detection": "fraud",
+        "churn_prediction": "churn",
+        "anomaly_detection": "txn",
+    }
+
     def _find_data_path(self, model_name: str) -> Path | None:
         """Find the best data file for a model."""
-        # Check ingested data first
-        ingested = list(self.config.ingestion_dir.glob(f"{model_name}*.parquet"))
+        # Check ingested data first (live PostgreSQL batches preferred)
+        prefixes = [model_name, self._INGESTED_PREFIX.get(model_name, model_name)]
+        ingested: list[Path] = []
+        for prefix in dict.fromkeys(prefixes):
+            ingested.extend(self.config.ingestion_dir.glob(f"{prefix}_ingested_*.parquet"))
+            ingested.extend(self.config.ingestion_dir.glob(f"{prefix}*.parquet"))
         if ingested:
-            return sorted(ingested, key=lambda p: p.stat().st_mtime)[-1]
+            return sorted(set(ingested), key=lambda p: p.stat().st_mtime)[-1]
 
         # Fallback to original training data
         candidates = [
