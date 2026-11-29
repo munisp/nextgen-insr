@@ -193,10 +193,24 @@ export async function runSarRetryCron(): Promise<{
         metadata: { processed, submitted, failed, skipped, durationMs },
       });
 
+      // 2026-11-29 (W1-S): compliance topic (aml.*) on a CRON/retry path —
+      // the fail-closed fluvio policy throws FluvioPublishError on
+      // non-delivery. Here we CATCH with a loud structured log instead of
+      // propagating: aborting the cron tail (or crashing the 15-minute
+      // scheduler) because the monitoring bus is down would itself block SAR
+      // re-submission; the retry cadence re-attempts delivery every run, and
+      // fluvio.ts already incremented pos_fluvio_publish_failures_total
+      // before throwing, so the degradation is pageable — honest, not silent
+      // (was `.catch(() => {})`).
       await publishToFluvio("aml.sar.retry.complete", {
         processed, submitted, failed, skipped, durationMs,
         timestamp: new Date().toISOString(),
-      }).catch(() => {});
+      }).catch(err =>
+        console.error(
+          `[SAR-CRON] FLUVIO PUBLISH NOT DELIVERED (aml.sar.retry.complete):`,
+          err
+        )
+      );
     }
 
     return { processed, submitted, failed, skipped, durationMs };

@@ -54,7 +54,13 @@ async function db() {
 async function emit(topic: string, payload: Record<string, unknown>): Promise<void> {
   try {
     await fluvioProduce(topic, { value: JSON.stringify({ ...payload, ts: Date.now() }) });
-  } catch { /* fail-open */ }
+  } catch (err) {
+    // 2026-11-29 (W1-S): LOUD catch (was silent `catch {}`) — emit() is
+    // fire-and-forget journey telemetry on non-compliance infra topics, so a
+    // fluvio outage must not fail the activity, but the drop is now surfaced
+    // (fluvio.ts also increments pos_fluvio_publish_failures_total).
+    console.error(`[journey-activities] fluvio emit NOT DELIVERED (${topic}):`, err);
+  }
 }
 
 // ─── Helper: write audit log (fail-open) ─────────────────────────────────────
@@ -353,11 +359,28 @@ export async function runUnderwritingCheck(input: {
   agentId?: number;
   policyType?: string;
   riskFactors?: Record<string, unknown>;
-}): Promise<{ approved: boolean; riskScore: number; riskCategory: string; conditions: string[]; suggestedPremium: number; declineReason: string | null }> {
+}): Promise<{
+  approved: boolean;
+  // 2026-11-29 (W1-S): NULL when no real score exists (referral path) — a
+  // fabricated number is never returned. Suggested premium is likewise NULL
+  // when there is no honest score to load.
+  riskScore: number | null;
+  riskCategory: string; // "low" | "medium" | "high" | "declined" | "referred"
+  conditions: string[];
+  suggestedPremium: number | null;
+  declineReason: string | null;
+  // 2026-11-29 (W1-S): provenance of the decision — "ollama" means the score
+  // came from a parsed LLM response; "none" means no score exists and the
+  // application was REFERRED to manual underwriting review.
+  scoreSource: "ollama" | "none";
+  referred: boolean;
+}> {
   const d = await db();
 
   // Get customer history
-  const [customer] = await d.select().from(customers).where(eq(customers.id, input.customerId)).limit(1);
+  // 2026-11-29 (W1-S): project only the columns this decision actually reads
+  // (id, status) instead of the whole PII-bearing customers row.
+  const [customer] = await d.select({ id: customers.id, status: customers.status }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
   const existingClaims = await d.select({ count: count() }).from(claims)
     .where(and(eq(claims.claimantId, input.customerId), eq(claims.status, "paid")));
   const claimCount = Number(existingClaims[0]?.count ?? 0);
@@ -373,23 +396,55 @@ Assess risk on scale 0-100 (0=lowest risk, 100=highest risk).
 Return JSON: {"score": number, "category": "low|medium|high|declined", "conditions": []}`;
 
   const aiResponse = await callOllama(prompt);
-  let riskScore = 30 + (claimCount * 10); // fallback calculation
-  let riskCategory = "low";
+
+  // 2026-11-29 (W1-S): FAIL-CLOSED scoring (bizrules-audit §4 / Top-20 #10).
+  // The previous fallback — riskScore = 30 + claimCount*10 when Ollama was
+  // down or unparseable — silently underwrote policies on a FABRICATED
+  // heuristic score. That fallback is removed. Now:
+  //   - a score exists ONLY when the LLM returned a parseable numeric score
+  //     (scoreSource "ollama");
+  //   - otherwise the application is REFERRED to the manual underwriting
+  //     queue (underwriting_applications row, status "referred", NULL score)
+  //     and approved=false — the binding journeys all stop on !approved, so
+  //     no policy is ever bound on an unscoreable application;
+  //   - the hard KYC-inactive decline below is independent of the LLM and
+  //     still applies (fail-closed on identity).
+  let riskScore: number | null = null;
+  let riskCategory = "";
   let conditions: string[] = [];
+  let scoreSource: "ollama" | "none" = "none";
 
-  try {
-    const parsed = JSON.parse(aiResponse.match(/\{.*\}/s)?.[0] ?? "{}");
-    if (parsed.score) riskScore = Math.min(100, Math.max(0, parsed.score));
-    if (parsed.category) riskCategory = parsed.category;
-    if (parsed.conditions) conditions = parsed.conditions;
-  } catch { /* use fallback */ }
+  if (aiResponse !== "AI_UNAVAILABLE") {
+    try {
+      // 2026-11-29 (W1-S, R1): explicitly narrowed parse — JSON.parse returns
+      // `any`, and calling .filter on an any-typed member tripped
+      // @typescript-eslint/no-unsafe-call (+1 over the ratchet baseline).
+      const parsed: unknown = JSON.parse(aiResponse.match(/\{.*\}/s)?.[0] ?? "{}");
+      const obj = (parsed ?? {}) as { score?: unknown; category?: unknown; conditions?: unknown };
+      if (typeof obj.score === "number" && Number.isFinite(obj.score)) {
+        riskScore = Math.min(100, Math.max(0, obj.score));
+        if (typeof obj.category === "string" && ["low", "medium", "high", "declined"].includes(obj.category)) {
+          riskCategory = obj.category;
+        }
+        if (Array.isArray(obj.conditions)) {
+          conditions = obj.conditions.filter((c: unknown): c is string => typeof c === "string");
+        }
+        scoreSource = "ollama";
+      }
+    } catch { /* unparseable → referral path below (fail-closed) */ }
+  }
+  // 2026-11-29 (W1-S): a scored response without a usable category is banded
+  // deterministically FROM THE REAL SCORE (never a fabricated score).
+  if (scoreSource === "ollama" && !riskCategory) {
+    riskCategory = riskScore! >= 70 ? "high" : riskScore! >= 40 ? "medium" : "low";
+  }
 
-  // Business rules override
+  // Business rules override (hard rules — independent of the LLM score)
   if (customer?.status !== "active") {
     riskCategory = "declined";
     conditions.push("KYC verification required before policy issuance");
   }
-  if (claimCount > 3) {
+  if (claimCount > 3 && riskScore !== null) {
     riskScore = Math.max(riskScore, 70);
     riskCategory = riskScore >= 80 ? "high" : "medium";
     conditions.push("High claims history — additional premium loading applied");
@@ -398,27 +453,76 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
     conditions.push("Sum insured > ₦50M requires reinsurance cession");
   }
 
+  const applicationRef = `UW-${Date.now().toString(36).toUpperCase()}`;
+
+  // ── Referral path (2026-11-29, W1-S): no real score and no hard decline →
+  // honest manual-review referral, NEVER a fabricated approval. ─────────────
+  if (riskCategory !== "declined" && scoreSource === "none") {
+    const referralReason = aiResponse === "AI_UNAVAILABLE"
+      ? "AI risk scoring service unavailable — referred to manual underwriting review"
+      : "AI risk scoring response unparseable — referred to manual underwriting review";
+    const referralConditions = [referralReason, ...conditions];
+    // The referral row IS the manual-review routing — it must be durable, so
+    // this insert is AWAITED (a lost referral row would be a silent drop of a
+    // regulatory-relevant record; if the insert fails the activity throws and
+    // Temporal retries — still fail-closed, never an approval).
+    await d.insert(underwritingApps).values({
+      applicationRef,
+      customerId: input.customerId,
+      productId: input.productId ?? 0,
+      agentId: input.agentId ?? null,
+      sumInsured: String(input.sumInsured),
+      riskScore: null, // honest: no score exists
+      riskCategory: "referred",
+      status: "referred",
+      conditions: referralConditions,
+      decisionAt: new Date(),
+    });
+    await emit("underwriting-events", { eventType: "underwriting.referred", customerId: input.customerId, applicationRef, reason: referralReason });
+    return {
+      approved: false,
+      riskScore: null,
+      riskCategory: "referred",
+      conditions: referralConditions,
+      suggestedPremium: null, // no honest premium basis without a score
+      declineReason: referralReason,
+      scoreSource: "none",
+      referred: true,
+    };
+  }
+
   const approved = riskCategory !== "declined";
   // Suggested premium: 2% of sum insured with risk loading (NAICOM floor rates)
-  const suggestedPremium = Math.round(input.sumInsured * 0.02 * (1 + riskScore / 100) * 100) / 100;
+  // 2026-11-29 (W1-S): NULL when no real score exists (KYC-decline while the
+  // scorer is down) — never priced on a fabricated score.
+  const suggestedPremium = riskScore !== null
+    ? Math.round(input.sumInsured * 0.02 * (1 + riskScore / 100) * 100) / 100
+    : null;
   const declineReason = approved ? null : (conditions[0] ?? "Underwriting declined");
 
-  // Record underwriting application
+  // Record underwriting application.
+  // 2026-11-29 (W1-S): this insert is now AWAITED (was `.catch(() => {})`
+  // "non-blocking") — an underwriting decision with no persisted record is a
+  // regulatory-relevant silent drop (bizrules-audit §4). If the insert fails
+  // the activity throws and Temporal retries; decisions never occur without
+  // an audit row.
   await d.insert(underwritingApps).values({
-    applicationRef: `UW-${Date.now().toString(36).toUpperCase()}`,
+    applicationRef,
     customerId: input.customerId,
     productId: input.productId ?? 0,
     agentId: input.agentId ?? null,
     sumInsured: String(input.sumInsured),
-    riskScore: String(riskScore),
+    // 2026-11-29 (W1-S): NULL when no real score exists (was String(null) =
+    // the literal "null", which would also fail the numeric column).
+    riskScore: riskScore !== null ? String(riskScore) : null,
     riskCategory,
     status: approved ? "approved" : "declined",
     conditions: conditions.length > 0 ? conditions : null,
     decisionAt: new Date(),
-  }).catch(() => {}); // non-blocking
+  });
 
   await emit("underwriting-events", { eventType: "underwriting.completed", customerId: input.customerId, riskScore, riskCategory, approved });
-  return { approved, riskScore, riskCategory, conditions, suggestedPremium, declineReason };
+  return { approved, riskScore, riskCategory, conditions, suggestedPremium, declineReason, scoreSource, referred: false };
 }
 
 export async function collectInsurancePremium(input: {

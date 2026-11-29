@@ -491,7 +491,13 @@ export const amlScreeningRouter = router({
         });
       }
 
-      // Publish to Fluvio for real-time monitoring
+      // Publish to Fluvio for real-time monitoring.
+      // 2026-11-29 (W1-S): compliance topic (aml.*) — the fail-closed fluvio
+      // policy throws FluvioPublishError on non-delivery and that throw now
+      // PROPAGATES (was a silent `.catch(() => {})` swallow). AML screening
+      // is a regulatory path: a lost monitoring event must be a loud failure
+      // (pos_fluvio_publish_failures_total is incremented in fluvio.ts
+      // before the throw). The filing row above remains durable either way.
       await publishToFluvio("aml.screening.results", {
         filingId: filing.id,
         entityName: input.entityName,
@@ -501,7 +507,7 @@ export const amlScreeningRouter = router({
         requiresSar,
         requiresCtr,
         timestamp: new Date().toISOString(),
-      }).catch(() => {}); // eventing is best-effort; the filing row above is authoritative
+      });
 
       await writeAuditLog({
         action: "AML_SCREENING",
@@ -607,14 +613,20 @@ export const amlScreeningRouter = router({
           .where(eq(complianceFilings.id, input.filingId));
       }
 
-      // Publish event
+      // Publish event.
+      // 2026-11-29 (W1-S): compliance topic (aml.*) on the SAR-filing path —
+      // the fail-closed fluvio policy throws FluvioPublishError on
+      // non-delivery and that throw now PROPAGATES (was a silent
+      // `.catch(() => {})` swallow). A lost SAR-filed event is a regulatory
+      // silent drop and must surface loudly; the metric
+      // pos_fluvio_publish_failures_total is incremented in fluvio.ts.
       await publishToFluvio("aml.sar.filed", {
         sarFilingId: sarFiling.id,
         sarReference: sarRef,
         nfiuReference: nfiuResult.nfiuReference,
         submitted: nfiuResult.success,
         timestamp: new Date().toISOString(),
-      }).catch(() => {});
+      });
 
       await writeAuditLog({
         action: "SAR_FILED",

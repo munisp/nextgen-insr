@@ -12,9 +12,58 @@
 import { z } from "zod";
 
 import logger from "./_core/logger";
+// 2026-11-29 (W1-S): failure counter for the fail-closed policy below.
+import { fluvioPublishFailuresTotal } from "./metrics";
 
-const FLUVIO_HTTP_URL = process.env.FLUVIO_HTTP_URL ?? "http://localhost:9003";
+// 2026-11-29 (W1-I): default port fixed — :9003 is Fluvio's native BINARY
+// protocol port (no HTTP listener; every event was silently dropped). The
+// HTTP contract is served by the fluvio-producer sidecar on :8041.
+// NOTE: that sidecar is currently a buffer-only stub (ticket T-W1-2) — the
+// "buffered"-is-failure check in publishToFluvio() below is the teeth
+// against silently accepting events it cannot deliver.
+const FLUVIO_HTTP_URL = process.env.FLUVIO_HTTP_URL ?? "http://localhost:8041";
 const FLUVIO_TIMEOUT_MS = 5_000;
+
+// 2026-11-29 (W1-I): FAIL-CLOSED publish policy (was fail-open warn-and-drop —
+// a compliance-relevant silent loss for fraud/AML events).
+//   - compliance topics (fraud.alert, aml.*, naicom.*): publish failures THROW
+//     FluvioPublishError — no silent drops on the regulatory path.
+//   - all other topics: loud structured logger.error (never silent).
+//   - FLUVIO_FAIL_CLOSED=all     → every topic throws on failure.
+//   - FLUVIO_FAIL_CLOSED=none    → legacy warn-only behaviour (TESTS ONLY —
+//     vitest.*.config.ts pin FLUVIO_HTTP_URL to a dead port; never set in prod).
+// A 200 response is NOT sufficient: the body must not report
+// {"status":"buffered"} (the stub sidecar's non-delivery ack). If the body
+// carries a status field it must be in DELIVERED_STATUSES; bodies without a
+// status field are accepted (bare-200 bridges) unless
+// FLUVIO_REQUIRE_DELIVERED_ACK=true.
+export class FluvioPublishError extends Error {
+  constructor(
+    message: string,
+    public readonly topic: string,
+    public readonly cause?: unknown
+  ) {
+    super(message);
+    this.name = "FluvioPublishError";
+  }
+}
+
+type FluvioFailClosedMode = "compliance" | "all" | "none";
+const FLUVIO_FAIL_CLOSED: FluvioFailClosedMode =
+  (process.env.FLUVIO_FAIL_CLOSED as FluvioFailClosedMode) || "compliance";
+const FLUVIO_REQUIRE_DELIVERED_ACK = process.env.FLUVIO_REQUIRE_DELIVERED_ACK === "true";
+
+const DELIVERED_STATUSES = new Set(["delivered", "produced", "sent", "ok"]);
+
+function isComplianceTopic(topic: string): boolean {
+  return topic === "fraud.alert" || topic.startsWith("aml.") || topic.startsWith("naicom.");
+}
+
+function mustThrow(topic: string): boolean {
+  if (FLUVIO_FAIL_CLOSED === "none") return false;
+  if (FLUVIO_FAIL_CLOSED === "all") return true;
+  return isComplianceTopic(topic);
+}
 
 // ── Payload Schemas ───────────────────────────────────────────────────────────
 
@@ -113,6 +162,11 @@ export async function publishToFluvio(
     }
   }
 
+  // 2026-11-29 (W1-I): fail-closed delivery (see policy block above). Any
+  // failure — connection error, non-2xx, or a 200 whose body admits the event
+  // was only buffered — is surfaced: thrown for compliance topics (or all
+  // topics under FLUVIO_FAIL_CLOSED=all), structured error log otherwise.
+  let failure: FluvioPublishError | null = null;
   try {
     const res = await fetch(`${FLUVIO_HTTP_URL}/produce/${topic}`, {
       method: "POST",
@@ -124,10 +178,53 @@ export async function publishToFluvio(
       signal: AbortSignal.timeout(FLUVIO_TIMEOUT_MS),
     });
     if (!res.ok) {
-      logger.warn(`[Fluvio] Produce to ${topic} failed: ${res.status}`);
+      failure = new FluvioPublishError(`produce to ${topic} failed: HTTP ${res.status}`, topic);
+    } else {
+      // 2026-11-29 (W1-I): teeth against the stub sidecar — a 200 is not
+      // delivery. Inspect the ack body when present.
+      const text = await res.text();
+      if (text) {
+        try {
+          const ack = JSON.parse(text) as { status?: unknown };
+          if (typeof ack.status === "string") {
+            const status = ack.status.toLowerCase();
+            if (status === "buffered" || !DELIVERED_STATUSES.has(status)) {
+              failure = new FluvioPublishError(
+                `produce to ${topic} NOT delivered (bridge ack status="${ack.status}")`, topic);
+            }
+          } else if (FLUVIO_REQUIRE_DELIVERED_ACK) {
+            failure = new FluvioPublishError(
+              `produce to ${topic} returned 200 without a delivered ack`, topic);
+          }
+        } catch {
+          if (FLUVIO_REQUIRE_DELIVERED_ACK) {
+            failure = new FluvioPublishError(
+              `produce to ${topic} returned a non-JSON ack body`, topic);
+          }
+        }
+      } else if (FLUVIO_REQUIRE_DELIVERED_ACK) {
+        failure = new FluvioPublishError(`produce to ${topic} returned an empty ack body`, topic);
+      }
     }
-  } catch {
-    logger.warn(`[Fluvio] Produce to ${topic} unavailable — event dropped`);
+  } catch (err) {
+    failure = err instanceof FluvioPublishError
+      ? err
+      : new FluvioPublishError(`produce to ${topic} unavailable — event NOT delivered`, topic, err);
+  }
+
+  if (failure) {
+    // 2026-11-29 (W1-S): every non-delivered publish increments the
+    // pos_fluvio_publish_failures_total metric (server/metrics.ts) so a
+    // silent-looking outage is pageable from either surface.
+    if (mustThrow(topic)) {
+      fluvioPublishFailuresTotal.inc({ topic, outcome: "thrown" });
+      throw failure;
+    }
+    fluvioPublishFailuresTotal.inc({ topic, outcome: "logged" });
+    logger.error(
+      { topic, err: String(failure), failClosedMode: FLUVIO_FAIL_CLOSED },
+      "[Fluvio] Event NOT delivered (non-compliance topic, surfacing without throwing)"
+    );
   }
 }
 

@@ -208,9 +208,13 @@ export async function generateJ20PdfReport(workflowId: string): Promise<{
     const pdfUrl = await uploadToS3(fileName, pdfBuffer, "text/markdown");
 
     // Emit Fluvio event
+    // 2026-11-29 (W1-S): fire-and-forget telemetry (non-compliance topic) —
+    // loud catch, never silent; metric incremented inside fluvio.ts.
     await fluvioProduce("platform.health.report.generated", {
       value: JSON.stringify({ workflowId, pdfUrl, reportDate, overallStatus: reportData.overallStatus }),
-    });
+    }).catch(err =>
+      logger.error({ msg: "[j20-scheduler] fluvio publish NOT DELIVERED (platform.health.report.generated)", error: (err as Error).message })
+    );
 
     return { pdfUrl, reportDate, summary: reportData };
   } catch {
@@ -318,6 +322,8 @@ export async function sendJ20Notification(input: {
   }
 
   // Always emit Fluvio event
+  // 2026-11-29 (W1-S): fire-and-forget telemetry (non-compliance topic) —
+  // loud catch (was silent `.catch(() => {})`); metric inside fluvio.ts.
   await fluvioProduce("platform.health.notification.sent", {
     value: JSON.stringify({
       workflowId: input.workflowId,
@@ -325,7 +331,9 @@ export async function sendJ20Notification(input: {
       breachCount: input.slaBreaches.length,
       ts: Date.now(),
     }),
-  }).catch(() => {});
+  }).catch(err =>
+    logger.error({ msg: "[j20-scheduler] fluvio publish NOT DELIVERED (platform.health.notification.sent)", error: (err as Error).message })
+  );
 }
 
 // ── Bootstrap: create all default J20 schedules on server start ───────────────

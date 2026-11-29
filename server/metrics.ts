@@ -110,6 +110,18 @@ export const fraudAlertsTotal = new Counter({
   registers: [registry],
 });
 
+// 2026-11-29 (W1-S): fail-closed fluvio publish visibility — every
+// non-delivered publish is counted here (thrown = FluvioPublishError raised
+// to the caller on compliance topics; logged = surfaced via loud structured
+// error on non-compliance topics). A non-zero rate means events are NOT
+// reaching the stream and must page, regardless of which path surfaced it.
+export const fluvioPublishFailuresTotal = new Counter({
+  name: "pos_fluvio_publish_failures_total",
+  help: "Total fluvio publishes NOT delivered (event never reached the stream)",
+  labelNames: ["topic", "outcome"] as const, // outcome: thrown | logged
+  registers: [registry],
+});
+
 // ── Business-domain counters ──────────────────────────────────────────────────
 
 export const kycSessionsTotal = new Counter({

@@ -44,6 +44,10 @@ import { financialProcedure } from "../_core/permifyMiddleware";
 import { validateAudioUrl } from "../_core/voiceTranscription";
 import { getDb } from "../db";
 import { fluvioProduce } from "../fluvio";
+// 2026-11-29 (W1-S): all 13 fluvioProduce fire-and-forget sites in this file
+// (non-compliance topics) now catch with a LOUD console.error instead of the
+// old silent `.catch(() => {})` — fluvio.ts increments
+// pos_fluvio_publish_failures_total for every non-delivered publish.
 import { kafkaPublish, TOPICS } from "../kafka";
 import { writeAuditLog } from "../lib/auditLogger";
 import { acquireLock, releaseLock, getRedisClient } from "../lib/redisClient";
@@ -197,7 +201,7 @@ export const telematicsRouter = router({
       // Emit Fluvio event for real-time monitoring
       await fluvioProduce("telematics.event.recorded", {
         value: JSON.stringify({ eventId: event.id, policyId: input.policyId, eventType: input.eventType, riskScore }),
-      }).catch(() => {});
+      }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return { success: true, eventId: event.id, riskScore, drivingScore };
     }),
@@ -363,7 +367,7 @@ export const telematicsRouter = router({
         batchDuplicates: duplicates,
       };
       await kafkaPublish(TOPICS.TELEMATICS_SCORE_UPDATED, String(input.policyId), eventPayload).catch(() => false);
-      await fluvioProduce("telematics.score.updated", { value: JSON.stringify(eventPayload) }).catch(() => {});
+      await fluvioProduce("telematics.score.updated", { value: JSON.stringify(eventPayload) }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return {
         success: true as const,
@@ -614,7 +618,7 @@ export const cvClaimsRouter = router({
 
       await fluvioProduce("claims.cv.assessed", {
         value: JSON.stringify({ claimId: input.claimId, assessmentCount: assessments.length }),
-      }).catch(() => {});
+      }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return { assessments, autoApproved: assessments.some(a => a.autoApproved) };
     }),
@@ -686,7 +690,7 @@ export const fraudNetworkRouter = router({
       if (networkScore > 0.7) {
         await fluvioProduce("fraud.network.alert", {
           value: JSON.stringify({ entityType: input.entityType, entityId: input.entityId, networkScore, fraudFlags }),
-        }).catch(() => {});
+        }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
         await writeAuditLog({
           action: "FRAUD_NETWORK_ALERT",
@@ -828,7 +832,7 @@ export const healthWearablesRouter = router({
 
       await fluvioProduce("health.wearable.reading", {
         value: JSON.stringify({ customerId: ctx.user.id, wellnessScore, rewardPoints }),
-      }).catch(() => {});
+      }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return { readingId: reading.id, wellnessScore, rewardPoints };
     }),
@@ -1170,7 +1174,7 @@ export const p2pPoolsRouter = router({
 
         await fluvioProduce("p2p.pool.claim", {
           value: JSON.stringify({ poolId: input.poolId, claimId: claim.id, amount: input.claimAmount }),
-        }).catch(() => {});
+        }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
         return { claimId: claim.id, status: "pending", paidFromPool: 0, paidFromInsurer: 0 };
       } finally {
@@ -1471,7 +1475,7 @@ export const p2pPoolsRouter = router({
         wakalaFeeAmount: wakalaFee || undefined,
       };
       await kafkaPublish(TOPICS.POOL_SURPLUS_PROPOSED, String(period.id), eventPayload).catch(() => false);
-      await fluvioProduce("pool.surplus.proposed", { value: JSON.stringify(eventPayload) }).catch(() => {});
+      await fluvioProduce("pool.surplus.proposed", { value: JSON.stringify(eventPayload) }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return {
         success: true as const,
@@ -1534,7 +1538,7 @@ export const p2pPoolsRouter = router({
       });
       const eventPayload = { id: `pool-surplus-approved-${period.id}`, periodId: period.id, poolId: period.poolId, lines: proposed.length };
       await kafkaPublish(TOPICS.POOL_SURPLUS_APPROVED, String(period.id), eventPayload).catch(() => false);
-      await fluvioProduce("pool.surplus.approved", { value: JSON.stringify(eventPayload) }).catch(() => {});
+      await fluvioProduce("pool.surplus.approved", { value: JSON.stringify(eventPayload) }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return { success: true as const, idempotent: false as const, periodId: period.id, status: "distribution_approved", lines: proposed.length };
     }),
@@ -1739,7 +1743,7 @@ export const p2pPoolsRouter = router({
         periodId: period.id, poolId: period.poolId, executed, failed, totalApproved,
       };
       await kafkaPublish(TOPICS.POOL_SURPLUS_EXECUTED, String(period.id), eventPayload).catch(() => false);
-      await fluvioProduce("pool.surplus.executed", { value: JSON.stringify(eventPayload) }).catch(() => {});
+      await fluvioProduce("pool.surplus.executed", { value: JSON.stringify(eventPayload) }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return {
         success: failed === 0,
@@ -1942,7 +1946,7 @@ export const voiceClaimsRouter = router({
       if (intent === "fnol" && !input.claimId) {
         await fluvioProduce("claims.voice.fnol", {
           value: JSON.stringify({ customerId: ctx.user.id, transcript, entities }),
-        }).catch(() => {});
+        }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
       }
 
       return { transcriptId: record.id, transcript, intent, entities, confidence };
@@ -2068,7 +2072,7 @@ export const parametricRouter = router({
 
             await fluvioProduce("parametric.payout.triggered", {
               value: JSON.stringify({ triggerId: trigger.id, payoutId: payout.id, amount: trigger.payoutAmount }),
-            }).catch(() => {});
+            }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
             processed.push({ triggerId: trigger.id, payoutId: payout.id, amount: trigger.payoutAmount });
           }
@@ -2614,7 +2618,7 @@ export const sloMonitorRouter = router({
 
         await fluvioProduce("slo.breach.detected", {
           value: JSON.stringify({ sloId: input.sloId, serviceName: slo.serviceName, measuredValue: input.measuredValue }),
-        }).catch(() => {});
+        }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
       }
 
       return { burnId: burn.id, isBreached };
@@ -2941,7 +2945,7 @@ export const usageCoverRouter = router({
         coverType: input.coverType, expiresAt: expiresAt.toISOString(),
       };
       await kafkaPublish(TOPICS.USAGE_COVER_ACTIVATED, String(inserted.id), eventPayload).catch(() => false);
-      await fluvioProduce("usagecover.activated", { value: JSON.stringify(eventPayload) }).catch(() => {});
+      await fluvioProduce("usagecover.activated", { value: JSON.stringify(eventPayload) }).catch(err => console.error("[innovationRouters] fluvio publish NOT DELIVERED:", err));
 
       return {
         success: true as const, idempotent: false as const,
