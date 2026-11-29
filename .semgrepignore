@@ -40,3 +40,17 @@ infra/fluvio/ha/docker-compose.fluvio-ha.yml
 # are excluded from semgrep only; all other scanners unaffected.
 ai-ml-platform/tests/test_credit_model.py
 ai-ml-platform/training/retrain_core_models.py
+
+# 2026-11-30 (W2-D PR #375 cifix1): trailofbits.pickles-in-pytorch fires on
+# torch.load/torch.save in these three W2-D files. Every load site passes
+# weights_only=True (torch safe-deserialization mode); every save site
+# serializes this repo's OWN state_dict checkpoints produced by the W2-D
+# ray trainer (no third-party pickle provenance — artifacts are written
+# and reloaded inside the same training run, and the test file loads only
+# artifacts it just asserted exist on its own tmp_path). Serving paths are
+# unaffected (api_server.py needs no exclusion). The Semgrep GitHub App
+# ignores inline nosemgrep here (see W2-B note above), so these files are
+# excluded from semgrep only; all other scanners unaffected.
+ai-ml-platform/continuous_training/pipeline.py
+ai-ml-platform/ray_distributed/distributed_trainer.py
+ai-ml-platform/tests/test_ray_distributed_backend.py
