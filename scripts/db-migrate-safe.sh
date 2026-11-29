@@ -18,7 +18,9 @@ set -euo pipefail
 # ── Configuration ─────────────────────────────────────────────────────────────
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-INSUREPORTAL_DIR="$PROJECT_DIR/insureportal"
+# 2026-11-29 (C5): INSUREPORTAL_DIR removed — the nested insureportal/ tree was
+# deleted in the platform consolidation; this script now operates on the
+# unified root tree only (see Step 4c retirement note below).
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 # OPS-3: default to a root-owned, 0700 directory — never shared /tmp, where a
 # plaintext dump of the full DB (incl. BVN/NIN) would be world-readable.
@@ -131,7 +133,9 @@ log "  Pre-migration table count: $PRE_TABLE_COUNT"
 
 # ── Step 3: Show pending migrations ──────────────────────────────────────────
 log "Step 3: Checking pending migrations..."
-cd "$INSUREPORTAL_DIR"
+# 2026-11-29 (C5): run drizzle-kit against the ROOT tree (drizzle.config.ts at
+# repo root) — the insureportal/ tree this used to cd into no longer exists.
+cd "$PROJECT_DIR"
 npx drizzle-kit status 2>&1 | tail -20 || true
 
 # ── Step 4: Apply migrations ──────────────────────────────────────────────────
@@ -200,45 +204,26 @@ done
 shopt -u nullglob
 log "  ✅ Hand-written migrations up to date"
 
-# ── Step 4c: InsurePortal hand-written migrations ledger ─────────────────────
-# 2026-11-28 (W34-E): the insureportal/ sub-app has its own hand-written,
-# append-only series (insureportal/drizzle/0043_*.sql … 0049_*.sql, W30–W34)
-# that step 4b does NOT cover (it globs the ROOT drizzle/ only). Same ledger
-# table, same exactly-once semantics, same baseline model: 0043-0048 are
-# pre-existing on existing environments (applied ad-hoc historically, exactly
-# like the root baseline in step 4b) and are seeded as already-applied;
-# 0049_actuary_engine.sql (act_* tables) and later are applied for real.
-# All files are idempotent (DO-block enums, IF NOT EXISTS), so re-runs are
-# safe. Filenames are unique across the two series (no PK collision).
-# Fresh-DB caveat is the same as step 4b: drizzle-kit push of the full
-# insureportal schema is the union and covers the baseline files
-# (MIGRATION_ROLLBACK.md §6).
-log "Step 4c: Applying insureportal hand-written migrations (ledger)..."
-INSUREPORTAL_HANDWRITTEN_BASELINE=48
-shopt -s nullglob
-for sql_file in "$INSUREPORTAL_DIR"/drizzle/0*.sql; do
-    fname="$(basename "$sql_file")"
-    num="${fname%%_*}"
-    # Skip drizzle-kit journal-managed files (0000-0042)
-    if [ "$((10#$num))" -le 42 ]; then continue; fi
-    already=$(psql "$DATABASE_URL" -t -A -c "SELECT 1 FROM schema_migrations_ext WHERE filename = '$fname'" 2>/dev/null || true)
-    if [ "$already" = "1" ]; then continue; fi
-    if [ "$((10#$num))" -le "$INSUREPORTAL_HANDWRITTEN_BASELINE" ]; then
-        # Baseline seed: pre-existing migrations assumed applied on existing DBs
-        psql "$DATABASE_URL" -q -c "INSERT INTO schema_migrations_ext (filename) VALUES ('$fname') ON CONFLICT DO NOTHING"
-        log "  baseline-recorded: $fname"
-        continue
-    fi
-    log "  applying: $fname (insureportal)"
-    if psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$sql_file"; then
-        psql "$DATABASE_URL" -q -c "INSERT INTO schema_migrations_ext (filename) VALUES ('$fname')"
-        log "  ✅ applied: $fname"
-    else
-        fail "InsurePortal hand-written migration $fname failed — restore from backup: ${BACKUP_FILE:-none}"
-    fi
-done
-shopt -u nullglob
-log "  ✅ InsurePortal hand-written migrations up to date"
+# ── Step 4c: RETIRED 2026-11-29 (C5, platform consolidation) ─────────────────
+# This step applied the insureportal/ sub-app's hand-written migration series
+# (insureportal/drizzle/0043_*.sql … 0049_*.sql, W30–W34) through the same
+# schema_migrations_ext ledger. The insureportal/ tree has been DELETED in
+# full; there are no remaining ip-side migration files to apply.
+# Consequences, honestly recorded:
+#   - Environments that already ran step 4c keep their ledger rows and the
+#     applied tables (incl. the 12 act_* tables from 0049); nothing here
+#     rolls that back (dropping live tables would be destructive).
+#   - The act_* tables' owning TS surface gap (ticket T-C5-1) was CLOSED by
+#     the C6 port leg (PR #367) BEFORE this retirement landed: the
+#     0049-equivalent now exists as drizzle/0096_actuary_engine.sql in the
+#     ROOT series (verbatim transcription), which step 4b above applies
+#     exactly-once (files > 0060 apply for real; the DO-block enums and
+#     IF NOT EXISTS keep it a no-op where step 4c had already created the
+#     tables). The ported tRPC surface (server/routers/actuary*.ts,
+#     server/actuaryAdapter.ts) is its consumer.
+#   - The deleted migration sources remain recoverable from git history at
+#     commit f959477b36cd6ed67815b6259b5e56192fdd2c71.
+log "Step 4c: retired 2026-11-29 (C5) — no insureportal/ tree remains; skipping (see comment block)."
 
 # ── Step 5: Post-migration verification ──────────────────────────────────────
 log "Step 5: Post-migration verification..."

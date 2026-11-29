@@ -18,7 +18,10 @@ paths = [
   '''^k8s/base/secrets\.yaml$''',      # placeholder dockerconfigjson example
   '''^services/rust/did-identity/src/main\.rs$''',
   '''^openappsec-apisix-integration/''',
-  '''^insureportal/server/routers/nigeriaPaymentRails\.ts$''',  # sk_test_placeholder placeholder
+  # 2026-11-29 (C5): the '''^insureportal/server/routers/nigeriaPaymentRails\.ts$'''
+  # allowlist entry was removed with the deleted insureportal/ tree. The C3
+  # port at server/routers/nigeriaPaymentRails.ts carries NO sk_test placeholder
+  # (grep-verified before removal), so no replacement entry is needed.
   '''^load-test/''',
   '''^tests/integration/stress_test_10k\.mjs$''',   # idempotency test key constant
   '''^infra/vault/init-vault-complete\.sh$''',      # dev Vault bootstrap (dev-only key)

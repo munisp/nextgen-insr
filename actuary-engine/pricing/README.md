@@ -162,10 +162,23 @@ that depends on accumulation checks will not accept quotes. Point
 
 ### Database migration
 
-`insureportal/drizzle/0049_actuary_engine.sql` (12 `act_*` tables) runs in
+2026-11-29 (C5 reconciliation): 0049's content now lives in the ROOT series
+as `drizzle/0096_actuary_engine.sql` — a verbatim transcription of the
+deleted `insureportal/drizzle/0049_actuary_engine.sql` (12 `act_*` tables),
+landed by the C6 port leg (PR #367, closes T-C5-1) together with the tRPC
+surface (server/routers/actuary*.ts, server/actuaryAdapter.ts) that consumes
+this pricing service. 0096 runs in the production deploy path via
+`scripts/db-migrate-safe.sh` STEP 4B (the root-series ledger; files > 0060
+apply exactly once) — the old ip-side step 4c is RETIRED with the deleted
+tree (dated comment in the script). The DO-block enums + `IF NOT EXISTS`
+keep 0096 a no-op in environments where step 4c had already created the
+tables. Pre-C5 text preserved below for provenance:
+
+`insureportal/drizzle/0049_actuary_engine.sql` (12 `act_*` tables) ran in
 the production deploy path via `scripts/db-migrate-safe.sh` step 4c
 (invoked by `make -f Makefile.production db-migrate`): the
-`schema_migrations_ext` ledger applies insureportal hand-written files
-> 0048 exactly once; 0043-0048 are baseline-recorded as pre-existing (same
+`schema_migrations_ext` ledger applied insureportal hand-written files
+> 0048 exactly once; 0043-0048 were baseline-recorded as pre-existing (same
 model as the root series in step 4b). The file is idempotent
-(DO-block enums + `IF NOT EXISTS`), so re-application is safe.
+(DO-block enums + `IF NOT EXISTS`), and remains recoverable from git
+history at commit f959477b36cd6ed67815b6259b5e56192fdd2c71.
