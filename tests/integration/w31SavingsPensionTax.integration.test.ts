@@ -104,6 +104,20 @@ const plainUser = {
   keycloakSub: "k-w31b-user",
 } as unknown as TrpcContext["user"];
 
+// 2026-11-29 (W1-S): the deposit/withdraw money paths are now authorized —
+// the acting principal is DERIVED from the session (staff role / agent
+// session / owning customer profile). Account 6 has customerId/agentId NULL,
+// so ONLY staff may post to it; the mutation tests below therefore run as
+// this staff user, and plainUser now pins the FORBIDDEN closure of the old
+// IDOR (bizrules-audit Top-20 #1).
+const staffUser = {
+  id: 950032,
+  email: "teller@w31b.test",
+  name: "Back Office",
+  role: "admin",
+  keycloakSub: "k-w31b-staff",
+} as unknown as TrpcContext["user"];
+
 // Minimal DDL — schema-verbatim column names/types for every column the
 // procedures under test read or write (drizzle/schema.ts: W30 section
 // :5715-5927 == migration 0047; customers :1305; agents :282; transactions
@@ -188,10 +202,14 @@ CREATE TABLE IF NOT EXISTS "pension_contributions" (
   "createdAt" timestamp DEFAULT now() NOT NULL,
   "updatedAt" timestamp DEFAULT now() NOT NULL
 );
+-- 2026-11-29 (W1-S): "keycloakSub" added — the W1-S savings money-path
+-- authorization gate (server/routers/savingsProducts.ts resolveSavingsActor)
+-- resolves member identity via customers.keycloakSub = String(ctx.user.id).
 CREATE TABLE IF NOT EXISTS "customers" (
   "id" serial PRIMARY KEY,
   "firstName" varchar(64) NOT NULL,
-  "lastName" varchar(64) NOT NULL
+  "lastName" varchar(64) NOT NULL,
+  "keycloakSub" varchar(128)
 );
 CREATE TABLE IF NOT EXISTS "agents" (
   "id" serial PRIMARY KEY,
@@ -425,7 +443,9 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
 
   // ── Empty-domain honesty (runs BEFORE seeding) ──────────────────────────
   it("empty domain returns honest empty arrays — never fabricated rows", async () => {
-    const savCaller = savingsProductsRouter.createCaller(ctxFor(plainUser));
+    // 2026-11-29 (W1-S, T1): list is now scoped per principal — the global
+    // view is staff-only (plainUser → FORBIDDEN, pinned below).
+    const savCaller = savingsProductsRouter.createCaller(ctxFor(staffUser));
     const penCaller = pensionCollectionRouter.createCaller(ctxFor(plainUser));
     expect(await savCaller.list()).toEqual({ accounts: [] });
     expect(await penCaller.history()).toEqual({ contributions: [] });
@@ -441,8 +461,10 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
 
     // ── savingsProducts.list ───────────────────────────────────────────────
     it("savingsProducts.list returns one row per account with ledger-derived balances", async () => {
+      // 2026-11-29 (W1-S, T1): staff caller — the global account listing is
+      // staff-only now (members/agents are scoped to their own accounts).
       const res = await savingsProductsRouter
-        .createCaller(ctxFor(plainUser))
+        .createCaller(ctxFor(staffUser))
         .list();
       expect(res.accounts.length).toBe(6); // dormant + closed still listed
       const byAcct = new Map(res.accounts.map(a => [a.accountNo, a]));
@@ -484,8 +506,9 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
     });
 
     it("savingsProducts.list honors the limit input and orders by account id", async () => {
+      // 2026-11-29 (W1-S, T1): staff caller (see above).
       const res = await savingsProductsRouter
-        .createCaller(ctxFor(plainUser))
+        .createCaller(ctxFor(staffUser))
         .list({ limit: 2 });
       expect(res.accounts.map(a => a.accountNo)).toEqual([
         "SAVA-1001",
@@ -497,6 +520,16 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
       await expectTrpcCode(
         savingsProductsRouter.createCaller(ctxFor(null)).list(),
         "UNAUTHORIZED"
+      );
+    });
+
+    // 2026-11-29 (W1-S, T1): IDOR closure pin — an authenticated plain user
+    // with no staff/agent/owner principal previously received EVERY member's
+    // accounts (names + balances).
+    it("savingsProducts.list rejects a plain user with no staff/agent/owner principal (FORBIDDEN)", async () => {
+      await expectTrpcCode(
+        savingsProductsRouter.createCaller(ctxFor(plainUser)).list(),
+        "FORBIDDEN"
       );
     });
 
@@ -558,7 +591,10 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
 
     // ── deposit/withdraw dual-write cutover (design §6 Q2) ─────────────────
     it("deposit posts a savings_ledger deposit row (system of record) + keeps the transactions float mirror + audit row, atomically", async () => {
-      const caller = savingsProductsRouter.createCaller(ctxFor(plainUser));
+      // 2026-11-29 (W1-S): staff caller (account 6 is unassigned — plainUser
+      // is now FORBIDDEN, pinned below). agentId: 2 is the DECLARED
+      // collecting-agent attribution staff may supply.
+      const caller = savingsProductsRouter.createCaller(ctxFor(staffUser));
       // Round-trip account A6 starts at 0 (no seeded postings)
       const before = await caller.list();
       const a6Before = before.accounts.find(a => a.accountNo === "SAVA-1006")!;
@@ -630,7 +666,8 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
     });
 
     it("withdraw posts a savings_ledger withdrawal row; balance math is exact; no-agentId leg keeps ledger agentId NULL", async () => {
-      const caller = savingsProductsRouter.createCaller(ctxFor(plainUser));
+      // 2026-11-29 (W1-S): staff caller (see the deposit test note).
+      const caller = savingsProductsRouter.createCaller(ctxFor(staffUser));
       const before = await caller.list();
       const a6Before = before.accounts.find(a => a.accountNo === "SAVA-1006")!;
       const beforeBalance = a6Before.balance; // 4321.75 after the deposit test
@@ -644,9 +681,11 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
       expect(w1.ref).toMatch(/^SAV-W-/);
 
       // Second withdrawal WITHOUT agentId: ledger agentId must be NULL
-      // (honest — no agent attribution invented), while the legacy float
-      // mirror keeps its pre-existing accountId fallback (documented in the
-      // router body).
+      // (honest — no agent attribution invented).
+      // 2026-11-29 (W1-S): the legacy float mirror's accountId fallback is
+      // GONE — transactions.agentId is NOT NULL and an unattributed staff
+      // posting has no real float/wallet party, so NO mirror row is written
+      // (the savings_ledger posting remains the complete system of record).
       const w2 = await caller.withdraw({ accountId: 6, amount: 100 });
 
       const w1Rows = await queryRows<{
@@ -668,10 +707,9 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
       const w2Mirror = await queryRows<{ agentId: number; type: string }>(
         `SELECT "agentId", "type" FROM "transactions" WHERE "ref" = '${w2.ref}'`
       );
-      // 2026-11-28 (C3 contract alignment): root txTypeEnum canonicalizes ip's
-      // "Claim Payout" to "Cash Out".
-      expect(w2Mirror[0].type).toBe("Cash Out");
-      expect(w2Mirror[0].agentId).toBe(6); // legacy fallback preserved verbatim
+      // 2026-11-29 (W1-S): no float party → no mirror row (was: a bogus
+      // agentId = accountId fallback row).
+      expect(w2Mirror.length).toBe(0);
 
       const after = await caller.list();
       const a6After = after.accounts.find(a => a.accountNo === "SAVA-1006")!;
@@ -695,6 +733,28 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
           .createCaller(ctxFor(null))
           .withdraw({ accountId: 6, amount: 1000 }),
         "UNAUTHORIZED"
+      );
+    });
+
+    // 2026-11-29 (W1-S): IDOR closure pins (bizrules-audit Top-20 #1) — an
+    // authenticated plain user with no staff role, no agent session, and no
+    // owning customer profile can no longer post money movements at all
+    // (previously: full unauthenticated-accountId IDOR on both procedures).
+    it("deposit rejects a plain user with no staff/agent/owner principal (FORBIDDEN)", async () => {
+      await expectTrpcCode(
+        savingsProductsRouter
+          .createCaller(ctxFor(plainUser))
+          .deposit({ accountId: 6, amount: 1000 }),
+        "FORBIDDEN"
+      );
+    });
+
+    it("withdraw rejects a plain user with no staff/agent/owner principal (FORBIDDEN)", async () => {
+      await expectTrpcCode(
+        savingsProductsRouter
+          .createCaller(ctxFor(plainUser))
+          .withdraw({ accountId: 6, amount: 1000 }),
+        "FORBIDDEN"
       );
     });
   });

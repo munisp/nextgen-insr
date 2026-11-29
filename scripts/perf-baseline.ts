@@ -49,6 +49,9 @@ process.env.PGLITE_MAX_CONNECTIONS ??= "10";
 // Fire-and-forget sidecar clients: fail fast (no sidecars in the sandbox).
 process.env.KAFKA_BROKERS = "127.0.0.1:9";
 process.env.FLUVIO_HTTP_URL = "http://127.0.0.1:9";
+// 2026-11-29 (W1-S): fail-closed fluvio would throw against the dead port
+// (TESTS ONLY — never set in production).
+process.env.FLUVIO_FAIL_CLOSED = "none";
 process.env.PLATFORM_BASE_URL = "http://127.0.0.1:9";
 process.env.TB_SIDECAR_URL = "http://127.0.0.1:9";
 process.env.RUST_BRIDGE_URL = "http://127.0.0.1:9";

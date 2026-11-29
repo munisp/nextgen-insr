@@ -867,9 +867,15 @@ export async function J19_UnderwritingDecisionWorkflow(input: J19_UnderwritingDe
   let decision: "approved" | "declined" | "referred";
   const premiumAmount = uw.suggestedPremium ?? 0;
 
-  if (!uw.approved) {
+  // 2026-11-29 (W1-S): a REFERRED underwriting result (LLM scorer down —
+  // fail-closed, no fabricated score) maps to the honest "referred" decision
+  // here instead of being silently bucketed as "declined"; a null score on an
+  // approved path is impossible but would also fail closed to "referred".
+  if (uw.referred) {
+    decision = "referred"; // Manual review (AI scorer unavailable)
+  } else if (!uw.approved) {
     decision = "declined";
-  } else if (uw.riskScore <= autoBindThreshold) {
+  } else if (uw.riskScore !== null && uw.riskScore <= autoBindThreshold) {
     decision = "approved"; // Auto-bind
   } else {
     decision = "referred"; // Manual review required

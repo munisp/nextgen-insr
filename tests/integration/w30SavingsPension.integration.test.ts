@@ -101,6 +101,28 @@ const plainUser = {
   keycloakSub: "k-w30-user",
 } as unknown as TrpcContext["user"];
 
+// 2026-11-29 (W1-S, T1 follow-up): savingsProducts.list is now scope-gated
+// (staff-only global view; members see only their own accounts; no principal
+// → FORBIDDEN). staffUser carries the staff principal for the global leg;
+// plainUser is given a seeded customer profile below so it doubles as the
+// member-owner of account A1 for the scoped leg; strangerUser has no
+// staff/agent/owner principal at all → FORBIDDEN.
+const staffUser = {
+  id: 950039,
+  email: "staff@w30.test",
+  name: "Staff Reader",
+  role: "admin",
+  keycloakSub: "k-w30-staff",
+} as unknown as TrpcContext["user"];
+
+const strangerUser = {
+  id: 950031,
+  email: "stranger@w30.test",
+  name: "No Profile",
+  role: "user",
+  keycloakSub: "k-w30-stranger",
+} as unknown as TrpcContext["user"];
+
 // Minimal DDL — schema-verbatim column names/types for every column the
 // procedures under test read (drizzle/schema.ts W30 section == migration
 // 0047_savings_pension_domain.sql). FKs omitted (documented in the K-wave
@@ -192,7 +214,11 @@ CREATE TABLE IF NOT EXISTS "pension_contributions" (
 CREATE TABLE IF NOT EXISTS "customers" (
   "id" serial PRIMARY KEY,
   "firstName" varchar(64) NOT NULL,
-  "lastName" varchar(64) NOT NULL
+  "lastName" varchar(64) NOT NULL,
+  -- 2026-11-29 (W1-S, T1 follow-up): savingsProducts.list member scoping
+  -- resolves the caller via customers.keycloakSub = String(ctx.user.id)
+  -- (drizzle/schema.ts); the column is required even on the FORBIDDEN path.
+  "keycloakSub" varchar(128)
 );
 CREATE TABLE IF NOT EXISTS "agents" (
   "id" serial PRIMARY KEY,
@@ -234,12 +260,19 @@ async function seed() {
 
   // ── Savings accounts ───────────────────────────────────────────────────
   // A1/A2/A3 active (products 1/2/3); A4 CLOSED ← decoy for activeAccounts.
-  await exec(`INSERT INTO "savings_accounts" ("id", "accountNo", "productId", "status", "closedAt") VALUES
-    (1, 'SAVA-0001', 1, 'active', NULL),
-    (2, 'SAVA-0002', 2, 'active', NULL),
-    (3, 'SAVA-0003', 3, 'active', NULL),
-    (4, 'SAVA-0004', 1, 'closed', now() - interval '10 days')`);
+  // 2026-11-29 (W1-S, T1 follow-up): A1 is now owned by customer 1 (seeded
+  // below) so the member-scoped list leg has a positive row; A2–A4 stay
+  // ownerless (their customerName assertions remain LEFT-JOIN null).
+  await exec(`INSERT INTO "savings_accounts" ("id", "accountNo", "productId", "customerId", "status", "closedAt") VALUES
+    (1, 'SAVA-0001', 1, 1, 'active', NULL),
+    (2, 'SAVA-0002', 2, NULL, 'active', NULL),
+    (3, 'SAVA-0003', 3, NULL, 'active', NULL),
+    (4, 'SAVA-0004', 1, NULL, 'closed', now() - interval '10 days')`);
   // → activeAccounts = 3
+  // 2026-11-29 (W1-S, T1 follow-up): customer 1's keycloakSub equals
+  // String(plainUser.id) — plainUser IS the member-owner of A1.
+  await exec(`INSERT INTO "customers" ("id", "firstName", "lastName", "keycloakSub") VALUES
+    (1, 'Adaeze', 'Nwosu', '950030')`);
 
   // ── Savings ledger (append-only postings) ──────────────────────────────
   // SAVL-W1 is the withdrawal DECOY (never enters totalDeposits).
@@ -463,7 +496,7 @@ describe("W30: savings & pension domain real implementations (real PGlite DB)", 
     // ── Former scope guards (W30 kept list/history fail-loud as out-of-scope;
     // W31-B implemented them — guards rewritten as positive contract checks) ──
     // ── Retired scope guards (positive contract assertions) ────────────────
-    it("savingsProducts.list returns real per-account rows (scope guard retired)", async () => {
+    it("savingsProducts.list returns real per-account rows to staff (global scope)", async () => {
       // 2026-11-27 (W31-B): scope guard retired — this test previously
       // asserted list throws NOT_IMPLEMENTED; the procedure is now
       // implemented as a real read over savings_accounts JOIN
@@ -472,11 +505,16 @@ describe("W30: savings & pension domain real implementations (real PGlite DB)", 
       // withdraw round-trip, gates) lives in
       // tests/integration/w31SavingsPensionTax.integration.test.ts; this
       // block positively asserts the new contract against the W30 seeds.
+      // 2026-11-29 (W1-S, T1 follow-up): the unscoped "any authenticated
+      // caller sees ALL members' names+balances" contract was an IDOR —
+      // list is now scope-gated (server/routers/savingsProducts.ts). The
+      // global row set below is asserted as the STAFF caller (admin);
+      // member-scoped and FORBIDDEN legs follow.
       // Truth (from the seed table above): A1 = 250000 − 40000 + 3125.50
       // = 213125.50, A2 = 100000 + 1200 = 101200, A3 = 75000, A4 = 900
       // (interest on the closed account still sums into its balance).
       const res = await savingsProductsRouter
-        .createCaller(ctxFor(plainUser))
+        .createCaller(ctxFor(staffUser))
         .list();
       expect(res.accounts.length).toBe(4); // all accounts, incl. closed A4
       const byAcct = new Map(res.accounts.map(a => [a.accountNo, a]));
@@ -484,10 +522,37 @@ describe("W30: savings & pension domain real implementations (real PGlite DB)", 
       expect(a1.productName).toBe("Ajo Daily Thrift");
       expect(a1.balance).toBe(213125.5);
       expect(a1.status).toBe("active");
-      expect(a1.customerName).toBeNull(); // no customers seeded → LEFT JOIN null
+      // 2026-11-29 (W1-S, T1 follow-up): re-derived — A1 is now owned by
+      // seeded customer 1 (Adaeze Nwosu) so the member-scoped leg below has
+      // a positive row; A2–A4 stay ownerless (LEFT JOIN null).
+      expect(a1.customerName).toBe("Adaeze Nwosu");
+      expect(byAcct.get("SAVA-0002")!.customerName).toBeNull();
       expect(byAcct.get("SAVA-0004")!.status).toBe("closed");
       expect(byAcct.get("SAVA-0004")!.balance).toBe(900);
       expect(byAcct.get("SAVA-0002")!.balance).toBe(101200);
+    });
+
+    it("savingsProducts.list scopes a member caller to ONLY their own accounts", async () => {
+      // 2026-11-29 (W1-S, T1 follow-up): plainUser owns A1 (seeded customer
+      // keycloakSub = String(plainUser.id)) — the member principal must see
+      // exactly that one account, never A2–A4 (the pre-fix IDOR returned all
+      // four to any authenticated caller).
+      const res = await savingsProductsRouter
+        .createCaller(ctxFor(plainUser))
+        .list();
+      expect(res.accounts.length).toBe(1);
+      expect(res.accounts[0].accountNo).toBe("SAVA-0001");
+      expect(res.accounts[0].balance).toBe(213125.5);
+      expect(res.accounts[0].customerName).toBe("Adaeze Nwosu");
+    });
+
+    it("savingsProducts.list rejects a caller with no staff/agent/owner principal (FORBIDDEN)", async () => {
+      // 2026-11-29 (W1-S, T1 follow-up): IDOR closure pin — strangerUser has
+      // no staff role, no agent session, and no customers profile row.
+      await expectTrpcCode(
+        savingsProductsRouter.createCaller(ctxFor(strangerUser)).list(),
+        "FORBIDDEN"
+      );
     });
 
     it("pensionCollection.history returns real contribution rows (scope guard retired)", async () => {

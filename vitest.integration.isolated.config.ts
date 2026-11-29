@@ -72,6 +72,10 @@ export default defineConfig({
       DB_POOL_MIN: "0",
       KAFKA_BROKERS: "127.0.0.1:9",
       FLUVIO_HTTP_URL: "http://127.0.0.1:9",
+      // 2026-11-29 (W1-S): fluvio publishes are fail-closed in prod; tests
+      // pin a dead port, so the legacy warn-only mode is pinned here
+      // explicitly (TESTS ONLY — never set in production).
+      FLUVIO_FAIL_CLOSED: "none",
       PLATFORM_BASE_URL: "http://127.0.0.1:9",
       RUST_BRIDGE_URL: "http://127.0.0.1:9",
       GO_LEDGER_URL: "http://127.0.0.1:9",

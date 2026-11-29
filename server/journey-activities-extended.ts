@@ -72,7 +72,12 @@ async function safeFetch(url: string, options: RequestInit, timeoutMs = 5000): P
 async function emit(topic: string, payload: Record<string, unknown>): Promise<void> {
   try {
     await fluvioProduce(topic, { value: JSON.stringify({ ...payload, ts: Date.now() }) });
-  } catch { /* fail-open */ }
+  } catch (err) {
+    // 2026-11-29 (W1-S): LOUD catch (was silent `catch {}`) — fire-and-forget
+    // journey telemetry on non-compliance infra topics; the drop is surfaced
+    // (fluvio.ts also increments pos_fluvio_publish_failures_total).
+    console.error(`[journey-activities-extended] fluvio emit NOT DELIVERED (${topic}):`, err);
+  }
 }
 
 // ── Helper: write audit log (fail-open) ──────────────────────────────────────

@@ -371,13 +371,19 @@ export const naicomReportingRouter = router({
         }).where(eq(naicomReports.id, report.id));
       }
 
+      // 2026-11-29 (W1-S): compliance topic (naicom.*) — with the fail-closed
+      // fluvio policy a non-delivered publish now throws FluvioPublishError
+      // and that throw PROPAGATES: this is a regulatory reporting path, so a
+      // lost event must surface as a loud request failure, never the old
+      // silent `.catch(() => {})` swallow (fluvio.ts increments
+      // pos_fluvio_publish_failures_total before throwing).
       await publishToFluvio("naicom.report.generated", {
         reportId: report.id,
         reportType: "MONTHLY_ACTIVITY",
         period: input.period,
         submitted: input.autoSubmit && !submissionError,
         timestamp: new Date().toISOString(),
-      }).catch(() => {});
+      });
 
       await writeAuditLog({
         action: "NAICOM_REPORT_GENERATED",
