@@ -7,6 +7,14 @@ conf:
       - "http://etcd-1:2379"
       - "http://etcd-2:2379"
       - "http://etcd-3:2379"
+    # 2026-11-29 (W1-I): etcd auth is now enabled; the dashboard must
+    # authenticate too. apisix-dashboard's conf.yaml has NO env interpolation.
+    # 2026-11-29 (W1-I, CI fix cycle 1): REPLACE_ME sentinel per the repo
+    # secret-scan convention — set this to the actual ETCD_ROOT_PASSWORD value
+    # at deploy time (dev default lives in docker-compose.apisix-ha.yml's
+    # ${ETCD_ROOT_PASSWORD:-...} fallback); rotate both together.
+    username: root
+    password: REPLACE_ME_ETCD_ROOT_PASSWORD
   log:
     error_log:
       level: warn

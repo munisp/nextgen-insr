@@ -21,7 +21,8 @@ upstreams:
   jaeger: jaeger.insureportal.svc.cluster.local:16686
   analytics: python-analytics.insureportal.svc.cluster.local:8001
   ussdGateway: ussd-gateway.insureportal.svc.cluster.local:8090
-  openappsecAgent: openappsec-standalone.insureportal.svc.cluster.local:8090
+  # 2026-11-29 (W1-I): openappsecAgent upstream removed — fabricated
+  # integration; no open-appsec standalone HTTP mode exists (WAF stays on APISIX).
 
 service:
   type: LoadBalancer
@@ -109,9 +110,7 @@ secrets:
   jwtSecret:
     secretName: caddy-jwt-secret
     key: jwt-secret
-  openappsecToken:
-    secretName: openappsec-secret
-    key: agent-token
+  # 2026-11-29 (W1-I): openappsecToken secret removed with the fabricated agent.
 
 # Network policy
 networkPolicy:
@@ -134,7 +133,7 @@ networkPolicy:
         - port: 4181  # oauth2-proxy
         - port: 3000  # Grafana
         - port: 8001  # Analytics
-        - port: 8090  # USSD / OpenAppSec
+        - port: 8090  # USSD gateway
         - port: 16686 # Jaeger
         - port: 6379  # Redis (for oauth2-proxy sessions)
     - to: []

@@ -1,10 +1,79 @@
 ###############################################################################
 # Mojaloop HA — Central Ledger (2 replicas), ML-API-Adapter, Account Lookup
 # Production-tuned for POS-InsurePortal: P2P transfers, agent float, settlement
+#
+# 2026-11-29 (W1-I): STACK WAS NON-BOOTABLE — all 4 DB-backed services pointed
+# at mysql-primary:3306 but no MySQL service existed anywhere in infra/.
+# Added the mysql-primary service below (MySQL 8.4, mysql_native_password=ON
+# per the upstream Mojaloop v17 knex/mysql2 requirement) with the InnoDB
+# tuning set from the infra audit, a healthcheck, a persistent volume, and
+# depends_on wiring on every service that holds a CLEDG/ALS/CSL DATABASE_URI.
 ###############################################################################
 version: "3.9"
 
 services:
+  # ── MySQL 8.4 (Mojaloop switch database) ───────────────────────────────────
+  # 2026-11-29 (W1-I): Mojaloop v17 central-ledger / account-lookup /
+  # central-settlement support MySQL ONLY (upstream helm dependency table) and
+  # their knex/mysql2 drivers require the mysql_native_password auth plugin,
+  # which MySQL 8.4 ships but disables by default -> --mysql_native_password=ON.
+  # InnoDB tuning follows the infra-audit 16 vCPU / 64 GB dedicated-DB-host
+  # profile; the two memory-sized knobs default lower so this HA reference
+  # stack can share a host — set ML_MYSQL_INNODB_BUFFER_POOL_SIZE=40G and
+  # ML_MYSQL_INNODB_REDO_LOG_CAPACITY=16G on the dedicated profile.
+  # Durability is NOT relaxed: flush_log_at_trx_commit=1 + sync_binlog=1
+  # (money path; group commit covers throughput).
+  # innodb_buffer_pool_instances and innodb_log_writer_threads from the audit
+  # list are intentionally omitted: both were removed in MySQL 8.4 (buffer
+  # pool instances auto-tuned, log writer threads always on).
+  mysql-primary:
+    image: mysql:8.4
+    container_name: mojaloop-mysql-primary
+    restart: unless-stopped
+    # 2026-11-29 (W1-I): NOT published to the host — switch DB is reachable
+    # only on pos54-net by the 4 Mojaloop services.
+    environment:
+      # 2026-11-29 (W1-I): generated dev defaults (192-bit) — MUST be
+      # overridden via .env in production (see .env.example). The previous
+      # default was the internet-famous "ml-secret".
+      MYSQL_ROOT_PASSWORD: ${ML_MYSQL_ROOT_PASSWORD:-bb862b959d1e84dc7cc0379cc5f02d53b0840977c38f4a07}
+      # 2026-11-29 (W1-I): consumed by mysql-init/01-mojaloop-dbs.sh to create
+      # the three Mojaloop schemas + service users.
+      ML_DB_PASSWORD: ${ML_DB_PASSWORD:-2113f4ef686d171f11af220e9a17b40e641e4184ede38e19}
+      TZ: UTC
+    command:
+      - --mysql_native_password=ON
+      - --transaction_isolation=READ-COMMITTED
+      - --innodb_buffer_pool_size=${ML_MYSQL_INNODB_BUFFER_POOL_SIZE:-8G}
+      - --innodb_redo_log_capacity=${ML_MYSQL_INNODB_REDO_LOG_CAPACITY:-4G}
+      - --innodb_flush_log_at_trx_commit=1
+      - --sync_binlog=1
+      - --innodb_flush_method=O_DIRECT
+      - --innodb_io_capacity=4000
+      - --innodb_io_capacity_max=8000
+      - --innodb_doublewrite=ON
+      - --binlog_format=ROW
+      - --binlog_group_commit_sync_delay=100
+      - --max_connections=500
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+    volumes:
+      - mojaloop-mysql-data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # 2026-11-29 (W1-I): Mojaloop services hold no retry budget for a dead
+      # DB at boot — they only start once MySQL actually accepts connections.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    networks: [pos54-net]
+    deploy:
+      resources:
+        limits: { cpus: "4", memory: 12G }
+        reservations: { cpus: "1", memory: 2G }
+
   # ── Central Ledger (primary) ────────────────────────────────────────────────
   central-ledger-1:
     image: mojaloop/central-ledger:v17.8.1
@@ -12,7 +81,7 @@ services:
     restart: unless-stopped
     ports: ["3001:3001"]
     environment:
-      CLEDG_DATABASE_URI: "mysql://central_ledger:${ML_DB_PASSWORD:-ml-secret}@mysql-primary:3306/central_ledger"
+      CLEDG_DATABASE_URI: "mysql://central_ledger:${ML_DB_PASSWORD:-2113f4ef686d171f11af220e9a17b40e641e4184ede38e19}@mysql-primary:3306/central_ledger"  # nosemgrep # 2026-11-29 (W1-I): dev-default fallback password, documented in .env.example; override in production
       CLEDG_KAFKA__PRODUCER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
       CLEDG_KAFKA__CONSUMER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
       CLEDG_SIDECAR__DISABLED: "true"
@@ -21,6 +90,11 @@ services:
       CLEDG_MONGODB__DISABLED: "true"
       CLEDG_CACHE__CACHE_ENABLED: "true"
       CLEDG_CACHE__EXPIRES_IN_MS: 30000
+    # 2026-11-29 (W1-I): boot-gate on the MySQL this service could previously
+    # not reach (stack was dead-on-arrival without it).
+    depends_on:
+      mysql-primary:
+        condition: service_healthy
     networks: [pos54-net]
     deploy:
       resources:
@@ -33,14 +107,20 @@ services:
     restart: unless-stopped
     ports: ["3003:3001"]
     environment:
-      CLEDG_DATABASE_URI: "mysql://central_ledger:${ML_DB_PASSWORD:-ml-secret}@mysql-primary:3306/central_ledger"
+      CLEDG_DATABASE_URI: "mysql://central_ledger:${ML_DB_PASSWORD:-2113f4ef686d171f11af220e9a17b40e641e4184ede38e19}@mysql-primary:3306/central_ledger"  # nosemgrep # 2026-11-29 (W1-I): dev-default fallback password, documented in .env.example; override in production
       CLEDG_KAFKA__PRODUCER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
       CLEDG_KAFKA__CONSUMER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
       CLEDG_SIDECAR__DISABLED: "true"
       CLEDG_PORT: 3001
       CLEDG_ADMIN_PORT: 3002
+      # 2026-11-29 (W1-I): audit-flagged inconsistency — central-ledger-1
+      # disables the MongoDB audit sidecar but -2 did not; aligned.
+      CLEDG_MONGODB__DISABLED: "true"
       CLEDG_CACHE__CACHE_ENABLED: "true"
       CLEDG_CACHE__EXPIRES_IN_MS: 30000
+    depends_on:
+      mysql-primary:
+        condition: service_healthy
     networks: [pos54-net]
     deploy:
       resources:
@@ -65,8 +145,11 @@ services:
     restart: unless-stopped
     ports: ["4002:4002"]
     environment:
-      ALS_DATABASE_URI: "mysql://account_lookup:${ML_DB_PASSWORD:-ml-secret}@mysql-primary:3306/account_lookup"
+      ALS_DATABASE_URI: "mysql://account_lookup:${ML_DB_PASSWORD:-2113f4ef686d171f11af220e9a17b40e641e4184ede38e19}@mysql-primary:3306/account_lookup"  # nosemgrep # 2026-11-29 (W1-I): dev-default fallback password, documented in .env.example; override in production
       ALS_CENTRAL_LEDGER_URL: http://central-ledger-1:3001
+    depends_on:
+      mysql-primary:
+        condition: service_healthy
     networks: [pos54-net]
 
   # ── Central Settlement ─────────────────────────────────────────────────────
@@ -76,10 +159,16 @@ services:
     restart: unless-stopped
     ports: ["3007:3007"]
     environment:
-      CSL_DATABASE_URI: "mysql://central_settlement:${ML_DB_PASSWORD:-ml-secret}@mysql-primary:3306/central_settlement"
+      CSL_DATABASE_URI: "mysql://central_settlement:${ML_DB_PASSWORD:-2113f4ef686d171f11af220e9a17b40e641e4184ede38e19}@mysql-primary:3306/central_settlement"  # nosemgrep # 2026-11-29 (W1-I): dev-default fallback password, documented in .env.example; override in production
       CSL_KAFKA__PRODUCER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
       CSL_KAFKA__CONSUMER__BROKER_LIST: kafka-1:9092,kafka-2:9092,kafka-3:9092
+    depends_on:
+      mysql-primary:
+        condition: service_healthy
     networks: [pos54-net]
+
+volumes:
+  mojaloop-mysql-data:
 
 networks:
   pos54-net:

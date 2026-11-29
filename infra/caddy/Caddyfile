@@ -1,10 +1,16 @@
 # ─── InsurePortal Caddy Edge Proxy ──────────────────────────────────────────────
 # Caddy sits in front of APISIX as the TLS-terminating edge layer.
 # Architecture:
-#   Internet → Caddy (TLS, OIDC forward-auth, rate-limit, compression)
-#            → OpenAppSec WAF attachment point
+#   Internet → Caddy (TLS, HTTP/3, compression, on-demand TLS, OIDC forward-auth)
 #            → APISIX API Gateway (routing, JWT validation, plugins)
-#            → Microservices (mTLS via Caddy sidecar)
+#            → open-appsec WAF attachment (on APISIX) → Microservices
+#
+# 2026-11-29 (W1-I): Caddy does NOT do WAF. open-appsec has no official Caddy
+# attachment (supported: NGINX/Kong/KongLua/APISIX/Envoy); the previous
+# "OpenAppSec WAF attachment point" here was a fabricated
+# standalone-http-check integration that would have silently disabled WAF
+# coverage. Deleted — see caddy-integration.md §2.2/§3.2 and
+# infra/caddy/docker-compose.caddy.yml.
 #
 # Caddy adds value APISIX cannot provide natively:
 #   1. Zero-config automatic HTTPS (Let's Encrypt / ZeroSSL / internal CA)
@@ -19,10 +25,19 @@
     # Global options
     email {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # Use ZeroSSL as primary CA with Let's Encrypt as fallback
-    # Both are free; ZeroSSL provides 90-day certs with ACME
-    acme_ca https://acme.zerossl.com/v2/DV90
-    acme_ca_root /etc/caddy/certs/zerossl-root.pem
+    # 2026-11-29 (W1-I): dropped `acme_ca` (ZeroSSL-only pin) and
+    # `acme_ca_root /etc/caddy/certs/zerossl-root.pem` — that root file was
+    # never shipped, so issuance failed closed on first boot. Stock defaults
+    # already do Let's Encrypt ⇄ ZeroSSL dual-CA failover.
+
+    # 2026-11-29 (W1-I): on-demand TLS MUST be restricted by an ask endpoint —
+    # unrestricted on-demand issuance is an ACME rate-limit-exhaustion DoS
+    # vector (Caddy docs). The ask service (app-side broker-registry check,
+    # GET ?domain=<host> → 2xx authorizes) is ticketed T-W1-3; until it
+    # answers 2xx, NO on-demand cert is issued (fail-closed = safe).
+    on_demand_tls {
+        ask {$CADDY_TLS_ASK_URL}
+    }
 
     # Internal PKI for service-mesh mTLS (Caddy acts as its own CA)
     pki {
@@ -50,10 +65,9 @@
     order forward_auth before reverse_proxy
 }
 
-# ─── HTTP → HTTPS redirect (all hosts) ───────────────────────────────────────
-http:// {
-    redir https://{host}{uri} 308
-}
+# 2026-11-29 (W1-I): removed the hand-rolled `http:// { redir ... }` catch-all —
+# Caddy already issues automatic HTTP→HTTPS redirects for every managed
+# hostname; the catch-all bypassed host matching.
 
 # ─── Main InsurePortal Portal ─────────────────────────────────────────────────
 {$INSUREPORTAL_DOMAIN:insureportal.ng} www.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
@@ -79,6 +93,9 @@ http:// {
 
     # Brotli compression (not available in APISIX OSS)
     encode zstd br gzip
+
+    # 2026-11-29 (W1-I): liveness endpoint for LB/compose probes.
+    respond /healthz 200
 
     # ── Keycloak OIDC Forward Auth (edge-level, before APISIX) ──────────────
     # All /api/trpc/* and /api/v1/* routes require a valid Keycloak token.
@@ -131,20 +148,11 @@ http:// {
         }
     }
 
-    # ── OpenAppSec WAF attachment point ───────────────────────────────────────
-    # OpenAppSec runs as an attachment on the upstream (APISIX).
-    # Caddy adds a pre-check request to OpenAppSec's standalone agent
-    # for additional ML-based threat detection at the edge.
-    @waf_check {
-        not path /health /metrics /favicon.ico /.well-known/*
-    }
-    forward_auth @waf_check {$OPENAPPSEC_AGENT_URL:http://openappsec-agent:8090} {
-        uri /check-request
-        copy_headers {
-            X-Appsec-Decision>X-Appsec-Decision
-            X-Appsec-Incident-Id>X-Appsec-Incident-Id
-        }
-    }
+    # ── WAF posture ───────────────────────────────────────────────────────
+    # 2026-11-29 (W1-I): the forward_auth pre-check to a fabricated
+    # open-appsec "standalone-http-check" agent (:8090) was deleted. WAF
+    # inspection happens at the open-appsec attachment on APISIX downstream;
+    # every request below still traverses it.
 
     # ── Proxy to APISIX API Gateway ───────────────────────────────────────────
     reverse_proxy {$APISIX_UPSTREAM:apisix:9080} {
@@ -178,11 +186,10 @@ http:// {
 # On-demand TLS provisions certificates automatically when first requested.
 # This eliminates the need to pre-provision certs for 1000s of broker portals.
 *.brokers.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
+    # 2026-11-29 (W1-I): pinned ZeroSSL issuer removed (stock dual-CA
+    # failover); issuance is gated by the global on_demand_tls ask above.
     tls {
         on_demand
-        issuer acme {
-            ca https://acme.zerossl.com/v2/DV90
-        }
     }
 
     # Broker-specific rate limiting

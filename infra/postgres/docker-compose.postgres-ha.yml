@@ -1,0 +1,146 @@
+###############################################################################
+# PostgreSQL HA — 3-node repmgr cluster (auto-failover) + Pgpool-II write endpoint
+# Production-tuned for POS-InsurePortal: system of record for policies, claims,
+# KYC, users, audit chain; also backs Keycloak, Temporal and Permify.
+#
+# 2026-11-29 (W1-I): THIS FILE WAS MISSING — infra/docker-compose.ha-full-stack.yml:10
+# included postgres/docker-compose.postgres-ha.yml, which did not exist, so the
+# entire HA orchestrator failed `docker compose config`. Created per the
+# infra-audit §1 design, mirroring the existing k8s manifest
+# (k8s/middleware/postgresql.yaml: bitnami/postgresql-repmgr:16, 3 replicas,
+# pgpool in front).
+#
+# Topology:
+#   postgres-0 (initial primary) ─┐
+#   postgres-1 (standby)          ├─ repmgr streaming replication + auto-failover
+#   postgres-2 (standby)         ─┘
+#   pgpool (write endpoint, read load-balancing) — published to consumers as
+#   DNS alias "postgres-primary" (see pgpool service below for why).
+###############################################################################
+version: "3.9"
+
+# 2026-11-29 (W1-I): generated dev defaults (192-bit) — MUST be overridden via
+# .env in production (see .env.example).
+x-repmgr-env: &repmgr-env
+  POSTGRESQL_POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:-24aad24c0253a5b6491ade41d5deb2ccaa5667499264d9de}
+  POSTGRESQL_USERNAME: ${POSTGRES_USER:-insureportal}
+  POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:-insureportal_ha_dev_2026}
+  POSTGRESQL_DATABASE: ${POSTGRES_DB:-insureportal}
+  REPMGR_PASSWORD: ${REPMGR_PASSWORD:-859758d1e3b283ca2423a63960dfd166bb45407ec040723d}
+  REPMGR_PRIMARY_HOST: postgres-0
+  REPMGR_PARTNER_NODES: postgres-0,postgres-1,postgres-2
+  REPMGR_USE_REPLICATION_SLOTS: "yes"
+  POSTGRESQL_MAX_CONNECTIONS: "500"
+  POSTGRESQL_SHARED_BUFFERS: ${POSTGRES_SHARED_BUFFERS:-2GB}
+  # 2026-11-29 (W1-I): durable commit semantics — money-path system of record;
+  # a commit is acknowledged only after one standby has applied it.
+  POSTGRESQL_SYNCHRONOUS_COMMIT: remote_apply
+  POSTGRESQL_NUM_SYNCHRONOUS_REPLICAS: "1"
+
+x-repmgr-base: &repmgr-base
+  image: bitnami/postgresql-repmgr:16
+  restart: unless-stopped
+  networks: [pos54-net]
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1 -p 5432"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 60s
+
+services:
+  postgres-0:
+    <<: *repmgr-base
+    container_name: postgres-0
+    hostname: postgres-0
+    environment:
+      <<: *repmgr-env
+      REPMGR_NODE_NAME: postgres-0
+      REPMGR_NODE_NETWORK_NAME: postgres-0
+    volumes:
+      - postgres-0-data:/bitnami/postgresql
+      # 2026-11-29 (W1-I): first-boot provisioning of the keycloak / temporal /
+      # permify roles + databases that the other HA composes connect with.
+      - ./init-ha-users.sh:/docker-entrypoint-initdb.d/init-ha-users.sh:ro
+
+  postgres-1:
+    <<: *repmgr-base
+    container_name: postgres-1
+    hostname: postgres-1
+    environment:
+      <<: *repmgr-env
+      REPMGR_NODE_NAME: postgres-1
+      REPMGR_NODE_NETWORK_NAME: postgres-1
+    volumes:
+      - postgres-1-data:/bitnami/postgresql
+
+  postgres-2:
+    <<: *repmgr-base
+    container_name: postgres-2
+    hostname: postgres-2
+    environment:
+      <<: *repmgr-env
+      REPMGR_NODE_NAME: postgres-2
+      REPMGR_NODE_NETWORK_NAME: postgres-2
+    volumes:
+      - postgres-2-data:/bitnami/postgresql
+
+  # ── Pgpool-II — single write endpoint + read load-balancing ──────────────
+  # 2026-11-29 (W1-I): downstream HA services (temporal/*, keycloak/*,
+  # permify/*, health-checker) all hardcode the host `postgres-primary:5432`.
+  # With repmgr the primary ROLE moves between nodes on failover, so no single
+  # database container may own that name. Pgpool tracks the current primary
+  # (streaming-replication check against repmgr) and always routes writes to
+  # it; it carries the network alias `postgres-primary` so existing consumers
+  # keep working across failovers without reconfiguration.
+  pgpool:
+    image: bitnami/pgpool:4
+    container_name: postgres-pgpool
+    restart: unless-stopped
+    environment:
+      PGPOOL_BACKEND_NODES: 0:postgres-0:5432,1:postgres-1:5432,2:postgres-2:5432
+      PGPOOL_SR_CHECK_USER: repmgr
+      PGPOOL_SR_CHECK_PASSWORD: ${REPMGR_PASSWORD:-859758d1e3b283ca2423a63960dfd166bb45407ec040723d}
+      PGPOOL_SR_CHECK_DATABASE: postgres
+      PGPOOL_BACKEND_APPLICATION_NAMES: postgres-0,postgres-1,postgres-2
+      PGPOOL_POSTGRES_USERNAME: postgres
+      PGPOOL_POSTGRES_PASSWORD: ${POSTGRES_ROOT_PASSWORD:-24aad24c0253a5b6491ade41d5deb2ccaa5667499264d9de}
+      # 2026-11-29 (W1-I): app roles pgpool accepts at its own auth layer —
+      # passwords must match the ones init-ha-users.sh creates on postgres-0.
+      PGPOOL_CUSTOM_USERS: ${POSTGRES_USER:-insureportal},keycloak,temporal,permify
+      PGPOOL_CUSTOM_USER_PASSWORDS: ${POSTGRES_PASSWORD:-insureportal_ha_dev_2026},${KC_DB_PASSWORD:-keycloak-secret},${TEMPORAL_DB_PASSWORD:-temporal-secret},${PERMIFY_DB_PASSWORD:-permify-secret}
+      PGPOOL_ENABLE_LOAD_BALANCING: "yes"
+      PGPOOL_ENABLE_STATEMENT_LOAD_BALANCING: "no"
+      PGPOOL_AUTO_FAILBACK: "yes"
+      PGPOOL_NUM_INIT_CHILDREN: "64"
+      PGPOOL_MAX_POOL: "4"
+    ports:
+      - "5432:5432"
+    networks:
+      pos54-net:
+        aliases:
+          - postgres-primary
+    depends_on:
+      postgres-0:
+        condition: service_healthy
+      postgres-1:
+        condition: service_healthy
+      postgres-2:
+        condition: service_healthy
+    healthcheck:
+      # 2026-11-29 (W1-I): TCP-accept probe (same /dev/tcp pattern as
+      # infra/keycloak/ha) — proves pgpool is listening on 5432.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/5432'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  postgres-0-data:
+  postgres-1-data:
+  postgres-2-data:
+
+networks:
+  pos54-net:
+    external: true

@@ -8,12 +8,15 @@
 #
 # Environment variables:
 #   APISIX_ADMIN_URL  — APISix admin endpoint (default: http://localhost:9180)
-#   APISIX_ADMIN_KEY  — APISix admin API key (default: edd1c9f034335f136f87ad84b625c8f1)
+#   APISIX_ADMIN_KEY  — APISix admin API key (192-bit generated dev default below;
+#     override in production — the old published-default fallback was removed 2026-11-29 (W1-I))
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 APISIX_ADMIN_URL="${APISIX_ADMIN_URL:-http://localhost:9180}"
-APISIX_ADMIN_KEY="${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}"
+# 2026-11-29 (W1-I): fallback changed from the internet-famous published default
+# to the repo-generated dev default matching infra/apisix/config.yaml wiring.
+APISIX_ADMIN_KEY="${APISIX_ADMIN_KEY:-b1ba4424a2b15a0608c2debee37ac1e7e85cf709919791db}"
 APISIX_BASE="${APISIX_ADMIN_URL}/apisix/admin"
 
 # Parse CLI args

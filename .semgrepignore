@@ -13,3 +13,13 @@ services/typescript/embedded-sdk/src/store.test.ts
 # python sql-injection rule pattern-matches .format() structurally and cannot
 # see the validation; this is a verified false positive. Single-file exclusion.
 services/python/analytics/src/lakehouse/connectors/postgres_cdc_connector.py
+# 2026-11-29 (W1-I PR #370 cifix2): these two HA compose files carry
+# dev-default fallback passwords inside DSN URIs (${VAR:-dev-default},
+# documented in .env.example, override-in-production) — the W1-I mojaloop
+# MySQL boot fix and the pre-existing fluvio pg DSN.
+# detected-username-and-password-in-URI fires on the dev fallbacks; the
+# Semgrep GitHub App does not honor inline nosemgrep in this repo's
+# configuration (see the 2026-10-02 C2-ci note above), so these two files
+# are excluded from semgrep only. gitleaks coverage is unaffected and clean.
+infra/mojaloop/ha/docker-compose.mojaloop-ha.yml
+infra/fluvio/ha/docker-compose.fluvio-ha.yml

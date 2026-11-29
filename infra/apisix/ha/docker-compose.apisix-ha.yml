@@ -19,11 +19,23 @@ services:
       - ETCD_INITIAL_CLUSTER=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
       - ETCD_INITIAL_CLUSTER_STATE=new
       - ETCD_INITIAL_CLUSTER_TOKEN=pos54-etcd
-      - ALLOW_NONE_AUTHENTICATION=yes
+      # 2026-11-29 (W1-I): etcd auth ENABLED (was ALLOW_NONE_AUTHENTICATION=yes —
+      # anyone on pos54-net could rewrite all gateway config). Setting
+      # ETCD_ROOT_PASSWORD makes bitnami create the root user and turn auth on.
+      # Generated dev default — override in production (.env.example).
+      - ETCD_ROOT_PASSWORD=${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
       - ETCD_AUTO_COMPACTION_MODE=periodic
       - ETCD_AUTO_COMPACTION_RETENTION=1h
       - ETCD_SNAPSHOT_COUNT=5000
     volumes: [etcd-1-data:/bitnami/etcd]
+    # 2026-11-29 (W1-I): auth-aware health probe — with auth on, bare
+    # `etcdctl endpoint health` is rejected.
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=http://127.0.0.1:2379 --user root:$$ETCD_ROOT_PASSWORD endpoint health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     networks: [pos54-net]
 
   etcd-2:
@@ -39,8 +51,20 @@ services:
       - ETCD_INITIAL_CLUSTER=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
       - ETCD_INITIAL_CLUSTER_STATE=new
       - ETCD_INITIAL_CLUSTER_TOKEN=pos54-etcd
-      - ALLOW_NONE_AUTHENTICATION=yes
+      # 2026-11-29 (W1-I): etcd auth ENABLED (was ALLOW_NONE_AUTHENTICATION=yes —
+      # anyone on pos54-net could rewrite all gateway config). Setting
+      # ETCD_ROOT_PASSWORD makes bitnami create the root user and turn auth on.
+      # Generated dev default — override in production (.env.example).
+      - ETCD_ROOT_PASSWORD=${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     volumes: [etcd-2-data:/bitnami/etcd]
+    # 2026-11-29 (W1-I): auth-aware health probe — with auth on, bare
+    # `etcdctl endpoint health` is rejected.
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=http://127.0.0.1:2379 --user root:$$ETCD_ROOT_PASSWORD endpoint health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     networks: [pos54-net]
 
   etcd-3:
@@ -56,8 +80,20 @@ services:
       - ETCD_INITIAL_CLUSTER=etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380
       - ETCD_INITIAL_CLUSTER_STATE=new
       - ETCD_INITIAL_CLUSTER_TOKEN=pos54-etcd
-      - ALLOW_NONE_AUTHENTICATION=yes
+      # 2026-11-29 (W1-I): etcd auth ENABLED (was ALLOW_NONE_AUTHENTICATION=yes —
+      # anyone on pos54-net could rewrite all gateway config). Setting
+      # ETCD_ROOT_PASSWORD makes bitnami create the root user and turn auth on.
+      # Generated dev default — override in production (.env.example).
+      - ETCD_ROOT_PASSWORD=${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     volumes: [etcd-3-data:/bitnami/etcd]
+    # 2026-11-29 (W1-I): auth-aware health probe — with auth on, bare
+    # `etcdctl endpoint health` is rejected.
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=http://127.0.0.1:2379 --user root:$$ETCD_ROOT_PASSWORD endpoint health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     networks: [pos54-net]
 
   # ── APISIX Gateway Node 1 ──────────────────────────────────────────────────
@@ -68,8 +104,21 @@ services:
     ports: ["9080:9080", "9443:9443"]
     volumes:
       - ./apisix-config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    # 2026-11-29 (W1-I): consumed by ${{...}} indirection in apisix-config.yaml
+    # (admin keys + etcd password). Generated dev defaults — override in
+    # production (.env.example).
+    environment:
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-b1ba4424a2b15a0608c2debee37ac1e7e85cf709919791db}
+      APISIX_VIEWER_KEY: ${APISIX_VIEWER_KEY:-c7fc6e8343b757f8aa19347ee735cf1158863f5b268ff514}
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     networks: [pos54-net]
-    depends_on: [etcd-1, etcd-2, etcd-3]
+    depends_on:
+      etcd-1:
+        condition: service_healthy
+      etcd-2:
+        condition: service_healthy
+      etcd-3:
+        condition: service_healthy
     deploy:
       resources:
         limits: { cpus: "2", memory: 2G }
@@ -82,8 +131,18 @@ services:
     ports: ["9081:9080", "9444:9443"]
     volumes:
       - ./apisix-config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    environment:
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-b1ba4424a2b15a0608c2debee37ac1e7e85cf709919791db}
+      APISIX_VIEWER_KEY: ${APISIX_VIEWER_KEY:-c7fc6e8343b757f8aa19347ee735cf1158863f5b268ff514}
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     networks: [pos54-net]
-    depends_on: [etcd-1, etcd-2, etcd-3]
+    depends_on:
+      etcd-1:
+        condition: service_healthy
+      etcd-2:
+        condition: service_healthy
+      etcd-3:
+        condition: service_healthy
     deploy:
       resources:
         limits: { cpus: "2", memory: 2G }

@@ -60,3 +60,14 @@ server/lib/envValidation.ts:generic-api-key:300
 # tree verified scan-clean: zero rule-tripping literals). Same false positive
 # class as entry 10; suppressed by exact fingerprint.
 f3e5df6d147ae9c7cde7c82a43bc851073ce4650:.gitleaksignore:stripe-access-token:46
+# Entries 12-16 (2026-11-29, W1-I PR #370 cifix2): first wave-w1i branch commit
+# 28aeafbf introduced generated dev-default DB passwords as literals in
+# .env.example + dashboard-config.yaml; cifix1 (57485630) replaced them with
+# REPLACE_ME_* sentinels. History rewrite is forbidden and the gitleaks-action
+# PR scan covers the branch commit range, so the historical literals are
+# suppressed by exact fingerprint. Squash merge keeps them off main's tree.
+28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:316
+28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:318
+28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:927
+28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:929
+28aeafbfa420a274303c68a9077a1a01d85ffbc5:infra/apisix/ha/dashboard-config.yaml:generic-api-key:15
