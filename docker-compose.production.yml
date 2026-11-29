@@ -331,10 +331,15 @@ services:
     profiles: [infra, all]
     networks: [insureportal-infra]
     environment:
-      ALLOW_NONE_AUTHENTICATION: "yes"
+      # 2026-11-29 (W1-I): etcd auth ENABLED (was ALLOW_NONE_AUTHENTICATION) —
+      # matches user/password in infra/apisix/config.yaml. Generated dev
+      # default; override in production (.env.example).
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
       ETCD_ADVERTISE_CLIENT_URLS: http://apisix-etcd:2379
     healthcheck:
-      test: ["CMD", "etcdctl", "endpoint", "health"]
+      # 2026-11-29 (W1-I): auth-aware probe — bare endpoint health is rejected
+      # now that etcd auth is enabled.
+      test: ["CMD-SHELL", "etcdctl --endpoints=http://127.0.0.1:2379 --user root:$$ETCD_ROOT_PASSWORD endpoint health"]
       <<: *hc-defaults
 
   apisix:
@@ -349,6 +354,13 @@ services:
     volumes:
       - ./infra/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
       - ./infra/apisix/routes.yaml:/usr/local/apisix/conf/apisix.yaml:ro
+    # 2026-11-29 (W1-I): consumed by ${{...}} indirection in
+    # infra/apisix/config.yaml (admin keys + etcd auth). Generated dev
+    # defaults; override in production (.env.example).
+    environment:
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-b1ba4424a2b15a0608c2debee37ac1e7e85cf709919791db}
+      APISIX_VIEWER_KEY: ${APISIX_VIEWER_KEY:-c7fc6e8343b757f8aa19347ee735cf1158863f5b268ff514}
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     ports:
       - "9080:9080"   # HTTP gateway
       - "9443:9443"   # HTTPS gateway
@@ -1019,6 +1031,48 @@ services:
           cpus: '0.5'
           memory: 512M
 
+  # ══════════════════════════════════════════════════════════════════════════
+  # 2026-11-29 (W1-I) — fluvio-producer (HTTP :8041 sidecar for server/fluvio.ts)
+  # DEPLOYED BEHIND OPT-IN PROFILE `fluvio-sidecar` — READ BEFORE ENABLING.
+  # Verified stub evidence (audit claimed "native fluvio client"; it is NOT):
+  #   1. fluvio-producer/Cargo.toml has NO fluvio crate — it cannot speak to a
+  #      Fluvio cluster; every /produce* handler only pushes to an in-memory
+  #      VecDeque and returns 200 {"status":"buffered"}.
+  #   2. flush_buffer()'s delivery path is commented-out pseudo-code
+  #      ("In production with fluvio-rs client: ..."); events are dropped to
+  #      logs and lost on restart.
+  #   3. CONTRACT MISMATCH with server/fluvio.ts: the sidecar serves
+  #      POST /produce (no /produce/{topic}) and has NO /consume/{topic},
+  #      /commit/{topic} or /topics/{topic} endpoints the TS client calls.
+  # Enabling this profile today ACCEPTS events with 200 and silently loses
+  # them — worse than a connection error. Tracked as ticket T-W1-2 (real
+  # fluvio-rs delivery + contract alignment; owner: W4 streaming work).
+  # ══════════════════════════════════════════════════════════════════════════
+  fluvio-producer:
+    build:
+      context: ./fluvio-producer
+      dockerfile: Dockerfile
+    image: insureportal/fluvio-producer:latest
+    container_name: insureportal-fluvio-producer
+    <<: *restart-policy
+    profiles: [fluvio-sidecar]  # opt-in ONLY — see stub warning above (T-W1-2)
+    networks: [insureportal-infra]
+    environment:
+      - FLUVIO_PRODUCER_PORT=8041
+      - FLUVIO_ENDPOINT=http://fluvio:9003
+      - DATABASE_URL=${DATABASE_URL}
+    depends_on:
+      fluvio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8041"]
+      <<: *hc-defaults
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+
   # ── Dapr Placement Service ─────────────────────────────────────────────────
   dapr-placement:
     image: daprio/dapr:1.14.4
@@ -1135,9 +1189,12 @@ services:
       - OPENAPPSEC_LOG_LEVEL=info
     volumes:
       - ./infra/openappsec/waf-policy.yaml:/etc/openappsec/local_policy.yaml:ro
-    ports:
-      - "8080:8080"
-      - "9091:9091"
+    # 2026-11-29 (W1-I): host port publish REMOVED — it collided with
+    # keycloak's "${KEYCLOAK_PORT:-8080}:8080" (whichever started second
+    # failed). The agent only needs the internal network: it proxies to
+    # apisix:9080 and is reached as openappsec-agent:8080/9091 by
+    # rust-middleware/prometheus over insureportal-infra. No host consumer
+    # exists.
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       <<: *hc-defaults

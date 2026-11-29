@@ -32,6 +32,28 @@ deployment:
       - "http://etcd-3:2379"
     prefix: "/apisix"
     timeout: 30
+    # 2026-11-29 (W1-I): etcd auth enabled on the cluster
+    # (ETCD_ROOT_PASSWORD; ALLOW_NONE_AUTHENTICATION removed) — APISIX must
+    # authenticate or every read/write is rejected.
+    user: root
+    password: ${{ETCD_ROOT_PASSWORD}}
+  admin:
+    # 2026-11-29 (W1-I): previously this file defined NO admin_key, so the
+    # config-default.yaml PUBLISHED defaults were in force. Env-indirected
+    # (${{...}} = APISIX refuses to boot if unset); the HA compose supplies
+    # 192-bit generated dev defaults — override in production (.env.example).
+    admin_key:
+      - name: admin
+        key: ${{APISIX_ADMIN_KEY}}
+        role: admin
+      - name: viewer
+        key: ${{APISIX_VIEWER_KEY}}
+        role: viewer
+    allow_admin:
+      - 127.0.0.0/24
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
 
 # ── Plugins ───────────────────────────────────────────────────────────────────
 plugins:

@@ -1,6 +1,7 @@
 # ─── InsurePortal Caddy Edge Proxy - Docker Compose Extension ────────────────
-# Include this file alongside the main docker-compose.yml:
-#   docker-compose -f docker-compose.yml -f caddy/docker-compose.caddy.yml up
+# Include this file alongside the main docker-compose.yml (run from repo root):
+#   docker compose -f docker-compose.yml -f infra/caddy/docker-compose.caddy.yml up
+# 2026-11-29 (W1-I): usage line fixed (old path ./caddy/... did not exist).
 #
 # This adds Caddy as the TLS-terminating edge in front of APISIX.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -12,7 +13,11 @@ services:
   # ── Caddy Edge Proxy ────────────────────────────────────────────────────────
   caddy:
     build:
-      context: ./caddy
+      # 2026-11-29 (W1-I): was ./caddy — nonexistent from the repo root where
+      # this override is documented to be used (-f docker-compose.yml -f
+      # infra/caddy/docker-compose.caddy.yml); paths resolve from the first
+      # -f file's directory.
+      context: ./infra/caddy
       dockerfile: Dockerfile
     container_name: insureportal-caddy
     restart: unless-stopped
@@ -24,9 +29,12 @@ services:
     volumes:
       - caddy_data:/data
       - caddy_config:/config
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./caddy/config:/etc/caddy/config:ro
-      - ./caddy/certs:/etc/caddy/certs:ro
+      # 2026-11-29 (W1-I): paths fixed to repo-root-relative (this file is
+      # included from the repo root, so ./caddy/... resolved nowhere); the
+      # ./caddy/certs mount was dropped — it only existed for the pinned
+      # zerossl-root.pem that was never shipped (Caddyfile no longer needs it).
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./infra/caddy/config:/etc/caddy/config:ro
       - caddy_logs:/var/log/caddy
     environment:
       # Domain configuration
@@ -35,13 +43,18 @@ services:
 
       # Upstream services
       APISIX_UPSTREAM: apisix:9080
+      # 2026-11-29 (W1-I): on-demand TLS ask endpoint (DoS guard — without an
+      # ask URL, anyone can burn the ACME rate limit with fake broker hosts).
+      # App-side handler GET /internal/caddy/tls-ask?domain=... is ticketed
+      # T-W1-3 (server/** owned by another wave); until it exists the ask call
+      # fails closed and NO on-demand cert is issued — safe default.
+      CADDY_TLS_ASK_URL: ${CADDY_TLS_ASK_URL:-http://app:3000/internal/caddy/tls-ask}
       KEYCLOAK_UPSTREAM: keycloak:8080
       KEYCLOAK_FORWARD_AUTH_URL: http://keycloak-auth-proxy:4181
       GRAFANA_UPSTREAM: grafana:3000
       JAEGER_UPSTREAM: jaeger:16686
       ANALYTICS_UPSTREAM: python-analytics:8001
       USSD_GATEWAY_UPSTREAM: ussd-gateway:8090
-      OPENAPPSEC_AGENT_URL: http://openappsec-standalone:8090
 
       # Keycloak OIDC (caddy-security)
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CADDY_CLIENT_ID:-caddy-edge}
@@ -52,16 +65,19 @@ services:
       # Telco IP ranges for USSD callbacks
       TELCO_IP_RANGES: ${TELCO_IP_RANGES:-197.255.0.0/16 41.0.0.0/8 105.112.0.0/13}
 
-      # OpenAppSec
-      OPENAPPSEC_MGMT_SERVER: ${OPENAPPSEC_MGMT_SERVER:-https://my.openappsec.io}
-      OPENAPPSEC_AGENT_TOKEN: ${OPENAPPSEC_AGENT_TOKEN}
+      # 2026-11-29 (W1-I): OPENAPPSEC_* env removed — Caddy does not talk to
+      # open-appsec; the WAF attachment lives on APISIX (see note below).
     networks:
       - insureportal-net
     depends_on:
       - apisix
       - keycloak
     healthcheck:
-      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile"]
+      # 2026-11-29 (W1-I): was `caddy validate --config` — that only re-parses
+      # the file and passes even when the server never came up. Real liveness
+      # probe: read the admin API's live config (stock caddy image is
+      # alpine-based, busybox wget is present).
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null 2>&1 || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -70,31 +86,15 @@ services:
       com.insureportal.service: "caddy-edge-proxy"
       com.insureportal.tier: "edge"
 
-  # ── OpenAppSec Standalone HTTP Check Agent ──────────────────────────────────
-  # Runs alongside Caddy to provide ML-based WAF protection.
-  # Caddy's forward_auth sends pre-check requests here before proxying.
-  openappsec-standalone:
-    image: openappsec/agent:latest
-    container_name: insureportal-openappsec-standalone
-    restart: unless-stopped
-    environment:
-      OPENAPPSEC_MODE: standalone-http-check
-      OPENAPPSEC_LISTEN_PORT: "8090"
-      OPENAPPSEC_MGMT_SERVER: ${OPENAPPSEC_MGMT_SERVER:-https://my.openappsec.io}
-      OPENAPPSEC_AGENT_TOKEN: ${OPENAPPSEC_AGENT_TOKEN}
-    volumes:
-      - ./caddy/config/openappsec-agent.yaml:/etc/openappsec/agent-config.yaml:ro
-      - openappsec_data:/var/log/openappsec
-    networks:
-      - insureportal-net
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8090/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-    labels:
-      com.insureportal.service: "openappsec-standalone-waf"
-      com.insureportal.tier: "security"
+  # 2026-11-29 (W1-I): FABRICATED INTEGRATION DELETED. The `openappsec-standalone`
+  # service previously here set OPENAPPSEC_MODE=standalone-http-check and served
+  # Caddy forward_auth on :8090 — but NO such mode or HTTP-check endpoint exists
+  # in the open-appsec agent (supported attachments: NGINX/Kong/KongLua/APISIX/
+  # Envoy only; verified against openappsec docs + package registry). The agent
+  # would have started and silently provided NO WAF while fail-closed
+  # forward_auth blocked traffic. Honest posture: open-appsec stays attached to
+  # APISIX (OPENAPPSEC_UPSTREAM=apisix:9080 in docker-compose.production.yml);
+  # Caddy does NOT do WAF. See caddy-integration.md §2.2/§3.2.
 
   # ── Keycloak Forward Auth Proxy ─────────────────────────────────────────────
   # oauth2-proxy configured as a Keycloak OIDC forward-auth endpoint.
@@ -153,8 +153,6 @@ volumes:
   caddy_config:
     driver: local
   caddy_logs:
-    driver: local
-  openappsec_data:
     driver: local
 
 networks:

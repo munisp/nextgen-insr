@@ -240,6 +240,45 @@ services:
     ports:
       - "9003:9003"
 
+  # ══════════════════════════════════════════════════════════════════════════
+  # 2026-11-29 (W1-I) — fluvio-producer (HTTP :8041 sidecar for server/fluvio.ts)
+  # DEPLOYED BEHIND OPT-IN PROFILE `fluvio-sidecar` — READ BEFORE ENABLING.
+  # Verified stub evidence (audit claimed "native fluvio client"; it is NOT):
+  #   1. fluvio-producer/Cargo.toml has NO fluvio crate — it cannot speak to a
+  #      Fluvio cluster; every /produce* handler only pushes to an in-memory
+  #      VecDeque and returns 200 {"status":"buffered"}.
+  #   2. flush_buffer()'s delivery path is commented-out pseudo-code
+  #      ("In production with fluvio-rs client: ..."); events are dropped to
+  #      logs and lost on restart.
+  #   3. CONTRACT MISMATCH with server/fluvio.ts: the sidecar serves
+  #      POST /produce (no /produce/{topic}) and has NO /consume/{topic},
+  #      /commit/{topic} or /topics/{topic} endpoints the TS client calls.
+  # Enabling this profile today ACCEPTS events with 200 and silently loses
+  # them — worse than a connection error. Tracked as ticket T-W1-2 (real
+  # fluvio-rs delivery + contract alignment; owner: W4 streaming work).
+  # ══════════════════════════════════════════════════════════════════════════
+  fluvio-producer:
+    build:
+      context: ./fluvio-producer
+      dockerfile: Dockerfile
+    container_name: insureportal-fluvio-producer
+    restart: unless-stopped
+    profiles: [fluvio-sidecar]  # opt-in ONLY — see stub warning above (T-W1-2)
+    environment:
+      FLUVIO_PRODUCER_PORT: "8041"
+      FLUVIO_ENDPOINT: http://fluvio:9003
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/insuretech
+    ports:
+      - "8041:8041"
+    depends_on:
+      - fluvio
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8041"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
 volumes:
   pgdata:
   osdata:

@@ -1,18 +1,32 @@
 # ─── InsurePortal Apache APISIX Gateway Configuration ──────────────────────────────
+# 2026-11-29 (W1-I): credential remediation (audit §6 SEVERE):
+#   1. The published APISIX default admin keys
+#      (edd1c9f0.../4054f7cf...) were embedded here as shell-style
+#      ${VAR:-default} fallbacks. APISIX does NOT expand that syntax — its
+#      env interpolation is ${{VAR}} / ${{VAR:=default}} — so the literal
+#      string was the effective key.
+#   2. admin_key was under `apisix:` — in APISIX 3.x the key ring lives at
+#      deployment.admin.admin_key, so the block was ignored entirely and the
+#      config-default.yaml PUBLISHED defaults were in force.
+#   Both fixed below: keys are env-indirected with ${{...}} (APISIX refuses
+#   to boot if unset = fail-closed); every compose that mounts this file
+#   supplies a 192-bit generated dev default — override APISIX_ADMIN_KEY /
+#   APISIX_VIEWER_KEY in production (.env.example).
 apisix:
   node_listen: 9080
   enable_ipv6: false
   enable_admin: true
-  admin_key:
-    - name: admin
-      key: ${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}
-      role: admin
-    - name: viewer
-      key: ${APISIX_VIEWER_KEY:-4054f7cf07e344346cd3f287985e76a2}
-      role: viewer
 
 deployment:
   admin:
+    # 2026-11-29 (W1-I): see header — correct 3.x location, real env syntax.
+    admin_key:
+      - name: admin
+        key: ${{APISIX_ADMIN_KEY}}
+        role: admin
+      - name: viewer
+        key: ${{APISIX_VIEWER_KEY}}
+        role: viewer
     admin_listen:
       ip: 0.0.0.0
       port: 9180
@@ -31,6 +45,12 @@ deployment:
       - "http://apisix-etcd:2379"
     prefix: /apisix
     timeout: 30
+    # 2026-11-29 (W1-I): etcd auth enabled (bitnami ETCD_ROOT_PASSWORD on the
+    # etcd service; ALLOW_NONE_AUTHENTICATION removed). APISIX authenticates
+    # as root with the same password — previously anyone on the compose
+    # network could rewrite all gateway config.
+    user: root
+    password: ${{ETCD_ROOT_PASSWORD}}
 
 plugin_attr:
   prometheus:

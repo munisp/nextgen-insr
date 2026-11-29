@@ -69,8 +69,14 @@ spec:
               value: {{ .Values.upstreams.analytics | quote }}
             - name: USSD_GATEWAY_UPSTREAM
               value: {{ .Values.upstreams.ussdGateway | quote }}
-            - name: OPENAPPSEC_AGENT_URL
-              value: "http://{{ .Values.upstreams.openappsecAgent }}"
+            # 2026-11-29 (W1-I): OPENAPPSEC_AGENT_URL removed — the
+            # openappsec-standalone "agent" was a fabricated integration
+            # (no standalone-http-check mode exists in open-appsec).
+            # WAF stays attached to APISIX; Caddy does NOT do WAF.
+            - name: CADDY_TLS_ASK_URL
+              # 2026-11-29 (W1-I): on-demand-TLS ask endpoint (app-side
+              # handler ticketed T-W1-3; fails closed until it exists).
+              value: {{ .Values.caddyTlsAskUrl | default "http://app.insureportal.svc.cluster.local:3000/internal/caddy/tls-ask" | quote }}
             - name: KEYCLOAK_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -81,11 +87,6 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.jwtSecret.secretName }}
                   key: {{ .Values.secrets.jwtSecret.key }}
-            - name: OPENAPPSEC_AGENT_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.openappsecToken.secretName }}
-                  key: {{ .Values.secrets.openappsecToken.key }}
           volumeMounts:
             - name: caddyfile
               mountPath: /etc/caddy/Caddyfile

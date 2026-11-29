@@ -149,6 +149,47 @@ services:
     networks:
       - insureportal
 
+  # ══════════════════════════════════════════════════════════════════════════
+  # 2026-11-29 (W1-I) — fluvio-producer (HTTP :8041 sidecar for server/fluvio.ts)
+  # DEPLOYED BEHIND OPT-IN PROFILE `fluvio-sidecar` — READ BEFORE ENABLING.
+  # Verified stub evidence (audit claimed "native fluvio client"; it is NOT):
+  #   1. fluvio-producer/Cargo.toml has NO fluvio crate — it cannot speak to a
+  #      Fluvio cluster; every /produce* handler only pushes to an in-memory
+  #      VecDeque and returns 200 {"status":"buffered"}.
+  #   2. flush_buffer()'s delivery path is commented-out pseudo-code
+  #      ("In production with fluvio-rs client: ..."); events are dropped to
+  #      logs and lost on restart.
+  #   3. CONTRACT MISMATCH with server/fluvio.ts: the sidecar serves
+  #      POST /produce (no /produce/{topic}) and has NO /consume/{topic},
+  #      /commit/{topic} or /topics/{topic} endpoints the TS client calls.
+  # Enabling this profile today ACCEPTS events with 200 and silently loses
+  # them — worse than a connection error. Tracked as ticket T-W1-2 (real
+  # fluvio-rs delivery + contract alignment; owner: W4 streaming work).
+  # ══════════════════════════════════════════════════════════════════════════
+  fluvio-producer:
+    build:
+      context: ./fluvio-producer
+      dockerfile: Dockerfile
+    container_name: insureportal-fluvio-producer
+    restart: unless-stopped
+    profiles: [fluvio-sidecar]  # opt-in ONLY — see stub warning above (T-W1-2)
+    environment:
+      FLUVIO_PRODUCER_PORT: "8041"
+      FLUVIO_ENDPOINT: http://fluvio-sc:9003
+      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_dev}@postgres:5432/insureportal
+    ports:
+      - "8041:8041"
+    depends_on:
+      - fluvio-sc
+    networks:
+      - insureportal
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/8041"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
   # ── MinIO (Lakehouse) ──────────────────────────────────────────────────────
   minio:
     image: minio/minio:RELEASE.2024-01-16T16-07-38Z
@@ -218,8 +259,18 @@ services:
     container_name: insureportal-apisix-etcd
     restart: unless-stopped
     environment:
-      ALLOW_NONE_AUTHENTICATION: "yes"
+      # 2026-11-29 (W1-I): etcd auth ENABLED (was ALLOW_NONE_AUTHENTICATION) —
+      # matches user/password in infra/apisix/config.yaml. Generated dev
+      # default; override in production (.env.example).
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
       ETCD_ADVERTISE_CLIENT_URLS: http://apisix-etcd:2379
+    # 2026-11-29 (W1-I): auth-aware probe (matches production compose).
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl --endpoints=http://127.0.0.1:2379 --user root:$$ETCD_ROOT_PASSWORD endpoint health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
     ports:
       - "2379:2379"
     networks:
@@ -231,8 +282,16 @@ services:
     restart: unless-stopped
     volumes:
       - ./infra/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    # 2026-11-29 (W1-I): consumed by ${{...}} indirection in
+    # infra/apisix/config.yaml (admin keys + etcd auth). Generated dev
+    # defaults; override in production (.env.example).
+    environment:
+      APISIX_ADMIN_KEY: ${APISIX_ADMIN_KEY:-b1ba4424a2b15a0608c2debee37ac1e7e85cf709919791db}
+      APISIX_VIEWER_KEY: ${APISIX_VIEWER_KEY:-c7fc6e8343b757f8aa19347ee735cf1158863f5b268ff514}
+      ETCD_ROOT_PASSWORD: ${ETCD_ROOT_PASSWORD:-fbb8b8d3e71246b7a89e0829ada16919be94e0a797ff8d97}
     depends_on:
-      - apisix-etcd
+      apisix-etcd:
+        condition: service_healthy
     ports:
       - "9080:9080"
       - "9180:9180"
