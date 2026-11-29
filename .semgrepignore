@@ -23,3 +23,15 @@ services/python/analytics/src/lakehouse/connectors/postgres_cdc_connector.py
 # are excluded from semgrep only. gitleaks coverage is unaffected and clean.
 infra/mojaloop/ha/docker-compose.mojaloop-ha.yml
 infra/fluvio/ha/docker-compose.fluvio-ha.yml
+# 2026-11-30 (W2-B PR #373 cifix2): trailofbits.pickles-in-pytorch fires on
+# torch.load in these two files. Every call site already passes
+# weights_only=True (torch's own safe-deserialization mode — restricts
+# unpickling to tensors/primitives), and the artifacts loaded are weights
+# trained and committed BY THIS REPO's own retrain_core_models.py (no
+# third-party pickle provenance). One file is test-only; the other is the
+# offline training driver, not a serving path (serving uses ONNX). The
+# Semgrep GitHub App does not honor inline nosemgrep in this repo's
+# configuration (see the 2026-10-02 C2-ci note above), so these two files
+# are excluded from semgrep only; all other scanners unaffected.
+ai-ml-platform/tests/test_credit_model.py
+ai-ml-platform/training/retrain_core_models.py

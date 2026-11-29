@@ -3,6 +3,17 @@ Synthetic Insurance Data Generator for Model Training
 
 Generates realistic Nigerian insurance industry data for training
 fraud detection, claims adjudication, churn prediction, and anomaly detection models.
+
+W2-B rewrite (2026-11-30, ml-audit gap item 3): fraud/churn labels previously
+came from a deterministic percentile cut of a score built from the SAME
+features the model trains on, making the classes (near-)linearly separable
+and inflating AUC towards 1.0. Labels now come from a latent-propensity
+model: an unobserved trait drives the features noisily, and the label is
+Bernoulli(sigmoid(trait + independent noise)) calibrated to a realistic
+base rate. Classes overlap by construction; a linear model cannot reach
+AUC >= 0.98 (enforced by ai-ml-platform/tests/test_synthetic_generators.py).
+Each generator takes an explicit `seed` and uses only local RNGs, so output
+is byte-reproducible.
 """
 
 import numpy as np
@@ -13,13 +24,13 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Tuple
 import random
 
-np.random.seed(42)
-random.seed(42)
-
 NIGERIAN_STATES = [
     "Lagos", "Kano", "Rivers", "FCT", "Oyo", "Kaduna", "Enugu", "Delta",
     "Anambra", "Imo", "Edo", "Ogun", "Kwara", "Borno", "Plateau"
 ]
+# Lagos/FCT/Kano/Rivers dominate Nigerian insurance premium volume.
+STATE_WEIGHTS = [0.22, 0.10, 0.09, 0.09, 0.08, 0.07, 0.06, 0.05,
+                 0.05, 0.04, 0.04, 0.04, 0.03, 0.02, 0.02]
 
 PRODUCT_CODES = ["Motor", "Health", "Life", "Property", "Agriculture", "Cyber", "Marine", "Fire"]
 
@@ -29,52 +40,70 @@ OCCUPATIONS = [
 ]
 
 
-def generate_fraud_detection_data(n_samples: int = 50000) -> pd.DataFrame:
-    """Generate labeled fraud detection training data."""
-    fraud_rate = 0.08  # 8% fraud rate (realistic for Nigerian market)
+def _calibrate_threshold(scores: np.ndarray, target_rate: float) -> float:
+    """Bisection for the sigmoid offset that yields the requested base rate."""
+    lo, hi = -10.0, 10.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if float(np.mean(1.0 / (1.0 + np.exp(-(scores + mid))))) > target_rate:
+            hi = mid
+        else:
+            lo = mid
+    return 0.5 * (lo + hi)
 
+
+def generate_fraud_detection_data(n_samples: int = 50000, seed: int = 42) -> pd.DataFrame:
+    """Generate labeled fraud detection training data.
+
+    Latent-propensity model (fraud base rate 8%, realistic for a Nigerian
+    retail claims portfolio): latent claim risk h ~ N(0,1); every feature
+    is a noisy proxy of h (honest claims sometimes look suspicious and vice
+    versa); label = Bernoulli(sigmoid(beta0 + 2.1*h + eps)),
+    eps ~ N(0, 0.9) independent of the features -> class overlap.
+    """
+    fraud_rate = 0.08  # 8% fraud rate (realistic for Nigerian market)
+    rng = np.random.default_rng(seed)
+    rnd = random.Random(seed)
+
+    h = rng.normal(0.0, 1.0, n_samples)
+    sig = 1.0 / (1.0 + np.exp(-h))
+
+    # Base features independent of risk
     data = {
-        "claim_amount": np.round(np.random.lognormal(12, 1.5, n_samples), 2),
-        "policy_age_days": np.random.randint(1, 3650, n_samples),
-        "claim_frequency_12m": np.random.poisson(1.2, n_samples),
-        "days_since_inception": np.random.randint(30, 3650, n_samples),
-        "premium_paid": np.round(np.random.lognormal(10, 1, n_samples), 2),
-        "sum_assured": np.round(np.random.lognormal(14, 1.5, n_samples), 2),
-        "policyholder_age": np.random.randint(18, 75, n_samples),
-        "num_policies": np.random.randint(1, 8, n_samples),
-        "num_past_claims": np.random.poisson(0.8, n_samples),
-        "claim_to_premium_ratio": np.zeros(n_samples),
-        "is_high_risk_state": np.random.binomial(1, 0.3, n_samples),
-        "product_type": np.random.choice(range(len(PRODUCT_CODES)), n_samples),
-        "has_telematics": np.random.binomial(1, 0.15, n_samples),
-        "claim_filed_weekend": np.random.binomial(1, 0.28, n_samples),
-        "claim_filed_night": np.random.binomial(1, 0.12, n_samples),
-        "multiple_claims_same_period": np.random.binomial(1, 0.05, n_samples),
-        "address_change_before_claim": np.random.binomial(1, 0.03, n_samples),
-        "beneficiary_change_before_claim": np.random.binomial(1, 0.02, n_samples),
-        "late_premium_payments": np.random.poisson(1.5, n_samples),
-        "claim_docs_submitted_count": np.random.randint(1, 10, n_samples),
-        "kyc_verification_score": np.round(np.random.beta(5, 2, n_samples) * 100, 1),
-        "agent_fraud_history_score": np.round(np.random.beta(8, 2, n_samples) * 100, 1),
+        "policy_age_days": np.clip(rng.gamma(2.2, 400, n_samples), 1, 3650).astype(int),
+        "days_since_inception": np.clip(rng.gamma(2.5, 400, n_samples), 30, 3650).astype(int),
+        "policyholder_age": rng.integers(18, 75, n_samples),
+        "num_policies": rng.integers(1, 8, n_samples),
+        "product_type": rng.choice(range(len(PRODUCT_CODES)), n_samples),
+        "has_telematics": rng.binomial(1, 0.15, n_samples),
+        "is_high_risk_state": rng.binomial(1, 0.3, n_samples),
     }
+    # Annual premium within realistic NGN bands per LoB (lognormal ~N10k-1.5M)
+    data["premium_paid"] = np.round(np.clip(rng.lognormal(10.6, 0.8, n_samples), 5_000, 2_000_000), 2)
+    data["sum_assured"] = np.round(data["premium_paid"] * rng.uniform(8, 60, n_samples), 2)
+    data["claim_amount"] = np.round(
+        data["premium_paid"] * np.clip(rng.lognormal(0.2 + 0.9 * sig, 0.9, n_samples), 0.05, 25.0), 2,
+    )
+    data["num_past_claims"] = rng.poisson(np.exp(-0.35 + 0.55 * h))
+    data["claim_frequency_12m"] = rng.poisson(np.exp(-0.55 + 0.75 * h))
+    data["claim_filed_weekend"] = rng.binomial(1, 0.24 + 0.12 * sig)
+    data["claim_filed_night"] = rng.binomial(1, 0.06 + 0.28 * sig)
+    data["multiple_claims_same_period"] = rng.binomial(1, np.clip(0.03 + 0.35 * sig, 0, 1))
+    data["address_change_before_claim"] = rng.binomial(1, np.clip(0.03 + 0.22 * sig, 0, 1))
+    data["beneficiary_change_before_claim"] = rng.binomial(1, np.clip(0.02 + 0.20 * sig, 0, 1))
+    data["late_premium_payments"] = rng.poisson(np.exp(0.25 + 0.60 * h))
+    data["claim_docs_submitted_count"] = rng.integers(1, 10, n_samples)
+    data["kyc_verification_score"] = np.round(np.clip(rng.normal(78 - 22 * sig, 12, n_samples), 5, 100), 1)
+    data["agent_fraud_history_score"] = np.round(np.clip(rng.normal(82 - 20 * sig, 10, n_samples), 5, 100), 1)
 
     df = pd.DataFrame(data)
     df["claim_to_premium_ratio"] = np.round(df["claim_amount"] / (df["premium_paid"] + 1), 4)
 
-    # Generate fraud labels with realistic correlations
-    fraud_prob = np.zeros(n_samples)
-    fraud_prob += 0.15 * (df["claim_to_premium_ratio"] > 10).astype(float)
-    fraud_prob += 0.12 * (df["claim_frequency_12m"] > 3).astype(float)
-    fraud_prob += 0.10 * df["multiple_claims_same_period"]
-    fraud_prob += 0.08 * df["address_change_before_claim"]
-    fraud_prob += 0.10 * df["beneficiary_change_before_claim"]
-    fraud_prob += 0.05 * (df["claim_filed_night"]).astype(float)
-    fraud_prob += 0.05 * (df["policy_age_days"] < 90).astype(float)
-    fraud_prob += 0.03 * (df["kyc_verification_score"] < 40).astype(float)
-    fraud_prob += 0.02 * (df["agent_fraud_history_score"] < 50).astype(float)
-    fraud_prob = np.clip(fraud_prob + np.random.normal(0, 0.03, n_samples), 0, 1)
-
-    df["is_fraud"] = (fraud_prob > np.percentile(fraud_prob, 100 - fraud_rate * 100)).astype(int)
+    # Label: latent propensity + independent noise, calibrated to base rate.
+    label_score = 2.10 * h + rng.normal(0.0, 0.90, n_samples)
+    offset = _calibrate_threshold(label_score, fraud_rate)
+    p = 1.0 / (1.0 + np.exp(-(label_score + offset)))
+    df["is_fraud"] = (rng.random(n_samples) < p).astype(int)
     return df
 
 
@@ -120,48 +149,52 @@ def generate_claims_adjudication_data(n_samples: int = 30000) -> pd.DataFrame:
     return df
 
 
-def generate_churn_prediction_data(n_samples: int = 40000) -> pd.DataFrame:
-    """Generate labeled churn prediction training data."""
+def generate_churn_prediction_data(n_samples: int = 40000, seed: int = 43) -> pd.DataFrame:
+    """Generate labeled churn prediction training data.
+
+    Latent-propensity model: latent engagement/loyalty e ~ N(0,1) (higher =
+    more loyal); payment behaviour, engagement, complaints and NPS are noisy
+    proxies of e; label = Bernoulli(sigmoid(beta0 - 1.9*e + eps)) with
+    eps ~ N(0, 0.95) independent of the features -> class overlap.
+    Churn base rate 22% (typical annual non-renewal for African retail
+    insurance).
+    """
     churn_rate = 0.22  # 22% annual churn (typical for African insurance)
+    rng = np.random.default_rng(seed)
+
+    e = rng.normal(0.0, 1.0, n_samples)
+    sig = 1.0 / (1.0 + np.exp(-e))
 
     data = {
-        "tenure_months": np.random.randint(1, 120, n_samples),
-        "num_policies": np.random.randint(1, 6, n_samples),
-        "monthly_premium": np.round(np.random.lognormal(9, 1, n_samples), 2),
-        "total_premium_paid": np.round(np.random.lognormal(12, 1.5, n_samples), 2),
-        "num_claims_filed": np.random.poisson(0.8, n_samples),
-        "claims_approved_ratio": np.round(np.random.beta(4, 2, n_samples), 3),
-        "last_interaction_days": np.random.exponential(60, n_samples).astype(int),
-        "num_support_tickets": np.random.poisson(1.5, n_samples),
-        "complaint_count": np.random.poisson(0.3, n_samples),
-        "nps_score": np.random.randint(0, 11, n_samples),
-        "has_mobile_app": np.random.binomial(1, 0.35, n_samples),
-        "uses_digital_payment": np.random.binomial(1, 0.45, n_samples),
-        "has_auto_renewal": np.random.binomial(1, 0.3, n_samples),
-        "age": np.random.randint(18, 75, n_samples),
-        "is_urban": np.random.binomial(1, 0.55, n_samples),
-        "missed_payments_12m": np.random.poisson(0.8, n_samples),
-        "product_diversity": np.random.randint(1, 5, n_samples),
-        "referred_by_agent": np.random.binomial(1, 0.6, n_samples),
-        "loyalty_points": np.random.exponential(2000, n_samples).astype(int),
-        "family_policies": np.random.binomial(1, 0.25, n_samples),
+        "tenure_months": np.clip(rng.gamma(2.0, 18 + 14 * sig), 1, 120).astype(int),
+        "num_policies": np.clip(1 + rng.poisson(np.exp(0.15 + 0.45 * e)), 1, 6).astype(int),
+        "monthly_premium": np.round(np.clip(rng.lognormal(9.2, 0.7, n_samples), 2_000, 300_000), 2),
+        "total_premium_paid": np.round(np.clip(rng.lognormal(11.6, 0.9, n_samples), 10_000, 5_000_000), 2),
+        "num_claims_filed": rng.poisson(np.exp(-0.25 + 0.15 * e)),
+        "claims_approved_ratio": np.round(np.clip(rng.normal(0.62 + 0.18 * e, 0.22, n_samples), 0, 1), 3),
+        "last_interaction_days": np.clip(rng.gamma(2.0, 26 - 11 * sig), 0, 365).astype(int),
+        "num_support_tickets": rng.poisson(np.exp(-0.35 - 0.55 * e)),
+        "complaint_count": rng.poisson(np.exp(-1.45 - 0.90 * e)),
+        "nps_score": np.clip(np.round(rng.normal(6.3 + 2.3 * e, 1.9, n_samples)), 0, 10).astype(int),
+        "has_mobile_app": rng.binomial(1, np.clip(0.25 + 0.25 * sig, 0, 1)),
+        "uses_digital_payment": rng.binomial(1, np.clip(0.35 + 0.25 * sig, 0, 1)),
+        "has_auto_renewal": rng.binomial(1, 1.0 / (1.0 + np.exp(-(-0.35 + 1.25 * e)))),
+        "age": rng.integers(18, 75, n_samples),
+        "is_urban": rng.binomial(1, 0.55, n_samples),
+        "missed_payments_12m": rng.poisson(np.exp(-0.95 - 0.95 * e)),
+        "product_diversity": rng.integers(1, 5, n_samples),
+        "referred_by_agent": rng.binomial(1, 0.6, n_samples),
+        "loyalty_points": np.clip(rng.gamma(2.0, 900 + 700 * sig), 0, 100_000).astype(int),
+        "family_policies": rng.binomial(1, np.clip(0.15 + 0.25 * sig, 0, 1)),
     }
 
     df = pd.DataFrame(data)
 
-    # Churn probability with realistic correlations
-    churn_prob = np.zeros(n_samples)
-    churn_prob += 0.15 * (df["tenure_months"] < 12).astype(float)
-    churn_prob += 0.10 * (df["nps_score"] < 5).astype(float)
-    churn_prob += 0.08 * (df["complaint_count"] > 2).astype(float)
-    churn_prob += 0.12 * (df["missed_payments_12m"] > 2).astype(float)
-    churn_prob += 0.05 * (df["last_interaction_days"] > 90).astype(float)
-    churn_prob -= 0.08 * df["has_auto_renewal"]
-    churn_prob -= 0.05 * df["family_policies"]
-    churn_prob -= 0.03 * (df["product_diversity"] > 2).astype(float)
-    churn_prob = np.clip(churn_prob + np.random.normal(0, 0.05, n_samples), 0, 1)
-
-    df["churned"] = (churn_prob > np.percentile(churn_prob, 100 - churn_rate * 100)).astype(int)
+    # Label: latent propensity + independent noise, calibrated to base rate.
+    label_score = -1.90 * e + rng.normal(0.0, 0.95, n_samples)
+    offset = _calibrate_threshold(label_score, churn_rate)
+    p = 1.0 / (1.0 + np.exp(-(label_score + offset)))
+    df["churned"] = (rng.random(n_samples) < p).astype(int)
     return df
 
 
@@ -229,14 +262,19 @@ def generate_gnn_graph_data(n_customers: int = 5000, n_claims: int = 3000, n_pol
     return {"customers": customers, "claims": claims, "edges": edges, "n_policies": n_policies}
 
 
-def generate_all_datasets(output_dir: str = None):
+def generate_all_datasets(output_dir: str = None, seed: int = 42):
     """Generate all training datasets."""
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(__file__), "..", "lakehouse_store", "training_data")
     os.makedirs(output_dir, exist_ok=True)
 
+    # Legacy generators below still use module-level RNGs; seed them so the
+    # whole run is reproducible.
+    np.random.seed(seed)
+    random.seed(seed)
+
     print("Generating fraud detection dataset (50K samples)...")
-    fraud_df = generate_fraud_detection_data(50000)
+    fraud_df = generate_fraud_detection_data(50000, seed=seed)
     fraud_df.to_parquet(os.path.join(output_dir, "fraud_detection_train.parquet"), index=False)
     fraud_df.to_csv(os.path.join(output_dir, "fraud_detection_train.csv"), index=False)
     print(f"  Fraud rate: {fraud_df['is_fraud'].mean():.3f}, Shape: {fraud_df.shape}")
@@ -248,7 +286,7 @@ def generate_all_datasets(output_dir: str = None):
     print(f"  Decision dist: {dict(claims_df['decision'].value_counts().sort_index())}, Shape: {claims_df.shape}")
 
     print("Generating churn prediction dataset (40K samples)...")
-    churn_df = generate_churn_prediction_data(40000)
+    churn_df = generate_churn_prediction_data(40000, seed=seed + 1)
     churn_df.to_parquet(os.path.join(output_dir, "churn_prediction_train.parquet"), index=False)
     churn_df.to_csv(os.path.join(output_dir, "churn_prediction_train.csv"), index=False)
     print(f"  Churn rate: {churn_df['churned'].mean():.3f}, Shape: {churn_df.shape}")
@@ -268,6 +306,7 @@ def generate_all_datasets(output_dir: str = None):
     # Generate metadata
     metadata = {
         "generated_at": datetime.now().isoformat(),
+        "seed": seed,
         "datasets": {
             "fraud_detection": {"samples": len(fraud_df), "features": len(fraud_df.columns) - 1, "fraud_rate": float(fraud_df["is_fraud"].mean())},
             "claims_adjudication": {"samples": len(claims_df), "features": len(claims_df.columns) - 1, "classes": 4},
