@@ -63,6 +63,7 @@ volumes:
   fluvio_data:
   alertmanager_data:
   nginx_certs:
+  mlflow_artifacts:
 
 services:
 
@@ -1368,3 +1369,102 @@ services:
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8096/healthz"]
       <<: *hc-defaults
+
+  # ── AI/ML Platform — Inference API (real trained PyTorch models, CPU) ────
+  # 2026-11-30 (W2-A, ml-audit §11 gap #1): first deployment of the trained
+  # ai-ml-platform models; weights are baked into the image under /app/weights.
+  ai-ml-inference:
+    build:
+      context: ./ai-ml-platform
+      dockerfile: Dockerfile
+    container_name: insureportal-ai-ml-inference
+    <<: *restart-policy
+    profiles: [app, all]
+    networks: [insureportal-infra, insureportal-app]
+    environment:
+      <<: *common-env
+      PORT: "8000"
+      HEALTHCHECK_PATH: /health
+      # Used by the model registry when promotion hot-reload lands (W2-C);
+      # inference itself serves the baked-in weights today.
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports:
+      - "${AI_ML_INFERENCE_PORT:-8300}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status==200 else 1)"]
+      <<: *hc-defaults
+
+  # ── AI/ML Platform — Continuous Training API + scheduler ─────────────────
+  # 2026-11-30 (W2-A): drift/retrain/registry management API. Registry state
+  # lives in the mlflow service (Postgres backend); without it the registry
+  # runs READ-ONLY over the legacy JSON catalog (loud deprecation log).
+  ai-ml-ct:
+    build:
+      context: ./ai-ml-platform
+      dockerfile: Dockerfile
+    container_name: insureportal-ai-ml-ct
+    <<: *restart-policy
+    profiles: [app, all]
+    networks: [insureportal-infra, insureportal-app]
+    command: ["python", "-m", "uvicorn", "continuous_training.api:ct_app", "--host", "0.0.0.0", "--port", "8001"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      PORT: "8001"
+      HEALTHCHECK_PATH: /ct/health
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports:
+      - "${AI_ML_CT_PORT:-8301}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/ct/health', timeout=4).status==200 else 1)"]
+      <<: *hc-defaults
+
+  # ── MLflow Tracking Server (2026-11-30, W2-A, ml-audit §11 gap #2) ───────
+  # Backend store: dedicated `mlflow` database on the platform PostgreSQL
+  # (created idempotently by mlflow-db-init). Artifact store: local volume.
+  mlflow:
+    build:
+      context: ./ai-ml-platform
+      dockerfile: Dockerfile.mlflow
+    container_name: insureportal-mlflow
+    <<: *restart-policy
+    profiles: [infra, all]
+    networks: [insureportal-infra]
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri postgresql://${POSTGRES_USER:-insureportal}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/mlflow
+      --default-artifact-root /mlflow/artifacts
+    volumes:
+      - mlflow_artifacts:/mlflow/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow-db-init:
+        condition: service_completed_successfully
+    ports:
+      - "${MLFLOW_PORT:-5050}:5000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=4).status==200 else 1)"]
+      <<: *hc-defaults
+
+  # One-shot: create the dedicated `mlflow` database (idempotent).
+  mlflow-db-init:
+    image: postgres:16-alpine
+    container_name: insureportal-mlflow-db-init
+    restart: "no"
+    profiles: [infra, all]
+    networks: [insureportal-infra]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+    command: >
+      sh -c "psql -h postgres -U ${POSTGRES_USER:-insureportal} -d ${POSTGRES_DB:-insureportal} -tc
+      \"SELECT 1 FROM pg_database WHERE datname='mlflow'\" | grep -q 1
+      || psql -h postgres -U ${POSTGRES_USER:-insureportal} -d ${POSTGRES_DB:-insureportal} -v ON_ERROR_STOP=1
+      -c 'CREATE DATABASE mlflow'"
+    depends_on:
+      postgres:
+        condition: service_healthy

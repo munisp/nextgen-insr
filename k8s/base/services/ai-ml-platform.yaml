@@ -1,0 +1,261 @@
+# 2026-11-30 (W2-A, ml-audit §11 gap items 1 + 2): first k8s deployment of
+# the ai-ml-platform (previously no Dockerfile/compose/k8s existed for it) and
+# of a real MLflow tracking server. Follows the fraud-detection.yaml pattern.
+#
+# Secrets note: MLFLOW_BACKEND_STORE_URI embeds the Postgres password from the
+# existing `db-credentials` secret (key: password) — no new credentials are
+# introduced here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-ml-inference
+  namespace: insurance-platform
+  labels:
+    app: ai-ml-inference
+    tier: ml
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ai-ml-inference
+  template:
+    metadata:
+      labels:
+        app: ai-ml-inference
+        tier: ml
+    spec:
+      serviceAccountName: insurance-platform
+      containers:
+      - name: ai-ml-inference
+        image: registry.yourdomain.com/insurance/ai-ml-platform:latest
+        ports:
+        - containerPort: 8000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: platform-config
+        env:
+        - name: PORT
+          value: "8000"
+        - name: HEALTHCHECK_PATH
+          value: "/health"
+        - name: MLFLOW_TRACKING_URI
+          value: "http://mlflow:5000"
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 60
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 5
+      imagePullSecrets:
+      - name: registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-ml-inference
+  namespace: insurance-platform
+spec:
+  selector:
+    app: ai-ml-inference
+  ports:
+  - port: 8000
+    targetPort: 8000
+    name: http
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-ml-ct
+  namespace: insurance-platform
+  labels:
+    app: ai-ml-ct
+    tier: ml
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-ml-ct
+  template:
+    metadata:
+      labels:
+        app: ai-ml-ct
+        tier: ml
+    spec:
+      serviceAccountName: insurance-platform
+      containers:
+      - name: ai-ml-ct
+        image: registry.yourdomain.com/insurance/ai-ml-platform:latest
+        command: ["python", "-m", "uvicorn", "continuous_training.api:ct_app", "--host", "0.0.0.0", "--port", "8001"]
+        ports:
+        - containerPort: 8001
+          name: http
+        envFrom:
+        - configMapRef:
+            name: platform-config
+        env:
+        - name: PORT
+          value: "8001"
+        - name: HEALTHCHECK_PATH
+          value: "/ct/health"
+        - name: MLFLOW_TRACKING_URI
+          value: "http://mlflow:5000"
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "3Gi"
+            cpu: "2000m"
+        livenessProbe:
+          httpGet:
+            path: /ct/health
+            port: 8001
+          initialDelaySeconds: 60
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /ct/health
+            port: 8001
+          initialDelaySeconds: 30
+          periodSeconds: 5
+      imagePullSecrets:
+      - name: registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-ml-ct
+  namespace: insurance-platform
+spec:
+  selector:
+    app: ai-ml-ct
+  ports:
+  - port: 8001
+    targetPort: 8001
+    name: http
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: insurance-platform
+  labels:
+    app: mlflow
+    tier: ml
+spec:
+  replicas: 1
+  # Recreate: SQLite-less Postgres backend is fine with rolling, but the
+  # artifact PVC is RWO on most clusters — avoid multi-mount deadlocks.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mlflow
+  template:
+    metadata:
+      labels:
+        app: mlflow
+        tier: ml
+    spec:
+      serviceAccountName: insurance-platform
+      containers:
+      - name: mlflow
+        image: registry.yourdomain.com/insurance/ai-ml-mlflow:v2.21.3
+        # Upstream image has no ENTRYPOINT (default Cmd is python3) — invoke
+        # the mlflow CLI explicitly.
+        command: ["mlflow"]
+        args:
+        - server
+        - --host
+        - 0.0.0.0
+        - --port
+        - "5000"
+        - --backend-store-uri
+        - postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@postgres:5432/mlflow
+        - --default-artifact-root
+        - /mlflow/artifacts
+        ports:
+        - containerPort: 5000
+          name: http
+        env:
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: password
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 5000
+          initialDelaySeconds: 15
+          periodSeconds: 5
+        volumeMounts:
+        - name: mlflow-artifacts
+          mountPath: /mlflow/artifacts
+      volumes:
+      - name: mlflow-artifacts
+        persistentVolumeClaim:
+          claimName: mlflow-artifacts
+      imagePullSecrets:
+      - name: registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: insurance-platform
+spec:
+  selector:
+    app: mlflow
+  ports:
+  - port: 5000
+    targetPort: 5000
+    name: http
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mlflow-artifacts
+  namespace: insurance-platform
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---

@@ -19,10 +19,18 @@ import torch.nn as nn
 
 try:
     import onnx
-    import onnxruntime as ort
     HAS_ONNX = True
 except ImportError:
     HAS_ONNX = False
+
+# 2026-11-30 (W2-A): decouple the inference/benchmark dependency (onnxruntime)
+# from the export-validation dependency (onnx) — benchmarking the vendored
+# ONNX models does not require the `onnx` package.
+try:
+    import onnxruntime as ort
+    HAS_ORT = True
+except ImportError:
+    HAS_ORT = False
 
 
 def export_to_onnx(
@@ -69,7 +77,7 @@ class ONNXInferenceEngine:
     """ONNX Runtime inference engine for serving models."""
 
     def __init__(self, model_path: str | Path) -> None:
-        if not HAS_ONNX:
+        if not HAS_ORT:
             raise RuntimeError("onnxruntime not installed")
 
         self.model_path = Path(model_path)
@@ -102,20 +110,61 @@ class ONNXInferenceEngine:
         logits = self.predict(features)
         return 1.0 / (1.0 + np.exp(-logits))
 
-    def benchmark(self, n_samples: int = 1000, input_dim: int = 22) -> dict[str, float]:
-        """Benchmark inference latency."""
+    def benchmark(
+        self,
+        n_samples: int = 1000,
+        input_dim: int = 22,
+        batch_size: int = 32,
+        n_runs: int = 200,
+        warmup_runs: int = 20,
+    ) -> dict[str, float]:
+        """Benchmark inference latency with real per-run p50/p95.
+
+        2026-11-30 (W2-A, ml-audit §11 gap item 10): previously this measured
+        only one aggregate batch (no percentiles). Now it times `n_runs`
+        individual batches of `batch_size` after `warmup_runs` warmup calls
+        and reports measured p50/p95/p99 per-batch latency, alongside the
+        legacy aggregate keys (kept for backwards compatibility).
+        """
         import time
-        dummy = np.random.randn(n_samples, input_dim).astype(np.float32)
 
-        # Warmup
-        self.predict(dummy[:10])
+        rng = np.random.default_rng(42)
+        dummy = rng.standard_normal((n_samples, input_dim)).astype(np.float32)
+        batch = dummy[:batch_size]
 
-        # Benchmark
-        start = time.time()
+        # Warmup (untimed) — lets ONNXRuntime finish graph optimization.
+        for _ in range(warmup_runs):
+            self.predict(batch)
+
+        # Timed runs — one latency sample per call.
+        latencies_ms: list[float] = []
+        for _ in range(n_runs):
+            start = time.perf_counter()
+            self.predict(batch)
+            latencies_ms.append((time.perf_counter() - start) * 1000.0)
+
+        lat = np.sort(np.asarray(latencies_ms))
+
+        def pct(p: float) -> float:
+            # Nearest-rank percentile over measured run latencies.
+            idx = min(len(lat) - 1, max(0, int(np.ceil(p / 100.0 * len(lat))) - 1))
+            return round(float(lat[idx]), 4)
+
+        # Legacy aggregate measurement (full n_samples batch, one call).
+        start = time.perf_counter()
         self.predict(dummy)
-        elapsed = time.time() - start
+        elapsed = time.perf_counter() - start
 
         return {
+            "batch_size": batch_size,
+            "n_runs": n_runs,
+            "warmup_runs": warmup_runs,
+            "latency_p50_ms": pct(50),
+            "latency_p95_ms": pct(95),
+            "latency_p99_ms": pct(99),
+            "latency_mean_ms": round(float(lat.mean()), 4),
+            "latency_min_ms": round(float(lat[0]), 4),
+            "latency_max_ms": round(float(lat[-1]), 4),
             "total_samples": n_samples,
             "total_time_ms": round(elapsed * 1000, 2),
             "per_sample_ms": round(elapsed * 1000 / n_samples, 4),
@@ -154,7 +203,7 @@ def export_all_models(
             )
 
             # Benchmark
-            if HAS_ONNX:
+            if HAS_ORT:
                 engine = ONNXInferenceEngine(onnx_path)
                 bench = engine.benchmark(n_samples=1000, input_dim=input_dim)
                 results.append({
@@ -178,3 +227,113 @@ def export_all_models(
             })
 
     return results
+
+
+# ── Benchmark CLI (2026-11-30, W2-A) ─────────────────────────────────────────
+# Real CPU latency measurement over the vendored ONNX exports. Usage:
+#   python serving/onnx_export.py benchmark \
+#       --onnx-dir onnx_models --out serving/onnx_cpu_benchmark_results.json
+# Records measured p50/p95 with date + hardware note — no fabricated numbers.
+
+MODEL_INPUT_DIMS: dict[str, int] = {
+    # Input widths from inference/api_server.py + continuous_training/pipeline.py
+    # (fraud: 15 numeric + 3 binary + 4 categorical = 22).
+    "fraud_detection": 22,
+    "churn_prediction": 20,
+    "claims_adjudication": 17,
+    "credit_scoring": 21,
+    "anomaly_detection": 8,
+}
+
+
+def benchmark_onnx_dir(
+    onnx_dir: str | Path,
+    models: list[str] | None = None,
+    n_runs: int = 200,
+    batch_size: int = 32,
+) -> dict[str, Any]:
+    """Benchmark every ONNX model in a directory on CPU and return results."""
+    if not HAS_ORT:
+        raise RuntimeError("onnxruntime not installed — cannot benchmark")
+
+    import datetime
+    import os
+    import platform
+
+    onnx_dir = Path(onnx_dir)
+    processor = platform.processor()
+    if not processor:
+        # platform.processor() is often empty on Linux — use CPUID model name.
+        try:
+            with open("/proc/cpuinfo") as f:
+                for line in f:
+                    if line.startswith("model name"):
+                        processor = line.split(":", 1)[1].strip()
+                        break
+        except OSError:
+            pass
+    results: dict[str, Any] = {
+        "benchmark_date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "hardware": {
+            "processor": processor or "unknown",
+            "machine": platform.machine(),
+            "python_version": platform.python_version(),
+            "cpu_count": os.cpu_count(),
+            "onnxruntime_version": ort.__version__,
+            "providers": ["CPUExecutionProvider"],
+        },
+        "config": {"n_runs": n_runs, "batch_size": batch_size},
+        "models": {},
+    }
+
+    names = models or sorted(MODEL_INPUT_DIMS)
+    for name in names:
+        onnx_path = onnx_dir / f"{name}.onnx"
+        if not onnx_path.exists():
+            print(f"  [BENCH] Skipping {name} — no ONNX export at {onnx_path}")
+            results["models"][name] = {"status": "skipped_no_onnx_export"}
+            continue
+        input_dim = MODEL_INPUT_DIMS.get(name)
+        if input_dim is None:
+            print(f"  [BENCH] Skipping {name} — unknown input dim")
+            results["models"][name] = {"status": "skipped_unknown_input_dim"}
+            continue
+        engine = ONNXInferenceEngine(onnx_path)
+        bench = engine.benchmark(
+            input_dim=input_dim, n_runs=n_runs, batch_size=batch_size,
+        )
+        results["models"][name] = {"status": "ok", "input_dim": input_dim, **bench}
+        print(
+            f"  [BENCH] {name}: p50={bench['latency_p50_ms']}ms "
+            f"p95={bench['latency_p95_ms']}ms (batch={batch_size}, runs={n_runs})"
+        )
+
+    return results
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="ONNX CPU benchmark harness")
+    sub = parser.add_subparsers(dest="command", required=True)
+    bench = sub.add_parser("benchmark", help="Benchmark vendored ONNX models on CPU")
+    bench.add_argument("--onnx-dir", default="onnx_models")
+    bench.add_argument("--out", default=None, help="Write results JSON here")
+    bench.add_argument("--n-runs", type=int, default=200)
+    bench.add_argument("--batch-size", type=int, default=32)
+    bench.add_argument("--models", nargs="*", default=None)
+    args = parser.parse_args()
+
+    if args.command == "benchmark":
+        report = benchmark_onnx_dir(
+            args.onnx_dir, models=args.models,
+            n_runs=args.n_runs, batch_size=args.batch_size,
+        )
+        payload = json.dumps(report, indent=2)
+        if args.out:
+            out_path = Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload + "\n")
+            print(f"  [BENCH] Results written to {out_path}")
+        else:
+            print(payload)
