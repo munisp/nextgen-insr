@@ -28,6 +28,10 @@ resources:
   - services/analytics-service.yaml
   - services/remaining-services.yaml
   - services/extended-go-services.yaml
+  # 2026-11-30 (W2-C): the W2-A ai-ml manifest (inference + CT + mlflow,
+  # now also the CT CronJob and shared drift-logs PVC) was never referenced
+  # here, so kustomize never deployed it.
+  - services/ai-ml-platform.yaml
 
 commonLabels:
   app.kubernetes.io/part-of: unified-insurance-platform

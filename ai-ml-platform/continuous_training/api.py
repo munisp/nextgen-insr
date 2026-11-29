@@ -64,7 +64,8 @@ def create_continuous_training_app(
     pipeline_config: PipelineConfig | None = None,
 ) -> FastAPI:
     """Create the continuous training management API."""
-    config = pipeline_config or PipelineConfig()
+    # 2026-11-30 (W2-C, T-W2A-2): env-wired default (PG_HOST/… from compose).
+    config = pipeline_config or PipelineConfig.from_env()
     app = FastAPI(
         title="InsureTech Continuous Training API",
         description="Manage model retraining, drift detection, versioning, and scheduling",
@@ -73,6 +74,24 @@ def create_continuous_training_app(
 
     registry = ModelRegistry(config.registry_dir)
     scheduler = TrainingScheduler(config)
+
+    # ── Deployed scheduler (2026-11-30, W2-C, ml-audit §11 item 5) ─────────
+    # The scheduler loop starts automatically at boot when CT_SCHEDULER_
+    # ENABLED=true (set in the ai-ml-ct compose entry). Default OFF so
+    # importing the app in tests never spawns a training thread.
+    import os as _os
+
+    @app.on_event("startup")
+    async def _autostart_scheduler() -> None:
+        if _os.environ.get("CT_SCHEDULER_ENABLED", "").lower() == "true":
+            if not scheduler.state.schedules:
+                scheduler.configure_defaults()
+            interval = float(_os.environ.get("CT_SCHEDULER_CHECK_SECONDS", "300"))
+            scheduler.start_background(check_interval_seconds=interval)
+
+    @app.on_event("shutdown")
+    async def _stop_scheduler() -> None:
+        scheduler.stop_background()
 
     # ── Health ────────────────────────────────────────────────────────────
 
@@ -100,6 +119,27 @@ def create_continuous_training_app(
             raise HTTPException(404, f"Unknown model: {model_name}")
         result = scheduler.trigger_drift_retrain(model_name)
         return result
+
+    # ── Live drift (2026-11-30, W2-C, ml-audit §11 item 8) ───────────────
+    # Computes drift of REAL inference traffic (feature logs emitted by
+    # inference/api_server.py) against the persisted training references and
+    # writes the Prometheus drift status/prom files that /metrics serves.
+    from continuous_training.drift_detector import LiveDriftConfig, LiveDriftMonitor
+
+    @app.post("/ct/drift/live")
+    async def compute_live_drift() -> dict[str, Any]:
+        import os as _os2
+        from pathlib import Path as _Path
+        log_dir = _Path(_os2.environ.get(
+            "AI_ML_FEATURE_LOG_DIR", "continuous_training/inference_logs"))
+        monitor = LiveDriftMonitor(LiveDriftConfig(
+            feature_log_dir=log_dir,
+            reference_dir=config.drift_reference_dir,
+            status_file=_Path(_os2.environ.get(
+                "AI_ML_DRIFT_STATUS_FILE", str(log_dir / "drift_status.json"))),
+            prom_file=log_dir / "ai_ml_drift.prom",
+        ))
+        return monitor.compute_live_drift()
 
     # ── Drift Detection ───────────────────────────────────────────────────
 

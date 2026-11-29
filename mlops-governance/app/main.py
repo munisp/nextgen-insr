@@ -297,25 +297,148 @@ if app:
         except Exception as e:
             return {"error": str(e)}
 
+    # ── Live drift (2026-11-30, W2-C, ml-audit §11 item 8) ───────────────
+    # Drift is now COMPUTED FROM REAL DATA, never read from an empty table
+    # or returned as hardcoded fixture rows (the previous fallback returned
+    # three invented models with invented PSI values whenever
+    # ml_drift_checks was empty):
+    #   1. live request feature distributions emitted by the ai-ml-platform
+    #      inference server (JSONL logs, shared volume), compared against
+    #      the training-time reference distributions persisted by the
+    #      continuous-training pipeline — PSI computed here in numpy; and/or
+    #   2. the drift status file the CT LiveDriftMonitor writes.
+    # Computed results are persisted to ml_drift_checks so the history
+    # endpoint reads REAL rows. No data → honest {"models": [], "status":
+    # "no_data"}.
+    import math
+
+    _FEATURE_LOG_DIR = os.environ.get("AI_ML_FEATURE_LOG_DIR", "/ai-ml/inference_logs")
+    _DRIFT_REF_DIR = os.environ.get("AI_ML_DRIFT_REFERENCE_DIR", "/ai-ml/drift_references")
+    _DRIFT_STATUS_FILE = os.environ.get(
+        "AI_ML_DRIFT_STATUS_FILE", "/ai-ml/inference_logs/drift_status.json"
+    )
+    _PSI_THRESHOLD = 0.2
+    _DRIFT_WINDOW = 5000
+
+    def _psi(ref_hist, ref_edges, samples) -> float:
+        import numpy as _np
+        ref = _np.asarray(ref_hist, dtype=float) + 1e-10
+        new, _ = _np.histogram(_np.asarray(samples, dtype=float), bins=_np.asarray(ref_edges), density=True)
+        new = new / (new.sum() + 1e-10) + 1e-10
+        return float(_np.sum((new - ref) * _np.log(new / ref)))
+
+    def _compute_live_drift() -> list[dict]:
+        """Compute per-model drift from the real request logs + references."""
+        import glob
+        reports = []
+        for log_path in sorted(glob.glob(os.path.join(_FEATURE_LOG_DIR, "*.jsonl"))):
+            model = os.path.splitext(os.path.basename(log_path))[0]
+            ref_path = os.path.join(_DRIFT_REF_DIR, f"{model}_reference.json")
+            if not os.path.exists(ref_path):
+                continue
+            try:
+                with open(ref_path) as f:
+                    reference = _json.load(f)
+                names = None
+                rows = []
+                with open(log_path) as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            record = _json.loads(line)
+                        except ValueError:
+                            continue
+                        feats = record.get("features")
+                        if not isinstance(feats, dict) or not feats:
+                            continue
+                        if names is None:
+                            names = list(feats.keys())
+                        rows.append([feats.get(n) for n in names])
+                if not names or len(rows) < 100:
+                    # Drift statistics under 100 real requests are not
+                    # meaningful — reported honestly, not padded.
+                    reports.append({
+                        "model_id": model, "status": "insufficient_data",
+                        "n_requests": len(rows), "psi": None, "action": "none",
+                    })
+                    continue
+                rows = rows[-_DRIFT_WINDOW:]
+                cols = list(zip(*rows))
+                psis = []
+                for i, name in enumerate(names):
+                    ref = reference.get(name)
+                    if not ref:
+                        continue
+                    samples = [float(v) for v in cols[i] if v is not None and not (isinstance(v, float) and math.isnan(v))]
+                    if len(samples) < 100:
+                        continue
+                    psis.append(_psi(ref["histogram"], ref["bin_edges"], samples))
+                if not psis:
+                    reports.append({
+                        "model_id": model, "status": "no_comparable_features",
+                        "n_requests": len(rows), "psi": None, "action": "none",
+                    })
+                    continue
+                overall = sum(psis) / len(psis)
+                reports.append({
+                    "model_id": model,
+                    "status": "drifted" if overall > _PSI_THRESHOLD else "stable",
+                    "n_requests": len(rows),
+                    "n_features": len(psis),
+                    "psi": round(overall, 6),
+                    "action": "retrain_candidate" if overall > _PSI_THRESHOLD else "none",
+                })
+            except Exception as exc:
+                reports.append({"model_id": model, "status": "error", "error": str(exc), "psi": None, "action": "none"})
+        return reports
+
     @app.get("/api/v1/drift")
     def check_drift():
+        # 1. Real computed drift from live request logs (primary source).
+        computed = _compute_live_drift()
+        if computed:
+            try:
+                conn = get_db()
+                with conn.cursor() as cur:
+                    for r in computed:
+                        if r.get("psi") is not None:
+                            cur.execute(
+                                "INSERT INTO ml_drift_checks (model_id, psi, status, action) VALUES (%s,%s,%s,%s)",
+                                (r["model_id"], r["psi"], r["status"], r["action"]),
+                            )
+            except Exception as e:
+                print(f"[drift] could not persist drift checks: {e}")
+            return {
+                "models": computed,
+                "threshold": _PSI_THRESHOLD,
+                "source": "live_inference_logs",
+            }
+        # 2. Real drift status written by the CT LiveDriftMonitor.
+        try:
+            if os.path.exists(_DRIFT_STATUS_FILE):
+                with open(_DRIFT_STATUS_FILE) as f:
+                    status = _json.load(f)
+                rows = [
+                    {"model_id": k, **(v if isinstance(v, dict) else {})}
+                    for k, v in status.items()
+                ]
+                return {"models": rows, "threshold": _PSI_THRESHOLD, "source": "ct_drift_status"}
+        except Exception as e:
+            print(f"[drift] status file unreadable: {e}")
+        # 3. Recent persisted history (real rows only).
         try:
             conn = get_db()
             with conn.cursor() as cur:
                 cur.execute("SELECT * FROM ml_drift_checks ORDER BY checked_at DESC LIMIT 20")
                 rows = cur.fetchall()
             if rows:
-                return {"models": rows, "threshold": 0.2, "check_interval": "daily"}
+                return {"models": rows, "threshold": _PSI_THRESHOLD, "source": "ml_drift_checks"}
         except Exception:
             pass
-        return {
-            "models": [
-                {"model": "fraud_detection_v3", "psi": 0.08, "status": "stable", "action": "none"},
-                {"model": "risk_scoring_v2", "psi": 0.15, "status": "warning", "action": "monitor"},
-                {"model": "claim_prediction_v1", "psi": 0.05, "status": "stable", "action": "none"},
-            ],
-            "threshold": 0.2, "check_interval": "daily",
-        }
+        # 4. Honest empty state — no fabricated models/PSI (W2-C).
+        return {"models": [], "status": "no_data", "threshold": _PSI_THRESHOLD}
 
     @app.get("/api/v1/explainability/{model_id}")
     def get_explainability(model_id: str):
@@ -329,6 +452,19 @@ if app:
                 {"feature": "device_fingerprint", "importance": 0.10},
             ],
         }
+
+
+# 2026-11-30 (W2-C): init_db() was called here but NEVER DEFINED — every
+# startup crashed with NameError before serving a single request. The real
+# initializer is get_db() (lazy connect + DDL + seed); call it best-effort
+# so the service still boots when the DB is briefly unavailable (health
+# reports "degraded" honestly in that case).
+def init_db():
+    try:
+        get_db()
+        print("[mlops-governance] Database initialized")
+    except Exception as e:
+        print(f"[mlops-governance] Database init deferred: {e}")
 
 
 @app.on_event("startup")

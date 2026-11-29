@@ -25,6 +25,10 @@ spec:
         tier: ml
     spec:
       serviceAccountName: insurance-platform
+      volumes:
+      - name: ai-ml-logs
+        persistentVolumeClaim:
+          claimName: ai-ml-logs
       containers:
       - name: ai-ml-inference
         image: registry.yourdomain.com/insurance/ai-ml-platform:latest
@@ -41,6 +45,18 @@ spec:
           value: "/health"
         - name: MLFLOW_TRACKING_URI
           value: "http://mlflow:5000"
+        # 2026-11-30 (W2-C, ml-audit §11 item 8): per-request feature
+        # distributions for live drift monitoring; shared volume read by the
+        # ai-ml-ct LiveDriftMonitor and /metrics.
+        - name: AI_ML_FEATURE_LOG
+          value: "true"
+        - name: AI_ML_FEATURE_LOG_DIR
+          value: /ai-ml/inference_logs
+        - name: AI_ML_DRIFT_STATUS_FILE
+          value: /ai-ml/inference_logs/drift_status.json
+        volumeMounts:
+        - name: ai-ml-logs
+          mountPath: /ai-ml/inference_logs
         resources:
           requests:
             memory: "1Gi"
@@ -114,6 +130,43 @@ spec:
           value: "/ct/health"
         - name: MLFLOW_TRACKING_URI
           value: "http://mlflow:5000"
+        # 2026-11-30 (W2-C, T-W2A-4): bound MLflow registry HTTP calls.
+        - name: MLFLOW_HTTP_REQUEST_MAX_RETRIES
+          value: "5"
+        - name: MLFLOW_HTTP_REQUEST_TIMEOUT
+          value: "30"
+        # 2026-11-30 (W2-C, T-W2A-2): platform PostgreSQL for CT ingestion
+        # (credentials from the existing db-credentials secret — no new
+        # credentials introduced).
+        - name: PG_HOST
+          value: "postgres"
+        - name: PG_PORT
+          value: "5432"
+        - name: PG_USER
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: username
+        - name: PG_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: password
+        - name: PG_DATABASE
+          value: "insureportal"
+        # 2026-11-30 (W2-C, ml-audit §11 item 5): in-container scheduler loop.
+        - name: CT_SCHEDULER_ENABLED
+          value: "true"
+        - name: CT_SCHEDULER_CHECK_SECONDS
+          value: "300"
+        # 2026-11-30 (W2-C, item 8): live drift inputs shared with inference.
+        - name: AI_ML_FEATURE_LOG_DIR
+          value: /ai-ml/inference_logs
+        - name: AI_ML_DRIFT_STATUS_FILE
+          value: /ai-ml/inference_logs/drift_status.json
+        volumeMounts:
+        - name: ai-ml-logs
+          mountPath: /ai-ml/inference_logs
         resources:
           requests:
             memory: "1Gi"
@@ -133,6 +186,10 @@ spec:
             port: 8001
           initialDelaySeconds: 30
           periodSeconds: 5
+      volumes:
+      - name: ai-ml-logs
+        persistentVolumeClaim:
+          claimName: ai-ml-logs
       imagePullSecrets:
       - name: registry-credentials
 ---
@@ -258,4 +315,92 @@ spec:
   resources:
     requests:
       storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ai-ml-logs
+  namespace: insurance-platform
+  labels:
+    app: ai-ml-platform
+    tier: ml
+spec:
+  # 2026-11-30 (W2-C, ml-audit §11 item 8): inference feature logs + drift
+  # status shared between ai-ml-inference (writer) and ai-ml-ct (consumer).
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 5Gi
+---
+# 2026-11-30 (W2-C, ml-audit §11 item 5): scheduled continuous-training run
+# against the platform PostgreSQL — the CronJob complement to the
+# in-container scheduler loop (CT_SCHEDULER_ENABLED) on ai-ml-ct. One
+# pipeline run per schedule; the MLflow registry records the result.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: ai-ml-ct-scheduled-retrain
+  namespace: insurance-platform
+  labels:
+    app: ai-ml-ct
+    tier: ml
+spec:
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: ai-ml-ct
+            tier: ml
+        spec:
+          serviceAccountName: insurance-platform
+          restartPolicy: Never
+          containers:
+          - name: ct-run
+            image: registry.yourdomain.com/insurance/ai-ml-platform:latest
+            command:
+            - python
+            - -c
+            - "from continuous_training.pipeline import run_continuous_training; run_continuous_training(trigger='scheduled')"
+            envFrom:
+            - configMapRef:
+                name: platform-config
+            env:
+            - name: MLFLOW_TRACKING_URI
+              value: "http://mlflow:5000"
+            - name: MLFLOW_HTTP_REQUEST_MAX_RETRIES
+              value: "5"
+            - name: MLFLOW_HTTP_REQUEST_TIMEOUT
+              value: "30"
+            - name: PG_HOST
+              value: "postgres"
+            - name: PG_PORT
+              value: "5432"
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: username
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: password
+            - name: PG_DATABASE
+              value: "insureportal"
+            resources:
+              requests:
+                memory: "1Gi"
+                cpu: "500m"
+              limits:
+                memory: "3Gi"
+                cpu: "2000m"
+          imagePullSecrets:
+          - name: registry-credentials
 ---

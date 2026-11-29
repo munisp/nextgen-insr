@@ -29,7 +29,12 @@ infra/fluvio/ha/docker-compose.fluvio-ha.yml
 # unpickling to tensors/primitives), and the artifacts loaded are weights
 # trained and committed BY THIS REPO's own retrain_core_models.py (no
 # third-party pickle provenance). One file is test-only; the other is the
-# offline training driver, not a serving path (serving uses ONNX). The
+# offline training driver, not a serving path — 2026-11-30 (W2-C, T-W2B-4)
+# correction: live serving ALSO loads .pt weights via
+# torch.load(weights_only=True) (inference/api_server.py:249), which is
+# precisely why api_server.py needs no exclusion (weights_only=True is the
+# safe mode); the two excluded files below are test/offline-training only.
+# The
 # Semgrep GitHub App does not honor inline nosemgrep in this repo's
 # configuration (see the 2026-10-02 C2-ci note above), so these two files
 # are excluded from semgrep only; all other scanners unaffected.

@@ -17,7 +17,9 @@ All models run on CPU with ONNX Runtime for optimized inference.
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -108,6 +111,24 @@ class ClaimsRequest(BaseModel):
     fraud_risk_score: float
 
 
+class CreditAnalysisMetadata(BaseModel):
+    """2026-11-30 (W2-C, T-W2B-1): ADDITIONAL credit-analysis context.
+
+    These columns are produced alongside the credit dataset
+    (data_generation/synthetic_insurance_data.py:626-760) and are carried
+    through as response METADATA ONLY — they are NOT model inputs. The
+    21-feature CreditScoringNet contract is unchanged; values are echoed
+    verbatim from the caller (a caller that omits them gets `analysis=null`,
+    never synthesized values).
+    """
+    oldest_account_age_months: int | None = None
+    repayment_history_months: int | None = None
+    missed_payments_24m: int | None = None
+    bureau_score: int | None = None
+    bureau_band: str | None = None
+    income_segment: str | None = None
+
+
 class CreditScoringRequest(BaseModel):
     monthly_airtime_ngn: float
     monthly_data_gb: float
@@ -130,6 +151,9 @@ class CreditScoringRequest(BaseModel):
     mobile_money_active: float
     mobile_money_txn_30d: float
     mobile_money_volume_30d: float
+    # 2026-11-30 (W2-C, T-W2B-1): optional analysis context (metadata only;
+    # NOT a model input — the 21-feature contract is unchanged).
+    analysis: CreditAnalysisMetadata | None = None
 
 
 class AnomalyRequest(BaseModel):
@@ -165,6 +189,12 @@ class CreditScoreResponse(BaseModel):
     default_probability: float
     model_name: str
     inference_ms: float
+    # 2026-11-30 (W2-C, T-W2B-1): additive response metadata. `contract_version`
+    # documents that the model contract itself is unchanged (21 features);
+    # `analysis` echoes the caller-supplied CreditAnalysisMetadata verbatim
+    # (null when the caller did not supply any — never synthesized).
+    contract_version: str = "credit_scoring_net_v1 (21-feature model contract unchanged; analysis metadata additive)"
+    analysis: CreditAnalysisMetadata | None = None
 
 
 class HealthResponse(BaseModel):
@@ -277,6 +307,124 @@ class ModelRegistry:
         return features
 
 
+# ── Live feature-distribution emission (2026-11-30, W2-C, ml-audit §11 item 8)
+# Every prediction request's RAW (pre-scaling) feature vector is appended to a
+# per-model JSONL log. continuous_training/drift_detector.py's LiveDriftMonitor
+# consumes these logs against the persisted training-time reference
+# distributions and exposes Prometheus metrics (see compute_live_drift()).
+# This is real request traffic only — no synthetic distributions are ever
+# emitted.
+
+DEFAULT_FEATURE_LOG_DIR = "continuous_training/inference_logs"
+
+
+def _drift_status_file() -> Path:
+    """Drift status path, resolved per call (env may be set post-import)."""
+    return Path(os.environ.get(
+        "AI_ML_DRIFT_STATUS_FILE",
+        str(Path(os.environ.get("AI_ML_FEATURE_LOG_DIR", DEFAULT_FEATURE_LOG_DIR))
+            / "drift_status.json"),
+    ))
+
+
+class FeatureDistributionLogger:
+    """Appends request feature vectors to per-model JSONL logs."""
+
+    def __init__(self, log_dir: Path | str | None = None) -> None:
+        # Resolved at instantiation (not import) so container/test env wins.
+        self.log_dir = Path(log_dir or os.environ.get(
+            "AI_ML_FEATURE_LOG_DIR", DEFAULT_FEATURE_LOG_DIR))
+        self._lock = threading.Lock()
+        self._enabled = os.environ.get("AI_ML_FEATURE_LOG", "true").lower() == "true"
+        self._dir_ready = False
+
+    def log(self, model_name: str, feature_names: list[str], values: np.ndarray) -> None:
+        if not self._enabled:
+            return
+        try:
+            with self._lock:
+                if not self._dir_ready:
+                    self.log_dir.mkdir(parents=True, exist_ok=True)
+                    self._dir_ready = True
+                record = {
+                    "ts": time.time(),
+                    "features": {
+                        name: float(val)
+                        for name, val in zip(feature_names, values.tolist())
+                    },
+                }
+                with open(self.log_dir / f"{model_name}.jsonl", "a") as f:
+                    f.write(json.dumps(record) + "\n")
+        except Exception as exc:  # logging must never break serving
+            print(f"  [FeatureLog] write failed for {model_name}: {exc}")
+
+
+# Prometheus text-exposition counters (no prometheus_client dependency in
+# this image — hand-rolled exposition, same pattern as middleware/python).
+_REQUEST_COUNTERS: dict[str, int] = {}
+_REQUEST_LATENCY_MS: dict[str, float] = {}
+_COUNTERS_LOCK = threading.Lock()
+
+
+def _record_request(model_name: str, latency_ms: float) -> None:
+    with _COUNTERS_LOCK:
+        _REQUEST_COUNTERS[model_name] = _REQUEST_COUNTERS.get(model_name, 0) + 1
+        _REQUEST_LATENCY_MS[model_name] = latency_ms
+
+
+def _render_metrics(registry: "ModelRegistry") -> str:
+    """Render the Prometheus text exposition for this service."""
+    lines = [
+        "# HELP ai_ml_model_loaded Whether a model's weights are loaded (1/0).",
+        "# TYPE ai_ml_model_loaded gauge",
+    ]
+    for name in (
+        "fraud_detection", "churn_prediction", "claims_adjudication",
+        "credit_scoring", "anomaly_detection", "fraud_gnn",
+    ):
+        loaded = 1 if registry.get_model(name) is not None else 0
+        lines.append(f'ai_ml_model_loaded{{model="{name}"}} {loaded}')
+    lines += [
+        "# HELP ai_ml_inference_requests_total Prediction requests served.",
+        "# TYPE ai_ml_inference_requests_total counter",
+    ]
+    with _COUNTERS_LOCK:
+        for name, n in _REQUEST_COUNTERS.items():
+            lines.append(f'ai_ml_inference_requests_total{{model="{name}"}} {n}')
+        lines += [
+            "# HELP ai_ml_inference_last_latency_ms Latency of the most recent request.",
+            "# TYPE ai_ml_inference_last_latency_ms gauge",
+        ]
+        for name, ms in _REQUEST_LATENCY_MS.items():
+            lines.append(f'ai_ml_inference_last_latency_ms{{model="{name}"}} {ms:.3f}')
+
+    # Drift state computed by continuous_training.drift_detector's
+    # LiveDriftMonitor from the real request logs this service emits.
+    lines += [
+        "# HELP ai_ml_drift_overall_score Latest live PSI drift score per model (NaN = not computed).",
+        "# TYPE ai_ml_drift_overall_score gauge",
+        "# HELP ai_ml_drift_should_retrain Whether the latest live drift check recommends retraining (1/0).",
+        "# TYPE ai_ml_drift_should_retrain gauge",
+    ]
+    drift_status: dict[str, Any] = {}
+    try:
+        status_file = _drift_status_file()
+        if status_file.exists():
+            with open(status_file) as f:
+                drift_status = json.load(f)
+    except Exception as exc:
+        print(f"  [Metrics] drift status unreadable: {exc}")
+    for name, entry in sorted(drift_status.items()):
+        if not isinstance(entry, dict):
+            continue
+        score = entry.get("overall_drift_score")
+        retrain = 1 if entry.get("should_retrain") else 0
+        if score is not None:
+            lines.append(f'ai_ml_drift_overall_score{{model="{name}"}} {score}')
+        lines.append(f'ai_ml_drift_should_retrain{{model="{name}"}} {retrain}')
+    return "\n".join(lines) + "\n"
+
+
 # ── FastAPI App ───────────────────────────────────────────────────────────────
 
 def create_app(weights_dir: str | Path = "weights") -> FastAPI:
@@ -288,10 +436,16 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
     )
 
     registry = ModelRegistry(weights_dir)
+    feature_logger = FeatureDistributionLogger()
 
     @app.on_event("startup")
     async def startup() -> None:
         registry.load_all()
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def metrics() -> str:
+        """Prometheus scrape endpoint (2026-11-30, W2-C, ml-audit §11 item 8)."""
+        return _render_metrics(registry)
 
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
@@ -317,12 +471,25 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             req.claim_type_encoded, req.product_encoded,
         ]], dtype=np.float32)
 
+        # W2-C: emit the real request distribution for live drift monitoring.
+        feature_logger.log("fraud_detection", [
+            "policy_age_days", "premium_ngn", "claim_amount_ngn",
+            "claim_premium_ratio", "claims_last_30d", "claims_last_90d",
+            "claims_last_365d", "doc_ocr_confidence", "face_match_score",
+            "liveness_score", "unique_devices_30d", "unique_ips_30d",
+            "hour_of_submission", "same_bank_claims_count", "agent_fraud_rate",
+            "doc_verified", "ip_country_match", "is_weekend",
+            "doc_type_encoded", "device_type_encoded",
+            "claim_type_encoded", "product_encoded",
+        ], features[0])
+
         features = registry.scale_features("fraud_detection", features)
         start = time.time()
         with torch.no_grad():
             logits = model(torch.from_numpy(features))
             prob = float(torch.sigmoid(logits).item())
         elapsed_ms = (time.time() - start) * 1000
+        _record_request("fraud_detection", round(elapsed_ms, 2))
 
         return PredictionResponse(
             prediction=prob,
@@ -348,12 +515,23 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             req.competitor_quote_requested, req.premium_increase_pct,
         ]], dtype=np.float32)
 
+        feature_logger.log("churn_prediction", [
+            "tenure_months", "n_policies", "total_premium_ngn",
+            "n_claims_filed", "n_claims_approved", "claim_approval_rate",
+            "late_payments_12m", "missed_payments_12m", "auto_renewal",
+            "app_logins_30d", "support_calls_90d", "complaints_12m",
+            "nps_score", "last_interaction_days",
+            "has_motor", "has_health", "has_life", "has_property",
+            "competitor_quote_requested", "premium_increase_pct",
+        ], features[0])
+
         features = registry.scale_features("churn_prediction", features)
         start = time.time()
         with torch.no_grad():
             logits = model(torch.from_numpy(features))
             prob = float(torch.sigmoid(logits).item())
         elapsed_ms = (time.time() - start) * 1000
+        _record_request("churn_prediction", round(elapsed_ms, 2))
 
         return PredictionResponse(
             prediction=prob,
@@ -379,11 +557,22 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             req.police_report_filed, req.hospital_report, req.fraud_risk_score,
         ]], dtype=np.float32)
 
+        feature_logger.log("claims_adjudication", [
+            "claim_amount_ngn", "policy_limit_ngn", "claim_to_limit_ratio",
+            "n_docs_required", "n_docs_submitted", "doc_completeness",
+            "days_since_incident", "days_since_policy_start",
+            "is_within_waiting_period", "prior_claims_count",
+            "prior_claims_approved_pct", "prior_fraud_flags",
+            "doc_authenticity_score", "witness_available",
+            "police_report_filed", "hospital_report", "fraud_risk_score",
+        ], features[0])
+
         features = registry.scale_features("claims_adjudication", features)
         start = time.time()
         with torch.no_grad():
             probs, predicted_class, payout = model.predict(torch.from_numpy(features))
         elapsed_ms = (time.time() - start) * 1000
+        _record_request("claims_adjudication", round(elapsed_ms, 2))
 
         outcome_names = ["approved", "partially_approved", "denied"]
         outcome_idx = int(predicted_class.item())
@@ -417,11 +606,24 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             req.mobile_money_volume_30d,
         ]], dtype=np.float32)
 
+        feature_logger.log("credit_scoring", [
+            "monthly_airtime_ngn", "monthly_data_gb", "active_sim_months",
+            "calls_per_day", "sms_per_day", "unique_contacts_30d",
+            "recharge_frequency_30d", "data_consistency_score",
+            "bank_account_age_months", "monthly_income_ngn",
+            "monthly_expenses_ngn", "savings_ratio", "existing_loans",
+            "loan_repayment_history", "debt_to_income",
+            "bvn_verified", "nin_verified", "address_verified",
+            "mobile_money_active", "mobile_money_txn_30d",
+            "mobile_money_volume_30d",
+        ], features[0])
+
         features = registry.scale_features("credit_scoring", features)
         start = time.time()
         with torch.no_grad():
             score, default_prob = model.predict(torch.from_numpy(features))
         elapsed_ms = (time.time() - start) * 1000
+        _record_request("credit_scoring", round(elapsed_ms, 2))
 
         score_val = float(score.item())
         grade = (
@@ -438,6 +640,9 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             default_probability=round(float(default_prob.item()), 4),
             model_name="credit_scoring_net_v1",
             inference_ms=round(elapsed_ms, 2),
+            # 2026-11-30 (W2-C, T-W2B-1): verbatim caller-supplied analysis
+            # metadata (None when not supplied — never synthesized).
+            analysis=req.analysis,
         )
 
     @app.post("/predict/anomaly", response_model=PredictionResponse)
@@ -452,11 +657,18 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             req.days_since_last_txn, req.amount_deviation,
         ]], dtype=np.float32)
 
+        feature_logger.log("anomaly_detection", [
+            "amount_ngn", "hour", "day_of_week", "avg_txn_amount_30d",
+            "txn_count_24h", "txn_count_1h", "days_since_last_txn",
+            "amount_deviation",
+        ], features[0])
+
         features = registry.scale_features("anomaly_detection", features)
         start = time.time()
         with torch.no_grad():
             error = float(model.reconstruction_error(torch.from_numpy(features)).item())
         elapsed_ms = (time.time() - start) * 1000
+        _record_request("anomaly_detection", round(elapsed_ms, 2))
 
         # Threshold-based anomaly detection
         threshold = 0.5  # Tuned on validation set
