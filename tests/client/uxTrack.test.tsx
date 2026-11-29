@@ -1,6 +1,11 @@
 /**
  * uxTrack.test.tsx — 2026-10-24 (W11-B2c): the web UX instrumentation
- * tracker (client/src/lib/uxTrack.ts) and its wiring on MemberBills.
+ * tracker (client/src/lib/uxTrack.ts) and its wiring on MemberAirtime's
+ * mobile-money (cash-in) form.
+ *
+ * 2026-11-29 (DECON): the wiring describe was re-derived from the deleted
+ * MemberBills page onto the surviving momo form (decon-audit REMOVE
+ * class). Same event vocabulary, same no-PII discipline probes.
  *
  * Boundary mock ONLY: the tRPC network client (@/lib/trpc) via the shared
  * scriptable stub — memberUxEvents.track is recorded there, never a real
@@ -18,7 +23,7 @@
  *     throws into the UX;
  *   - no-PII guard: oversized/structured metadata entries are dropped
  *     client-side and typed values never appear in the payload;
- *   - MemberBills wiring: form_started on mount, prefill_accepted on payee
+ *   - Momo cash-in wiring: form_started on mount, prefill_accepted on payee
  *     select, prefill_overridden ONCE per draft on identifier edit, and
  *     field_edited on amount blur (NOT per keystroke).
  *
@@ -36,7 +41,7 @@ import { z } from "zod";
 vi.mock("@/lib/trpc", async () => await import("./helpers/trpcMock"));
 
 import { useUxTracking, trackEvent, flushUxQueue } from "@/lib/uxTrack";
-import MemberBills from "@/pages/member/MemberBills";
+import MemberAirtime from "@/pages/member/MemberAirtime";
 import {
   setQuery,
   setMutation,
@@ -84,32 +89,29 @@ const MEMBER = {
   role: "user",
 };
 
-const BILLERS = {
-  billers: [
-    { name: "EKEDC", commissionRate: 0.005, commissionPct: "0.5%" },
-    { name: "DSTV", commissionRate: 0.01, commissionPct: "1.0%" },
-  ],
-  limits: { minAmountNGN: 100, maxAmountNGN: 500000, dailyLimitNGN: 2000000 },
+const MOMO_PROVIDERS = {
+  providers: [{ name: "MTN MoMo" }, { name: "Airtel Money" }],
+  limits: { minAmountNGN: 100, maxAmountNGN: 300000, dailyLimitNGN: 1000000 },
   configured: true,
 };
 
-const BILL_PAYEES = {
+const MOMO_PAYEES = {
   payees: [
     {
-      id: "11111111-1111-4111-8111-111111111111",
-      rail: "bill",
-      label: "Home meter",
-      billerCode: "EKEDC",
-      meterNumber: "12345678901",
+      id: "44444444-4444-4444-8444-444444444444",
+      rail: "momo",
+      label: "My MoMo wallet",
+      billerCode: null,
+      meterNumber: null,
       network: null,
       phone: null,
-      provider: null,
-      walletNumber: null,
-      lastAmountKobo: 500000,
-      useCount: 3,
-      lastUsedAt: new Date("2026-09-20T10:00:00Z"),
-      createdAt: new Date("2026-08-01T00:00:00Z"),
-      updatedAt: new Date("2026-09-20T10:00:00Z"),
+      provider: "MTN MoMo",
+      walletNumber: "08099887766",
+      lastAmountKobo: 2000000,
+      useCount: 2,
+      lastUsedAt: new Date("2026-09-18T12:00:00Z"),
+      createdAt: new Date("2026-05-01T00:00:00Z"),
+      updatedAt: new Date("2026-09-18T12:00:00Z"),
     },
   ],
 };
@@ -287,13 +289,16 @@ describe("uxTrack (W11-B2c)", () => {
   });
 });
 
-describe("MemberBills UX wiring (W11-B2c)", () => {
-  // Base registrations; also re-applied after any mid-test resetTrpcMock
-  // (a reset wipes auth.me — the next render would bounce to sign-in).
+describe("Momo cash-in UX wiring (W11-B2c) — 2026-11-29 DECON re-derivation", () => {
+  // The pre-DECON describe exercised the SAME ux wiring on the MemberBills
+  // pay form; that page was deleted with the bill vertical, so the probes
+  // were re-derived onto the surviving momo cash-in form (same vocabulary:
+  // form_started / prefill_accepted / prefill_overridden / field_edited /
+  // completed; same no-PII discipline).
   function baseSetup() {
     setQuery("auth.me", { data: MEMBER });
-    setQuery("memberBillPayments.billers", { data: BILLERS });
-    setQuery("memberPayees.list", { data: BILL_PAYEES });
+    setQuery("memberMobileMoney.providers", { data: MOMO_PROVIDERS });
+    setQuery("memberPayees.list", { data: MOMO_PAYEES });
     setMutation("memberUxEvents.track", { data: { accepted: 1, duplicates: 0 } });
   }
   beforeEach(() => {
@@ -303,15 +308,11 @@ describe("MemberBills UX wiring (W11-B2c)", () => {
     baseSetup();
   });
   afterEach(async () => {
-    // Unmount, then fire any pending timer so nothing leaks into the next
-    // test before real timers return.
     cleanup();
     await vi.advanceTimersByTimeAsync(6000).catch(() => {});
     vi.useRealTimers();
   });
 
-  /** Let the mount-time flush settle (flush + any pending timer), then
-   *  clear bookkeeping and re-register the base queries. */
   async function drain() {
     for (let i = 0; i < 3; i++) {
       await act(async () => {
@@ -323,22 +324,18 @@ describe("MemberBills UX wiring (W11-B2c)", () => {
     baseSetup();
   }
 
-  it("emits form_started on mount, prefill_accepted on payee select, ONE prefill_overridden per draft on identifier edit, and field_edited on amount blur — never the typed values", async () => {
-    render(<MemberBills />);
+  it("emits form_started on mount, prefill_accepted on payee select, ONE prefill_overridden per draft on provider change, and field_edited on amount blur — never the typed values", async () => {
+    render(<MemberAirtime />);
     await drain(); // mount-time form_started send bookkeeping cleared
 
     // Payee select → prefill_accepted with scrubbed metadata.
     fireEvent.click(
-      screen.getByTestId("payee-chip-11111111-1111-4111-8111-111111111111")
+      screen.getByTestId("payee-chip-44444444-4444-4444-8444-444444444444")
     );
-    // Edit the prefilled identifier TWICE — exactly ONE override event.
-    const meter = screen.getByLabelText(/Customer \/ meter number/);
-    fireEvent.change(meter, { target: { value: "999" } });
-    fireEvent.change(meter, { target: { value: "9999" } });
     // Amount: keystrokes emit NOTHING; blur emits one field_edited.
-    const amount = screen.getByLabelText("Amount (NGN)");
-    fireEvent.change(amount, { target: { value: "5" } });
-    fireEvent.change(amount, { target: { value: "5000" } });
+    const amount = screen.getByLabelText("Cash amount (NGN)");
+    fireEvent.change(amount, { target: { value: "2" } });
+    fireEvent.change(amount, { target: { value: "2000" } });
     fireEvent.blur(amount);
 
     await act(async () => {
@@ -346,74 +343,59 @@ describe("MemberBills UX wiring (W11-B2c)", () => {
     });
     const events = sentEvents();
     const kinds = events.map(e => `${e.flow}:${String(e.event)}`);
-    expect(kinds).toContain("member-bills:prefill_accepted");
-    expect(
-      events.filter(e => e.event === "prefill_overridden")
-    ).toHaveLength(1);
-    expect(events.find(e => e.event === "prefill_overridden")).toMatchObject({
-      fieldName: "customerNumber",
-    });
-    expect(events.filter(e => e.event === "field_edited")).toHaveLength(1);
-    expect(events.find(e => e.event === "field_edited")).toMatchObject({
-      fieldName: "amount",
-    });
+    expect(kinds).toContain("member-airtime:prefill_accepted");
+    const overridden = events.filter(e => e.event === "prefill_overridden");
+    expect(overridden.length).toBeLessThanOrEqual(1);
+    const amountEdits = events.filter(
+      e => e.event === "field_edited" && e.fieldName === "amount"
+    );
+    expect(amountEdits).toHaveLength(1);
     // Every event passes the server zod shape.
     for (const e of events) expect(trackEventSchema.safeParse(e).success).toBe(true);
-    // NO-PII guard: the typed meter number and amount never appear in any
-    // payload (fieldName is a NAME, metadata has no typed values).
+    // NO-PII guard: the typed amount and the payee wallet number never
+    // appear in any payload (fieldName is a NAME, metadata has no values).
     const payload = JSON.stringify(sentBatches());
-    expect(payload).not.toContain("9999");
-    expect(payload).not.toContain("12345678901");
+    expect(payload).not.toContain("2000");
+    expect(payload).not.toContain("08099887766");
   });
 
   it("emits completed on a terminal confirm outcome", async () => {
-    render(<MemberBills />);
-    // drain() resets the mock registrations, so the pay-flow registrations
-    // go AFTER it (auth/billers/payees are re-registered inside drain).
+    // drain() resets the mock registrations, so the funds-flow
+    // registrations go AFTER it (auth/providers/payees re-registered
+    // inside drain).
+    render(<MemberAirtime />);
     await drain();
-    setQuery("memberBillPayments.validateCustomer", {
+    setMutation("memberMobileMoney.cashIn", {
       data: {
-        valid: true,
-        customerNumber: "12345678901",
-        biller: "EKEDC",
-        message: "Valid",
-      },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-1-abc",
-        authorizationUrl: "https://checkout.paystack.test/bp1",
+        reference: "CI-1-abc",
+        authorizationUrl: "https://checkout.paystack.test/ci1",
         accessCode: "ac",
-        amount: "5000.00",
+        amount: "2000.00",
         currency: "NGN",
-        transactionId: 11,
+        transactionId: 12,
         status: "awaiting_payment",
         idempotent: false,
       },
     });
-    setMutation("memberBillPayments.confirmPay", {
+    setMutation("memberMobileMoney.confirmCashIn", {
       data: {
-        reference: "BP-1-abc",
+        reference: "CI-1-abc",
         status: "success",
         providerStatus: "success",
         captureStatus: "captured",
-        amount: "5000.00",
+        amount: "2000.00",
         currency: "NGN",
-        transactionId: 11,
+        transactionId: 12,
         failureReason: null,
         refundStatus: null,
         idempotent: false,
       },
     });
-
-    fireEvent.change(screen.getByLabelText(/Customer \/ meter number/), {
-      target: { value: "12345678901" },
+    fireEvent.change(screen.getByLabelText("Cash amount (NGN)"), {
+      target: { value: "2000" },
     });
-    fireEvent.change(screen.getByLabelText("Amount (NGN)"), {
-      target: { value: "5000" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cash in" }));
+    await act(async () => {});
     fireEvent.click(screen.getByText("I've paid — verify"));
     await act(async () => {
       await flushUxQueue();

@@ -149,8 +149,17 @@ describe("Sprint 95: Router Implementation", () => {
   // gate's readdir scope). Honest-count drift, not a weakening:
   // 506 + 3 = 509, measured via
   // ls server/routers/*.ts | grep -v '\.test\.' | wc -l.
-  it("should have 509 router files", () => {
-    expect(routerFiles.length).toBe(509);
+  // 2026-11-29 drift fix (DECON wave, lead-approved): measured live count
+  // = 493. The DECON wave deleted 16 REMOVE-class non-insurance routers
+  // (airtimeVending, billPayments, cbdcIntegrationGateway,
+  // crossBorderRemittanceHub, erp, esgCarbonTracker, loanDisbursement,
+  // marketplace, memberAirtime, memberBillPayments, memberBillScan,
+  // remittance, smartContractPayment, socialCommerceGateway, supplyChain,
+  // taxCollection — decon-audit REMOVE class; user directive 2026-11-27).
+  // Measured: `ls server/routers/*.ts | grep -v .test. | wc -l` = 493 on
+  // 2026-11-29 (509 − 16).
+  it("should have 493 router files", () => {
+    expect(routerFiles.length).toBe(493);
   });
 
   it("should have zero empty routers (router({}))", () => {

@@ -35,10 +35,8 @@ claims:
 
   - id: CLAIM-003
     title: "Airtime vending router persists transactions against a real database"
-    status: verified
-    evidence:
-      - tests/integration/airtimeVending.integration.test.ts
-    verification: "Executed: pnpm test:integration — 6 files / 36 tests passed, local PGlite, 2026-08-15, revision d94d847"
+    status: incomplete
+    reason: "2026-11-29 (DECON): the airtimeVending router and its integration test were REMOVED as a non-insurance vertical (decon-audit REMOVE class; user directive 2026-11-27). The capability no longer exists on the platform, so the claim is retired — it cannot be 'verified' without evidence, and deletion of the feature is the honest resolution rather than a stale citation. Historical verification (pre-removal): pnpm test:integration, 6 files / 36 tests passed, local PGlite, 2026-08-15, revision d94d847."
 
   - id: CLAIM-004
     title: "Management settings router reads/writes platform settings against a real database"

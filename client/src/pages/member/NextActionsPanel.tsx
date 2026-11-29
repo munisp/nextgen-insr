@@ -136,17 +136,17 @@ export function insightCta(
     }
     case "failed_refund_pending":
       return { href: "/member/disputes", label: "View payment issue" };
-    case "recurring_bill_due":
-      // The RecentPayeePicker on the destination page lists the member's
-      // recent payees for that rail (prefill flow, W11-B1b) — the server
-      // payload carries only the blind-indexed naturalKey (HMAC), never raw
-      // identifiers, so deep preselection is impossible client-side BY
-      // DESIGN; the CTA lands on the rail page where the picker surfaces
-      // that payee.
-      return {
-        href: a.payload.rail === "airtime" ? "/member/airtime" : "/member/bills",
-        label: "Pay now",
-      };
+    case "recurring_bill_due": {
+      // 2026-11-29 (DECON): the bill and airtime rails were removed as
+      // non-insurance verticals — a recurring candidate for either has no
+      // destination anymore, so it is hidden FAIL-CLOSED exactly like an
+      // UNKNOWN type (W13-B discipline above) rather than deep-linking to a
+      // dead route. Only the surviving momo rail keeps a "Pay now" CTA
+      // (the RecentPayeePicker on the destination page lists the member's
+      // recent payees for that rail, W11-B1b).
+      if (a.payload.rail !== "momo") return null;
+      return { href: "/member/airtime", label: "Pay now" };
+    }
     case "kyc_incomplete":
       return { href: "/member/identity", label: "Complete KYC" };
     default:

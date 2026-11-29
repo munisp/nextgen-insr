@@ -8,8 +8,11 @@
  * deterministic and the only DB touch is the caller-scoped payee lookup.
  *
  * Covers:
- *   - parseIntent happy path: ready airtime/bill/momo proposals pass
- *     through with payee:null when the caller has no matching payee.
+ *   - parseIntent happy path: ready momo proposals pass through with
+ *     payee:null when the caller has no matching payee.
+ *   - 2026-11-29 (DECON): airtime/bill legs deleted with those rails
+ *     (decon-audit REMOVE class); enrichment legs re-derived onto momo;
+ *     resolvePayeeHint describe deleted with the biller alias table.
  *   - Enrichment: a parsed intent whose identifiers match one of the
  *     CALLER'S OWN payee_directory rows returns {payeeId, label}
  *     (one-tap confirm); the row is seeded via the REAL recordPayee
@@ -110,40 +113,30 @@ async function createTablesAndSeed() {
       (${B_CUSTOMER}, 'Bala', 'Yusuf', 'bala@example.io', '09000000002', '2', 3)
     ON CONFLICT DO NOTHING`);
   // Seed payees via the REAL recorder (blind index + encryption envelope).
+  // 2026-11-29 (DECON): airtime/bill payee seeds re-derived as momo payees
+  // (momo intentNaturalKey = provider + the caller's OWN session phone).
   const { recordPayee } = await import("../../lib/memberPayees");
-  await recordPayee(db, {
-    customerId: A_CUSTOMER,
-    rail: "airtime",
-    identifiers: { network: "MTN", phone: "08031234567" },
-    amountKobo: 100_000,
-  });
-  await recordPayee(db, {
-    customerId: A_CUSTOMER,
-    rail: "bill",
-    identifiers: { billerCode: "IKEDC", meterNumber: "0451234567" },
-    amountKobo: 1_000_000,
-  });
   await recordPayee(db, {
     customerId: A_CUSTOMER,
     rail: "momo",
     identifiers: { provider: "MTN MoMo", walletNumber: "09000000001" },
     amountKobo: 2_000_000,
   });
-  // Member B owns an IDENTICAL airtime payee — the isolation probe.
+  // Member B owns an IDENTICAL momo payee — the isolation probe.
   await recordPayee(db, {
     customerId: B_CUSTOMER,
-    rail: "airtime",
-    identifiers: { network: "MTN", phone: "08031234567" },
-    amountKobo: 100_000,
+    rail: "momo",
+    identifiers: { provider: "MTN MoMo", walletNumber: "09000000002" },
+    amountKobo: 2_000_000,
   });
-  // Give A's airtime payee a human label via the REAL router proc.
+  // Give A's momo payee a human label via the REAL router proc.
   const { memberPayeesRouter } = await import("../memberPayees");
   const payeesCaller = memberPayeesRouter.createCaller(
     makeAuthenticatedCtx({ user: { id: A_USER, role: "user" } as any })
   );
   const { payees } = await payeesCaller.list({});
-  const airtimePayee = payees.find(p => p.rail === "airtime");
-  await payeesCaller.rename({ id: airtimePayee!.id, label: "Mum's line" });
+  const momoPayee = payees.find(p => p.rail === "momo");
+  await payeesCaller.rename({ id: momoPayee!.id, label: "Mum's line" });
 }
 
 let callerA: ReturnType<
@@ -174,28 +167,17 @@ afterAll(async () => {
 });
 
 describe("parseIntent — ready proposals", () => {
-  it("airtime intent matching the caller's own payee is enriched", async () => {
+  it("momo intent matching the caller's own payee is enriched (2026-11-29 DECON: airtime/bill legs removed with the rails)", async () => {
     const r = await callerA.parseIntent({
-      text: "buy 1000 mtn airtime for 08031234567",
+      text: "cash in 1000 to my mtn momo wallet",
     });
     expect(r.result).toMatchObject({
       status: "ready",
-      intent: { flow: "airtime_vend", network: "MTN", phone: "08031234567" },
+      intent: { flow: "momo_cash_in", provider: "MTN MoMo" },
     });
     expect(r.payee).not.toBeNull();
     expect(r.payee!.label).toBe("Mum's line");
     expect(typeof r.payee!.payeeId).toBe("string");
-  });
-
-  it("bill intent matching the caller's own payee is enriched", async () => {
-    const r = await callerA.parseIntent({
-      text: "pay ikeja electric 10000 meter 0451234567",
-    });
-    expect(r.result).toMatchObject({
-      status: "ready",
-      intent: { flow: "bill_pay", billerCode: "IKEDC" },
-    });
-    expect(r.payee).not.toBeNull();
   });
 
   it("momo intent matches on (provider, caller session phone)", async () => {
@@ -211,7 +193,7 @@ describe("parseIntent — ready proposals", () => {
 
   it("ready intent with NO matching payee → payee:null (no fabrication)", async () => {
     const r = await callerA.parseIntent({
-      text: "buy 1000 glo airtime for 08051112223",
+      text: "cash in 1000 to my glo xtra wallet",
     });
     expect(r.result).toMatchObject({ status: "ready" });
     expect(r.payee).toBeNull();
@@ -230,7 +212,7 @@ describe("parseIntent — ready proposals", () => {
 describe("parseIntent — isolation and honesty", () => {
   it("cross-member: B's identical payee enriches B, never leaks A's label", async () => {
     const r = await callerB.parseIntent({
-      text: "buy 1000 mtn airtime for 08031234567",
+      text: "cash in 1000 to my mtn momo wallet",
     });
     expect(r.result).toMatchObject({ status: "ready" });
     expect(r.payee).not.toBeNull();
@@ -240,17 +222,17 @@ describe("parseIntent — isolation and honesty", () => {
 
   it("mutant probe: A's payee id != B's payee id for the same identifiers", async () => {
     const ra = await callerA.parseIntent({
-      text: "buy 1000 mtn airtime for 08031234567",
+      text: "cash in 1000 to my mtn momo wallet",
     });
     const rb = await callerB.parseIntent({
-      text: "buy 1000 mtn airtime for 08031234567",
+      text: "cash in 1000 to my mtn momo wallet",
     });
     expect(ra.payee!.payeeId).not.toBe(rb.payee!.payeeId);
   });
 
   it("clarification result → verbatim pass-through, no enrichment", async () => {
     const r = await callerA.parseIntent({
-      text: "buy airtime for 08031234567",
+      text: "cash in to my mtn momo wallet",
     });
     expect(r.result.status).toBe("clarification");
     expect(r.payee).toBeNull();
@@ -269,7 +251,7 @@ describe("parseIntent — isolation and honesty", () => {
 
   it("anonymous caller → UNAUTHORIZED", async () => {
     await expect(
-      anon.parseIntent({ text: "buy 1k mtn airtime for 08031234567" })
+      anon.parseIntent({ text: "cash in 1k to my mtn momo wallet" })
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
   });
 
@@ -285,26 +267,10 @@ describe("parseIntent — isolation and honesty", () => {
   it("boundary: the router exposes NO execute proc", async () => {
     const { memberIntentRouter } = await import("../memberIntent");
     const procs = Object.keys((memberIntentRouter as any)._def.procedures);
-    expect(procs.sort()).toEqual(["parseIntent", "resolvePayeeHint"]);
+    // 2026-11-29 (DECON): resolvePayeeHint removed with the biller alias table.
+    expect(procs.sort()).toEqual(["parseIntent"]);
   });
 });
 
-describe("resolvePayeeHint", () => {
-  it("alias hit → canonical code", async () => {
-    expect(await callerA.resolvePayeeHint({ billerText: "ikeja electric" })).toEqual({
-      billerCode: "IKEDC",
-    });
-  });
-
-  it("alias miss → null (never a nearest guess)", async () => {
-    expect(await callerA.resolvePayeeHint({ billerText: "zamfara electric" })).toEqual({
-      billerCode: null,
-    });
-  });
-
-  it("anonymous caller → UNAUTHORIZED", async () => {
-    await expect(
-      anon.resolvePayeeHint({ billerText: "dstv" })
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-  });
-});
+// 2026-11-29 (DECON): resolvePayeeHint describe deleted — the proc served
+// the biller autocomplete of the removed bill-pay vertical.

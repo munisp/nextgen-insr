@@ -22,7 +22,6 @@ import {
   agentPushSubscriptions,
   connectivityLog,
   dlqMessages,
-  erpSyncLog,
   mqttBridgeConfig,
 } from "../../drizzle/schema";
 import { ENV } from "../_core/env";
@@ -101,7 +100,7 @@ async function safeFetch<T>(
 // 559. notifyPendingSync         — Notify agent of pending sync
 // 632. printUssdReceipt          — Print USSD receipt
 // 679. statsByType               — Stats grouped by transaction type
-// 705. retryDeadLetter           — Retry all DLQ messages
+// 705. retryDeadLetter           — REMOVED 2026-11-29 (DECON): erpSyncLog-only mutation
 // 722. logConnectivity           — Log connectivity event
 // 752. getConnectivityHistory    — Connectivity history
 // 802. alertOnPoorConnectivity   — Alert when connectivity is poor
@@ -359,7 +358,7 @@ export const resilienceRouter = router({
       }
     }),
 
-  // ── Aggregated system status: Fluvio + Redis + ERP + email + MQTT + Go agent ──
+  // ── Aggregated system status: Fluvio + Redis + email + MQTT + Go agent (2026-11-29 DECON: ERP leg removed) ──
   systemStatus: protectedProcedure.query(async () => {
     // Fluvio (in-process)
     const fluvio = getFluvioStatus();
@@ -374,38 +373,8 @@ export const resilienceRouter = router({
       /* unavailable */
     }
 
-    // ERP retry queue: last 5 failed entries from DB
-    let erpPending = 0;
-    let erpDeadLetter = 0;
-    let erpLastRetry: string | null = null;
-    try {
-      const db = (await getDb())!;
-      if (db) {
-        const pendingRows = await db
-          .select()
-          .from(erpSyncLog)
-          .where(eq(erpSyncLog.status, "pending"))
-          .orderBy(desc(erpSyncLog.createdAt))
-          .limit(100);
-        erpPending = pendingRows.length;
-        const failedRows = await db
-          .select()
-          .from(erpSyncLog)
-          .where(eq(erpSyncLog.status, "failed"))
-          .orderBy(desc(erpSyncLog.createdAt))
-          .limit(5);
-        erpDeadLetter = failedRows.length;
-        if (failedRows.length > 0) {
-          erpLastRetry = failedRows[0].createdAt?.toISOString() ?? null;
-        }
-        if (pendingRows.length > 0) {
-          const nextRetry = pendingRows[0].nextRetryAt;
-          if (nextRetry) erpLastRetry = nextRetry.toISOString();
-        }
-      }
-    } catch {
-      /* DB unavailable */
-    }
+    // 2026-11-29 (DECON): ERP retry-queue block removed with the erp
+    // vertical (decon-audit REMOVE class; erpSyncLog table dropped).
 
     // Go resilience-agent retry history
     const retryHistory = await safeFetch<
@@ -465,12 +434,6 @@ export const resilienceRouter = router({
       redis: {
         healthy: redisHealthy,
         mode: redisMode,
-      },
-      erp: {
-        pendingCount: erpPending,
-        deadLetterCount: erpDeadLetter,
-        lastRetryAt: erpLastRetry,
-        nextRetryAt: null,
       },
       mqtt: {
         status: mqttStatus,
@@ -723,22 +686,8 @@ export const resilienceRouter = router({
       }
     }),
 
-  // ── ERP: retry all dead-letter / failed items ─────────────────────────────
-  retryDeadLetter: protectedProcedure.mutation(async () => {
-    const db = (await getDb())!;
-    if (!db) return { requeued: 0 };
-    // Reset failed items back to pending so the exponential-backoff worker picks them up
-    const result = await db
-      .update(erpSyncLog)
-      .set({
-        status: "pending" as const,
-        retryCount: 0,
-        nextRetryAt: new Date(),
-        errorMessage: null,
-      })
-      .where(eq(erpSyncLog.status, "failed"));
-    return { requeued: result.rowCount ?? 0 };
-  }),
+  // 2026-11-29 (DECON): retryDeadLetter removed — it operated exclusively
+  // on the dropped erpSyncLog table (decon-audit REMOVE class).
 
   // ── Connectivity log: record a probe result ───────────────────────────────
   logConnectivity: protectedProcedure

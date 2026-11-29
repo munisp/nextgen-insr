@@ -141,8 +141,8 @@ Generate keys with: `npx web-push generate-vapid-keys`
 | `COMMISSION_CASH_IN_RATE`      | `0.005` | Cash in (0.5%)    |
 | `COMMISSION_CASH_OUT_RATE`     | `0.008` | Cash out (0.8%)   |
 | `COMMISSION_TRANSFER_RATE`     | `0.003` | Transfer (0.3%)   |
-| `COMMISSION_BILL_PAYMENT_RATE` | `0.01`  | Bill payment (1%) |
-| `COMMISSION_AIRTIME_RATE`      | `0.02`  | Airtime (2%)      |
+| ~~`COMMISSION_BILL_PAYMENT_RATE`~~ | — | REMOVED 2026-11-29 (DECON): bill-pay vertical deleted; no code consumer existed (grep-verified) |
+| ~~`COMMISSION_AIRTIME_RATE`~~      | — | REMOVED 2026-11-29 (DECON): airtime vertical deleted; no code consumer existed (grep-verified) |
 
 ## Loyalty Program
 

@@ -6,12 +6,14 @@
  * ┌──────────────────────────────────────────────────────────────────────┐
  * │ PREFILL-ONLY (funds-critical): the omnibox NEVER executes a payment. │
  * │ A `ready` intent renders a confirmation card; the explicit Continue  │
- * │ CTA navigates to the EXISTING validated flow (MemberBills /          │
- * │ MemberAirtime / claims / renewals) with the parsed values prefilled  │
- * │ into the normal form state (omniboxPrefill.ts one-shot handoff). The │
- * │ member reviews and taps the normal Pay/Buy button — every existing   │
- * │ guard still runs on submit (validation, bounds, the W11-B3b anomaly  │
- * │ soft-confirm gate, the real two-phase capture). No auto-submit, no   │
+ * │ CTA navigates to the EXISTING validated flow (MemberAirtime momo /   │
+ * │ claims / renewals) with the parsed values prefilled into the normal  │
+ * │ form state (omniboxPrefill.ts one-shot handoff). The member reviews  │
+ * │ and taps the normal action button — every existing guard still runs  │
+ * │ on submit (validation, bounds, the real two-phase capture).          │
+ * │ (2026-11-29 DECON: MemberBills and the airtime rail removed with the │
+ * │ bill/airtime verticals; the W11-B3b client anomaly gate lived only   │
+ * │ in those removed forms.) No auto-submit, no                          │
  * │ new endpoint, no guard bypass.                                       │
  * │                                                                      │
  * │ clarify  → the question/options render INLINE (conversation-style);  │
@@ -78,10 +80,6 @@ const fmtNgn = (n: number) =>
 /** Human summary line for the ready-intent confirmation card. */
 export function intentSummary(intent: MemberIntentView): string {
   switch (intent.flow) {
-    case "airtime_vend":
-      return `Buy ${fmtNgn(intent.amountNGN)} ${intent.network} airtime for ${intent.phone}`;
-    case "bill_pay":
-      return `Pay ${fmtNgn(intent.amountNGN)} to ${intent.billerCode} for customer ${intent.customerNumber}`;
     case "momo_cash_in":
       return `Cash in ${fmtNgn(intent.amountNGN)} to your ${intent.provider} wallet`;
     case "navigate":
@@ -94,10 +92,6 @@ export function intentSummary(intent: MemberIntentView): string {
 /** CTA label per flow — always an explicit "Continue"-style action. */
 function continueLabel(intent: MemberIntentView): string {
   switch (intent.flow) {
-    case "airtime_vend":
-      return "Continue to airtime";
-    case "bill_pay":
-      return "Continue to bill payment";
     case "momo_cash_in":
       return "Continue to cash-in";
     case "navigate":
@@ -159,7 +153,9 @@ function unsupportedMessage(reason: string): string {
 }
 
 const SUPPORTED_NOTE =
-  "Supported: buy airtime (MTN / Glo / Airtel / 9mobile), pay a bill (e.g. Ikeja Electric, DSTV), cash in to a mobile-money wallet (MTN MoMo / Airtel Money / Glo Xtra / 9PSB), file a claim, or renew a policy.";
+  // 2026-11-29 (DECON): airtime/bill suggestions removed with those
+  // verticals; this copy must list only what the parser can actually emit.
+  "Supported: cash in to a mobile-money wallet (MTN MoMo / Airtel Money / Glo Xtra / 9PSB), file a claim, or renew a policy.";
 
 export function Omnibox() {
   const [, navigate] = useLocation();
@@ -224,28 +220,10 @@ export function Omnibox() {
    * The payment is NOT executed here — the member reviews the prefilled
    * form and taps the normal Pay/Buy button (all guards re-run on submit).
    */
+  // 2026-11-29 (DECON): airtime_vend / bill_pay branches removed — the
+  // parser no longer emits those flows (non-insurance verticals deleted).
   const onContinue = (intent: MemberIntentView) => {
     switch (intent.flow) {
-      case "airtime_vend":
-        stashOmniboxPrefill({
-          rail: "airtime",
-          network: intent.network,
-          phone: intent.phone,
-          amountNGN: intent.amountNGN,
-        });
-        trackEvent(UX_FLOW, "prefill_applied", { metadata: { rail: "airtime" } });
-        navigate("/member/airtime");
-        return;
-      case "bill_pay":
-        stashOmniboxPrefill({
-          rail: "bill",
-          billerCode: intent.billerCode,
-          customerNumber: intent.customerNumber,
-          amountNGN: intent.amountNGN,
-        });
-        trackEvent(UX_FLOW, "prefill_applied", { metadata: { rail: "bill" } });
-        navigate("/member/bills");
-        return;
       case "momo_cash_in":
         stashOmniboxPrefill({
           rail: "momo",
@@ -268,9 +246,7 @@ export function Omnibox() {
    *  the member to review and RE-SUBMIT explicitly — never an auto-guess. */
   const optionChips: string[] =
     state.phase === "clarify"
-      ? state.missing.includes("network")
-        ? ["MTN", "Glo", "Airtel", "9mobile"]
-        : state.missing.includes("provider")
+      ? state.missing.includes("provider")
           ? ["MTN MoMo", "Airtel Money", "Glo Xtra", "9PSB"]
           : []
       : [];

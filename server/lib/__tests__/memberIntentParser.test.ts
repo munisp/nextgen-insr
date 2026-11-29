@@ -13,247 +13,32 @@ import { describe, expect, it } from "vitest";
 import {
   extractPhones,
   parseMemberIntent,
-  resolveBillerAlias,
 } from "../memberIntentParser";
 
-describe("airtime rail", () => {
-  it("parses bare amount + network + 0-prefix phone", () => {
-    expect(parseMemberIntent("buy 5000 mtn airtime to 08031234567")).toEqual({
-      status: "ready",
-      intent: {
-        flow: "airtime_vend",
-        network: "MTN",
-        phone: "08031234567",
-        amountNGN: 5000,
-      },
-    });
-  });
-
-  it("parses 'send' phrasing with ₦ and commas", () => {
-    expect(parseMemberIntent("send ₦2,500 airtel airtime to 08031234567")).toEqual({
-      status: "ready",
-      intent: {
-        flow: "airtime_vend",
-        network: "Airtel",
-        phone: "08031234567",
-        amountNGN: 2500, // comma-strip mutant probe
-      },
-    });
-  });
-
-  it("k suffix multiplies by 1000 (mutant probe: multiplier off → red)", () => {
-    const r = parseMemberIntent("buy 5k glo airtime for 08031234567");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.amountNGN).toBe(5000);
-    }
-  });
-
-  it("fractional k (2.5k = 2500)", () => {
-    const r = parseMemberIntent("2.5k mtn airtime for 08031234567");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.amountNGN).toBe(2500);
-    }
-  });
-
-  it("normalizes +234 phone to 0-prefix", () => {
-    const r = parseMemberIntent("buy 1k mtn airtime for +2348033123456");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.phone).toBe("08033123456");
-    }
-  });
-
-  it("normalizes bare 234 phone to 0-prefix", () => {
-    const r = parseMemberIntent("buy 1k mtn airtime for 2349051234567");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.phone).toBe("09051234567");
-    }
-  });
-
-  it("ported-prefix trap: 0814 + 'glo' text uses TEXT, never the prefix", () => {
-    const r = parseMemberIntent("buy 2k glo airtime for 08141234567");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.network).toBe("Glo"); // mutant probe: prefix inference → red
-    }
-  });
-
-  it("missing network → clarification (prefix inference forbidden)", () => {
-    const r = parseMemberIntent("buy 1k airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("network");
-      expect(r.partial.phone).toBe("08031234567");
-      expect(r.partial.amountNGN).toBe(1000);
-      expect(r.partial.network).toBeUndefined(); // never guessed
-    }
-  });
-
-  it("missing amount → clarification", () => {
-    const r = parseMemberIntent("buy mtn airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("amount");
-    }
-  });
-
-  it("two phones → clarification (never picks one)", () => {
-    const r = parseMemberIntent("send 500 airtime to 08031234567 or 08099998888 mtn");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("phone");
-      expect(r.reason).toBe("ambiguous_phones");
-      expect(r.partial.phone).toBeUndefined();
-    }
-  });
-
-  it("amount below ₦50 floor → clarification, offending value disclosed", () => {
-    const r = parseMemberIntent("buy 10 naira mtn airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("amount");
-      expect(r.reason).toBe("amount_out_of_bounds");
-      expect(r.partial.amountNGN).toBe(10);
-    }
-  });
-
-  it("amount above ₦50,000 ceiling → clarification (never clamped)", () => {
-    const r = parseMemberIntent("buy 50001 mtn airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.partial.amountNGN).toBe(50001); // disclosed, not clamped to 50000
-    }
-  });
-
-  it("₦50,000 exactly is in bounds", () => {
-    expect(parseMemberIntent("buy 50000 mtn airtime for 08031234567")).toMatchObject({
-      status: "ready",
-    });
-  });
-
-  it("'recharge' synonym works", () => {
+describe("DECON removed rails — honest unsupported (2026-11-29)", () => {
+  // 2026-11-29 (DECON): the airtime_vend / bill_pay rails were removed as
+  // non-insurance verticals (decon-audit REMOVE class). The pre-DECON
+  // airtime/bill describe blocks were deleted with them; the amount/phone
+  // grammar probes that used those phrasings were re-derived onto the
+  // surviving momo rail (see "verifier adversarial probes"). These pins
+  // assert the removal contract: airtime/bill phrasing parses to
+  // `unsupported`, NEVER a guess and never a phantom ready intent.
+  it("airtime phrasing → unsupported (rail removed)", () => {
     expect(
-      parseMemberIntent("recharge my phone 08031234567 with 200 naira mtn")
-    ).toMatchObject({ status: "ready" });
+      parseMemberIntent("buy 500 mtn airtime for 08031234567")
+    ).toEqual({ status: "unsupported", reason: "no_supported_intent_detected" });
   });
 
-  it("Pidgin-lite: 'abeg' is an ignorable filler", () => {
-    const r = parseMemberIntent("abeg buy 1k mtn airtime for 08031234567");
-    expect(r).toMatchObject({ status: "ready" });
-  });
-
-  it("etisalat alias maps to 9mobile", () => {
-    const r = parseMemberIntent("buy 1k etisalat airtime for 08091234567");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "airtime_vend") {
-      expect(r.intent.network).toBe("9mobile");
-    }
-  });
-});
-
-describe("bill rail", () => {
-  it("ikeja electric alias → IKEDC, meter after 'meter' keyword", () => {
+  it("bill phrasing → unsupported (rail removed)", () => {
     expect(
-      parseMemberIntent("pay ikeja electric 10000 meter 0451234567")
-    ).toEqual({
-      status: "ready",
-      intent: {
-        flow: "bill_pay",
-        billerCode: "IKEDC",
-        customerNumber: "0451234567",
-        amountNGN: 10000,
-      },
-    });
+      parseMemberIntent("pay ikeja electric 5000 meter 0451234567")
+    ).toEqual({ status: "unsupported", reason: "no_supported_intent_detected" });
   });
 
-  it("dstv + smartcard + ₦ with commas", () => {
-    expect(parseMemberIntent("pay dstv ₦10,000 smartcard 7034567890")).toEqual({
-      status: "ready",
-      intent: {
-        flow: "bill_pay",
-        billerCode: "DSTV",
-        customerNumber: "7034567890",
-        amountNGN: 10000,
-      },
-    });
-  });
-
-  it("eko electric alias → EKEDC", () => {
-    const r = parseMemberIntent("pay eko electric bill ₦4,500 meter 04099887766");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "bill_pay") {
-      expect(r.intent.billerCode).toBe("EKEDC");
-    }
-  });
-
-  it("alias table hit: 'abuja electric' → AEDC", () => {
-    const r = parseMemberIntent("pay abuja electric 2000 naira meter 1234567890");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "bill_pay") {
-      expect(r.intent.billerCode).toBe("AEDC");
-    }
-  });
-
-  it("alias table miss → clarification, biller never guessed", () => {
-    const r = parseMemberIntent("pay zamfara electric 2000 naira meter 1234567890");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("biller");
-      expect(r.partial.billerCode).toBeUndefined();
-    }
-  });
-
-  it("longest-alias-first: 'port harcourt electric' → PHED not something else", () => {
-    const r = parseMemberIntent("pay port harcourt electric 5000 meter 1234567890");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "bill_pay") {
-      expect(r.intent.billerCode).toBe("PHED");
-    }
-  });
-
-  it("two distinct amounts → ambiguous clarification", () => {
-    const r = parseMemberIntent("pay ikeja electric 5000 or 10000 meter 1234567890");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("amount");
-      expect(r.reason).toBe("ambiguous_amounts");
-    }
-  });
-
-  it("two candidate customer numbers → ambiguous clarification", () => {
-    const r = parseMemberIntent("pay eko electric bill 4500 account 12345");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.reason).toBe("ambiguous_amounts");
-    }
-  });
-
-  it("bill floor ₦100 enforced", () => {
-    const r = parseMemberIntent("pay dstv 50 naira smartcard 7034567890");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") expect(r.reason).toBe("amount_out_of_bounds");
-  });
-
-  it("bill ceiling ₦500,000 enforced", () => {
-    const r = parseMemberIntent("pay ikedc ₦500,001 meter 1234567890");
-    expect(r.status).toBe("clarification");
-  });
-
-  it("exam body: jamb alias", () => {
-    const r = parseMemberIntent("pay jamb 3500 naira pin 1234567890");
-    expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "bill_pay") {
-      expect(r.intent.billerCode).toBe("JAMB");
-    }
-  });
-
-  it("alphanumeric customer code → clarification, never truncated", () => {
-    const r = parseMemberIntent("pay jamb 3500 naira profile 1234567890AB");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") expect(r.missing).toContain("customerNumber");
+  it("airtime phrasing NEVER returns a ready intent", () => {
+    const r = parseMemberIntent("send 5k mtn airtime to 08031234567");
+    expect(r.status).not.toBe("ready");
+    expect(r.status).not.toBe("clarification");
   });
 });
 
@@ -366,7 +151,7 @@ describe("unsupported — honesty boundary", () => {
     });
   });
 
-  it("data bundle → unsupported (memberAirtime has no bundle rail)", () => {
+  it("data bundle → unsupported (no data-bundle rail exists)", () => {
     expect(parseMemberIntent("buy 1gb data for 08031234567")).toEqual({
       status: "unsupported",
       reason: "data_bundle_not_supported",
@@ -394,8 +179,8 @@ describe("unsupported — honesty boundary", () => {
     });
   });
 
-  it("injection-ish input → plain clarification, nothing executed/echoed", () => {
-    const r = parseMemberIntent("buy airtime'; DROP TABLE users; --");
+  it("injection-ish input → plain clarification, nothing executed/echoed (2026-11-29 DECON: re-derived onto momo rail)", () => {
+    const r = parseMemberIntent("cash in to my mtn momo wallet'; DROP TABLE users; --");
     expect(r.status).toBe("clarification");
     expect(JSON.stringify(r)).not.toContain("DROP TABLE");
   });
@@ -421,23 +206,18 @@ describe("helpers", () => {
     expect(extractPhones("call 12345 or 0401234567")).toEqual([]);
   });
 
-  it("resolveBillerAlias hit and miss", () => {
-    expect(resolveBillerAlias("my ikedc prepaid meter")).toBe("IKEDC");
-    expect(resolveBillerAlias("my gotv decoder")).toBe("GOtv");
-    expect(resolveBillerAlias("some unknown company")).toBeNull();
-  });
+  // 2026-11-29 (DECON): resolveBillerAlias test removed with the biller
+  // alias table (bill-pay vertical deleted).
 });
 
-/**
- * 2026-10-24 (W11-B4a verifier hardening): regression tests for EVERY
- * adversarial probe in /mnt/agents/output/verify-w11b4a.md. Contract:
- * wrong-money inputs yield clarification/unsupported — NEVER ready with
- * wrong params.
- */
 describe("verifier adversarial probes (2026-10-24)", () => {
+  // 2026-11-29 (DECON): probes that used airtime/bill phrasing to exercise
+  // the amount/phone grammar were re-derived onto the surviving momo rail
+  // (KEEP) so the grammar checks retain full teeth; probes specific to the
+  // removed rails (F3c, F4a-c, biller conflict) were deleted with them.
   // Finding 1 — meter-as-amount via ₦ suffix.
   it("F1a: '123456 ₦5000 <meter>' → clarification, never ready ₦123,456", () => {
-    const r = parseMemberIntent("pay ikeja electric 123456 ₦5000 0451234567");
+    const r = parseMemberIntent("cash in 123456 ₦5000 to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") {
       expect(r.reason).toBe("ambiguous_amounts");
@@ -447,7 +227,7 @@ describe("verifier adversarial probes (2026-10-24)", () => {
   });
 
   it("F1b: '400 ₦5000 <meter>' → clarification, never ready ₦400", () => {
-    const r = parseMemberIntent("pay ikeja electric 400 ₦5000 0451234567");
+    const r = parseMemberIntent("cash in 400 ₦5000 to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     if (r.status === "ready") throw new Error("must never be ready");
   });
@@ -455,7 +235,7 @@ describe("verifier adversarial probes (2026-10-24)", () => {
   // Finding 2 — conflicting amounts, no precedence discarding.
   it("F2a: explicit k + trailing bare amount → ambiguous clarification", () => {
     const r = parseMemberIntent(
-      "send 5k mtn airtime to 08031234567 abeg, that's 6000"
+      "cash in 5k to my mtn momo wallet abeg, that's 6000"
     );
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") {
@@ -466,7 +246,7 @@ describe("verifier adversarial probes (2026-10-24)", () => {
 
   it("F2b: explicit ₦ + trailing bare 'balance' figure → clarification", () => {
     const r = parseMemberIntent(
-      "pay ikeja electric ₦5000 meter 0451234567 balance 6000"
+      "cash in ₦5000 to my mtn momo wallet balance 6000"
     );
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") expect(r.reason).toBe("ambiguous_amounts");
@@ -474,7 +254,7 @@ describe("verifier adversarial probes (2026-10-24)", () => {
 
   // Finding 3 — negatives never absoluted.
   it("F3a: bare negative '-500' → clarification (missing amount)", () => {
-    const r = parseMemberIntent("buy -500 mtn airtime for 08031234567");
+    const r = parseMemberIntent("cash in -500 to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") {
       expect(r.missing).toContain("amount");
@@ -483,14 +263,9 @@ describe("verifier adversarial probes (2026-10-24)", () => {
   });
 
   it("F3b: '₦-500' → clarification", () => {
-    const r = parseMemberIntent("buy ₦-500 mtn airtime for 08031234567");
+    const r = parseMemberIntent("cash in ₦-500 to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     expect(JSON.stringify(r)).not.toContain("500");
-  });
-
-  it("F3c: negative on bill rail → clarification", () => {
-    const r = parseMemberIntent("pay ikeja electric -5000 meter 0451234567");
-    expect(r.status).toBe("clarification");
   });
 
   it("F3d: negative on momo rail → clarification", () => {
@@ -498,27 +273,8 @@ describe("verifier adversarial probes (2026-10-24)", () => {
     expect(r.status).toBe("clarification");
   });
 
-  // Finding 4 — conflicting networks.
-  it("F4a: 'mtn glo' → conflicting_networks clarification", () => {
-    const r = parseMemberIntent("buy 500 mtn glo airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("network");
-      expect(r.reason).toBe("conflicting_networks");
-      expect(r.partial.network).toBeUndefined();
-    }
-  });
-
-  it("F4b: order-independent — 'glo mtn' also clarifies", () => {
-    const r = parseMemberIntent("buy 500 glo mtn airtime for 08031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") expect(r.reason).toBe("conflicting_networks");
-  });
-
-  it("F4c: same network twice is NOT a conflict", () => {
-    const r = parseMemberIntent("buy 500 mtn mtn airtime for 08031234567");
-    expect(r).toMatchObject({ status: "ready" });
-  });
+  // Finding 4 — conflicting networks: DELETED 2026-11-29 (DECON) with the
+  // airtime rail; there is no network field on any surviving rail.
 
   // Finding 5 — momo provider hijack.
   it("F5a: 'airtel momo' → Airtel Money (not MTN MoMo)", () => {
@@ -563,45 +319,35 @@ describe("verifier adversarial probes (2026-10-24)", () => {
     expect(extractPhones("id 008031234567")).toEqual([]);
   });
 
-  it("F6c: a 12-digit run is never split into a phone beneficiary", () => {
+  it("F6c (re-derived 2026-11-29 DECON): 12-digit run with airtime phrasing → unsupported, never a phone split", () => {
     const r = parseMemberIntent("buy 500 mtn airtime for 108031234567");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("phone");
-      expect(r.partial.phone).toBeUndefined();
-    }
+    expect(r.status).toBe("unsupported");
+    expect(JSON.stringify(r)).not.toContain("108031234567\"");
   });
 
   // Finding 7 — malformed comma/dot garbage.
   it("F7a: '1,00,0' → clarification, never 1000", () => {
-    const r = parseMemberIntent("buy 1,00,0 mtn airtime for 08031234567");
+    const r = parseMemberIntent("cash in 1,00,0 to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") expect(r.partial.amountNGN).toBeUndefined();
   });
 
   it("F7b: '5.5.5k' → clarification, never 5000", () => {
-    const r = parseMemberIntent("buy 5.5.5k mtn airtime for 08031234567");
+    const r = parseMemberIntent("cash in 5.5.5k to my mtn momo wallet");
     expect(r.status).toBe("clarification");
     if (r.status === "clarification") expect(r.partial.amountNGN).toBeUndefined();
   });
 
-  it("F7c: strict grouping still parses: ₦1,000,000-scale forms on bill", () => {
-    const r = parseMemberIntent("pay ikedc ₦499,999 meter 1234567890");
+  it("F7c (re-derived 2026-11-29 DECON): strict grouping still parses on momo", () => {
+    const r = parseMemberIntent("cash in ₦299,999 to my mtn momo wallet");
     expect(r).toMatchObject({ status: "ready" });
-    if (r.status === "ready" && r.intent.flow === "bill_pay") {
-      expect(r.intent.amountNGN).toBe(499_999);
+    if (r.status === "ready" && r.intent.flow === "momo_cash_in") {
+      expect(r.intent.amountNGN).toBe(299_999);
     }
   });
 
-  // Consistency spot-checks the verifier confirmed (keep green).
-  it("biller conflict: two distinct billers → conflicting_billers", () => {
-    const r = parseMemberIntent("pay ikeja electric and dstv ₦5000 meter 1234567890");
-    expect(r.status).toBe("clarification");
-    if (r.status === "clarification") {
-      expect(r.missing).toContain("biller");
-      expect(r.partial.billerCode).toBeUndefined();
-    }
-  });
+  // 2026-11-29 (DECON): "biller conflict" spot-check deleted with the bill
+  // rail (no biller field survives).
 
   it("provider-code adjacency: '9psb' never leaks a bare '9' amount", () => {
     const r = parseMemberIntent("cash in 2k to my 9psb wallet");

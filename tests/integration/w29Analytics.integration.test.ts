@@ -8,7 +8,8 @@
  *       Sources: face_enrollments (registry) + biometric_audit_events
  *       (telemetry: eventType 'enrollment'|'verification', outcome
  *       'pass'|'fail' — written by server/routers/faceEnrollment.ts).
- *   - taxCollection.analytics
+ *   - 2026-11-29 (DECON): taxCollection.analytics legs removed with
+ *     the deleted router (see suite body note).
  *       Source: vat_records LEFT JOIN transactions ON transactions.ref =
  *       vat_records."transactionId" (ref link evidenced by repo seed.mjs).
  *   - agentFloatForecasting.getForecast
@@ -56,7 +57,6 @@ const DB_URL = `postgres://postgres:postgres@127.0.0.1:${PGLITE_PORT}/postgres`;
 
 let child: ChildProcess;
 let biometricAuthRouter: typeof import("../../server/routers/biometricAuth").biometricAuthRouter;
-let taxCollectionRouter: typeof import("../../server/routers/taxCollection").taxCollectionRouter;
 let agentFloatForecastingRouter: typeof import("../../server/routers/agentFloatForecasting").agentFloatForecastingRouter;
 let getDb: typeof import("../../server/db").getDb;
 let getPool: typeof import("../../server/db").getPool;
@@ -250,7 +250,7 @@ describe("W29: analytics/list real implementations + B17 forecast port (real PGl
     getDb = dbMod.getDb;
     getPool = dbMod.getPool;
     ({ biometricAuthRouter } = await import("../../server/routers/biometricAuth"));
-    ({ taxCollectionRouter } = await import("../../server/routers/taxCollection"));
+    // 2026-11-29 (DECON): taxCollectionRouter import removed — module deleted.
     ({ agentFloatForecastingRouter } = await import(
       "../../server/routers/agentFloatForecasting"
     ));
@@ -311,23 +311,10 @@ describe("W29: analytics/list real implementations + B17 forecast port (real PGl
     await expectTrpcCode(caller.list(), "UNAUTHORIZED");
   });
 
-  // ── taxCollection.analytics ──────────────────────────────────────────────
-  // 2026-11-28 (C3 contract alignment): root keeps taxCollection.analytics
-  // fail-loud NOT_IMPLEMENTED (F-12) and taxCollection is DECON REMOVE-class.
-  // Asserting the truthful root contract.
-  it("taxCollection.analytics is fail-loud NOT_IMPLEMENTED on root (ip W29 impl not merged; DECON REMOVE)", async () => {
-    await expectTrpcCode(
-      taxCollectionRouter.createCaller(ctxFor(plainUser)).analytics(),
-      "NOT_IMPLEMENTED"
-    );
-  });
-
-  it("taxCollection.analytics gates unauthenticated callers (UNAUTHORIZED)", async () => {
-    await expectTrpcCode(
-      taxCollectionRouter.createCaller(ctxFor(null)).analytics(),
-      "UNAUTHORIZED"
-    );
-  });
+  // 2026-11-29 (DECON): taxCollection.analytics legs removed — router
+  // deleted with the non-insurance tax vertical (decon-audit REMOVE
+  // class); the historical NOT_IMPLEMENTED pins die with the router
+  // (same rule as w31SavingsPensionTax).
 
   // ── agentFloatForecasting.getForecast (B17 port) ─────────────────────────
   it("getForecast({ days }) returns the fleet-wide trailing-average forecast", async () => {

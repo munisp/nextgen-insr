@@ -1,4 +1,10 @@
 /**
+ * 2026-11-29 (DECON): the reconciliation probes were re-pointed from the
+ * deleted airtimeVending router (non-insurance vertical, decon-audit
+ * REMOVE class) to the surviving mobileMoney.cashIn rail (KEEP channel).
+ * The reconciler's Airtime/Bill branches are retained for pre-DECON
+ * historical rows only; no new rows of those types can be created.
+
  * providerReconciliation.integration.test.ts — provider/local divergence
  * detection by the reconciliation pass (F-02, THREAT_MODEL.md §F-02).
  *
@@ -31,10 +37,10 @@ const AGENT_CODE = "AGT-PS-77002";
 
 let sim: VendingSimulator;
 const ENV_KEYS = [
-  "AIRTIME_PROVIDER_URL",
-  "AIRTIME_PROVIDER_TIMEOUT_MS",
-  "VTPASS_API_KEY",
-  "RELOADLY_API_KEY",
+  // 2026-11-29 (DECON): airtime keys swapped for the mobile-money rail.
+  "MOBILE_MONEY_PROVIDER_URL",
+  "MOBILE_MONEY_PROVIDER_TIMEOUT_MS",
+  "MOBILE_MONEY_PROVIDER_API_KEY",
 ] as const;
 let savedEnv: Record<string, string | undefined> = {};
 
@@ -44,8 +50,8 @@ describe("provider reconciliation: divergence flagging (protocol-faithful local 
     sim = await VendingSimulator.start();
     for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
     for (const k of ENV_KEYS) delete process.env[k];
-    process.env.AIRTIME_PROVIDER_URL = sim.baseUrl;
-    process.env.AIRTIME_PROVIDER_TIMEOUT_MS = "500";
+    process.env.MOBILE_MONEY_PROVIDER_URL = sim.baseUrl;
+    process.env.MOBILE_MONEY_PROVIDER_TIMEOUT_MS = "500";
     const db = (await getDb())!;
     await db
       .insert(agents)
@@ -75,13 +81,13 @@ describe("provider reconciliation: divergence flagging (protocol-faithful local 
     const caller = callerFor(adminUser);
     const ref = `RECON-DIV-${Date.now()}`;
 
-    // Inject the divergence: the provider ACCEPTED and COMPLETED the vend,
+    // Inject the divergence: the provider ACCEPTED and COMPLETED the cash-in,
     // but the response was dropped so locally it is still pending.
     sim.mode = "drop_response";
-    const first = await caller.airtimeVending.vend({
+    const first = await caller.mobileMoney.cashIn({
       agentId: AGENT_PK,
-      network: "MTN",
-      phoneNumber: "08031234567",
+      provider: "MTN MoMo",
+      customerPhone: "08031234567",
       amountNGN: 500,
       reference: ref,
     });
@@ -116,10 +122,10 @@ describe("provider reconciliation: divergence flagging (protocol-faithful local 
     const caller = callerFor(adminUser);
     const ref = `RECON-CON-${Date.now()}`;
     sim.mode = "normal";
-    await caller.airtimeVending.vend({
+    await caller.mobileMoney.cashIn({
       agentId: AGENT_PK,
-      network: "Glo",
-      phoneNumber: "08051234567",
+      provider: "MTN MoMo",
+      customerPhone: "08051234567",
       amountNGN: 300,
       reference: ref,
     });
@@ -133,23 +139,23 @@ describe("provider reconciliation: divergence flagging (protocol-faithful local 
   it("reports rows without a provider URL as unreconcilable (honest gap)", async () => {
     // Key-only configuration: vend passes the gate but nothing can be
     // dispatched or reconciled — the report must say so honestly.
-    delete process.env.AIRTIME_PROVIDER_URL;
-    process.env.VTPASS_API_KEY = "legacy-key-only";
+    delete process.env.MOBILE_MONEY_PROVIDER_URL;
+    process.env.MOBILE_MONEY_PROVIDER_API_KEY = "legacy-key-only";
     const caller = callerFor(adminUser);
     const ref = `RECON-NOURL-${Date.now()}`;
-    await caller.airtimeVending.vend({
+    await caller.mobileMoney.cashIn({
       agentId: AGENT_PK,
-      network: "Airtel",
-      phoneNumber: "08021234567",
+      provider: "MTN MoMo",
+      customerPhone: "08021234567",
       amountNGN: 100,
       reference: ref,
     });
-    delete process.env.VTPASS_API_KEY;
+    delete process.env.MOBILE_MONEY_PROVIDER_API_KEY;
 
     const report = await reconcileProviderOperations({ olderThanMs: -60_000 });
     expect(report.unreconcilable).toBeGreaterThanOrEqual(1);
     expect(report.divergences.find(d => d.ref === ref)).toBeUndefined();
     // Restore for any later files.
-    process.env.AIRTIME_PROVIDER_URL = sim.baseUrl;
+    process.env.MOBILE_MONEY_PROVIDER_URL = sim.baseUrl;
   });
 });

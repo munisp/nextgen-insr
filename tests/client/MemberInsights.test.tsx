@@ -5,6 +5,12 @@
  *     per-type CTA hrefs, recommendation_accepted / _dismissed /
  *     _dismissed_forever tracking, sessionStorage + localStorage dismissal,
  *     empty → hidden, error → silent degrade.
+ *   2026-11-29 (DECON): the two anomaly soft-confirm describes were deleted
+ *   with the bill/airtime verticals (the client gate hooks lived only in
+ *   the removed Pay/Buy forms; insightsGuards.tsx deleted the same wave).
+ *   The NextActionsPanel rows now render on the retained MemberAirtime
+ *   (momo) page; recurring candidates on removed rails are hidden
+ *   fail-closed — asserted below.
  *   - Anomaly soft-confirm gate (MemberBills Pay, MemberAirtime Buy): an
  *     anomalous verdict requires the explicit extra tap before the funds
  *     mutation fires; anomalous:false and check errors proceed normally.
@@ -23,7 +29,6 @@ import { vi } from "vitest";
 
 vi.mock("@/lib/trpc", async () => await import("./helpers/trpcMock"));
 
-import MemberBills from "@/pages/member/MemberBills";
 import MemberAirtime from "@/pages/member/MemberAirtime";
 import { flushUxQueue } from "@/lib/uxTrack";
 import {
@@ -40,15 +45,6 @@ const MEMBER = {
   role: "user",
 };
 
-const BILLERS = {
-  billers: [
-    { name: "EKEDC", commissionRate: 0.005, commissionPct: "0.5%" },
-    { name: "DSTV", commissionRate: 0.01, commissionPct: "1.0%" },
-  ],
-  limits: { minAmountNGN: 100, maxAmountNGN: 500000, dailyLimitNGN: 2000000 },
-  configured: true,
-};
-
 const ACTIONS = [
   {
     type: "policy_renewal_due",
@@ -63,10 +59,12 @@ const ACTIONS = [
     payload: { transactionId: 11, reference: "BP-1" },
   },
   {
+    // 2026-11-29 (DECON): rail re-pointed bill → momo (bill rail removed);
+    // the fail-closed hide for removed rails is asserted in its own row.
     type: "recurring_bill_due",
     priority: 70,
-    explain: "Your recurring bill payment (every ~30 days, ~₦5,000) looks due around 2026-11-05.",
-    payload: { naturalKey: "nk1", rail: "bill" },
+    explain: "Your recurring wallet top-up (every ~30 days, ~₦5,000) looks due around 2026-11-05.",
+    payload: { naturalKey: "nk1", rail: "momo" },
   },
   {
     type: "kyc_incomplete",
@@ -75,29 +73,6 @@ const ACTIONS = [
     payload: {},
   },
 ];
-
-function setupBillsDraft() {
-  setQuery("memberBillPayments.billers", { data: BILLERS });
-  setQuery("memberBillPayments.validateCustomer", {
-    data: {
-      valid: true,
-      customerNumber: "12345678901",
-      biller: "EKEDC",
-      message: "Valid",
-    },
-  });
-}
-
-/** Fill + validate so the Pay button is armed. */
-function preparePayable() {
-  fireEvent.change(screen.getByLabelText(/Customer \/ meter number/), {
-    target: { value: "12345678901" },
-  });
-  fireEvent.change(screen.getByLabelText("Amount (NGN)"), {
-    target: { value: "5000" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Validate" }));
-}
 
 /** Events of one kind flushed to memberUxEvents.track. The CTA click also
  *  navigates (wouter), which schedules a React update that can remount the
@@ -124,13 +99,12 @@ describe("NextActionsPanel (W11-B3b)", () => {
     sessionStorage.clear();
     localStorage.clear();
     setQuery("auth.me", { data: MEMBER });
-    setupBillsDraft();
   });
   afterEach(() => cleanup());
 
   it("renders the top 3 ranked actions with explain text and per-type CTA hrefs; the 4th is hidden", () => {
     setQuery("memberInsights.nextBestActions", { data: { actions: ACTIONS } });
-    render(<MemberBills />);
+    render(<MemberAirtime />);
 
     const panel = screen.getByTestId("next-actions");
     expect(panel).toBeInTheDocument();
@@ -154,11 +128,11 @@ describe("NextActionsPanel (W11-B3b)", () => {
     ).toHaveAttribute("href", "/member/disputes");
     expect(screen.getByRole("link", { name: "Pay now" })).toHaveAttribute(
       "href",
-      "/member/bills"
+      "/member/airtime"
     );
   });
 
-  it("routes the recurring CTA to the airtime page when the candidate rail is airtime", () => {
+  it("DECON removal contract: a recurring candidate on a removed rail (bill/airtime) is hidden fail-closed — never a dead deep link", () => {
     setQuery("memberInsights.nextBestActions", {
       data: {
         actions: [
@@ -168,21 +142,25 @@ describe("NextActionsPanel (W11-B3b)", () => {
             explain: "Your recurring airtime payment looks due.",
             payload: { naturalKey: "nk2", rail: "airtime" },
           },
+          {
+            type: "recurring_bill_due",
+            priority: 69,
+            explain: "Your recurring bill payment looks due.",
+            payload: { naturalKey: "nk3", rail: "bill" },
+          },
         ],
       },
     });
-    render(<MemberBills />);
-    expect(screen.getByRole("link", { name: "Pay now" })).toHaveAttribute(
-      "href",
-      "/member/airtime"
-    );
+    render(<MemberAirtime />);
+    expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("nba-recurring_bill_due")).not.toBeInTheDocument();
   });
 
   it("CTA click tracks recommendation_accepted via uxTrack", async () => {
     setQuery("memberInsights.nextBestActions", {
       data: { actions: [ACTIONS[3]] }, // kyc_incomplete → /member/identity
     });
-    render(<MemberBills />);
+    render(<MemberAirtime />);
     fireEvent.click(screen.getByRole("link", { name: "Complete KYC" }));
     const accepted = await trackedEvents("recommendation_accepted");
     expect(accepted).toHaveLength(1);
@@ -194,7 +172,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
     setQuery("memberInsights.nextBestActions", {
       data: { actions: [ACTIONS[3]] },
     });
-    const first = render(<MemberBills />);
+    const first = render(<MemberAirtime />);
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss suggestion kyc_incomplete" })
     );
@@ -204,7 +182,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
     first.unmount();
 
     // Fresh mount in the SAME session → still dismissed.
-    render(<MemberBills />);
+    render(<MemberAirtime />);
     expect(screen.queryByTestId("next-actions")).not.toBeInTheDocument();
   });
 
@@ -212,7 +190,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
     setQuery("memberInsights.nextBestActions", {
       data: { actions: [ACTIONS[3]] },
     });
-    const first = render(<MemberBills />);
+    const first = render(<MemberAirtime />);
     fireEvent.click(
       screen.getByRole("button", {
         name: "Never show suggestion kyc_incomplete again",
@@ -225,7 +203,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
 
     // Even with the SESSION store cleared, the forever flag holds.
     sessionStorage.clear();
-    render(<MemberBills />);
+    render(<MemberAirtime />);
     expect(screen.queryByTestId("next-actions")).not.toBeInTheDocument();
   });
 
@@ -234,7 +212,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
     setQuery("memberInsights.nextBestActions", {
       data: { actions: [ACTIONS[3], ACTIONS[2], ACTIONS[1], ACTIONS[0]] },
     });
-    render(<MemberBills />);
+    render(<MemberAirtime />);
 
     const order = screen
       .getAllByRole("listitem")
@@ -262,7 +240,7 @@ describe("NextActionsPanel (W11-B3b)", () => {
         ],
       },
     });
-    render(<MemberBills />);
+    render(<MemberAirtime />);
 
     const panel = screen.getByTestId("next-actions");
     expect(panel).toBeInTheDocument();
@@ -280,352 +258,30 @@ describe("NextActionsPanel (W11-B3b)", () => {
 
   it("empty actions hide the panel entirely; an error degrades silently", () => {
     setQuery("memberInsights.nextBestActions", { data: { actions: [] } });
-    const { unmount } = render(<MemberBills />);
+    const { unmount } = render(<MemberAirtime />);
     expect(screen.queryByTestId("next-actions")).not.toBeInTheDocument();
     unmount();
 
     resetTrpcMock();
     setQuery("auth.me", { data: MEMBER });
-    setupBillsDraft();
     setQuery("memberInsights.nextBestActions", {
       isError: true,
       error: { message: "DB unavailable" },
     });
-    render(<MemberBills />);
+    render(<MemberAirtime />);
     expect(screen.queryByTestId("next-actions")).not.toBeInTheDocument();
     // The page itself still renders (suggestions never block the portal).
-    expect(screen.getByRole("button", { name: "Pay" })).toBeInTheDocument();
+    // (2026-11-29 DECON: host page re-pointed MemberBills → MemberAirtime;
+    // its primary action is the momo "Cash in" button.)
+    expect(screen.getByRole("button", { name: "Cash in" })).toBeInTheDocument();
   });
 });
 
-describe("Anomaly soft-confirm gate — MemberBills (W11-B3b)", () => {
-  beforeEach(() => {
-    resetTrpcMock();
-    sessionStorage.clear();
-    localStorage.clear();
-    setQuery("auth.me", { data: MEMBER });
-    setupBillsDraft();
-  });
-  afterEach(() => cleanup());
-
-  it("an anomalous verdict holds the payment until the explicit confirm tap", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      data: { anomalous: true, multiple: 4.2, reason: "exceeds_historical_multiple" },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-9-xyz",
-        authorizationUrl: "https://checkout.paystack.test/bp9",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-
-    // The soft-confirm appears and the funds mutation has NOT fired.
-    const dialog = screen.getByTestId("anomaly-soft-confirm");
-    expect(dialog).toHaveTextContent("₦5,000.00 is 4.2× your usual payment");
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(0);
-
-    // Explicit extra tap → exactly one pay call.
-    fireEvent.click(screen.getByTestId("anomaly-confirm"));
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(1);
-    expect(screen.queryByTestId("anomaly-soft-confirm")).not.toBeInTheDocument();
-  });
-
-  it("Pay is disabled with a visible Checking… state while the anomaly check is in flight (no multi-tap dispatch)", () => {
-    // verify-w11b3b Finding 1 / W13-B: rapid Pay taps must not multi-dispatch.
-    setQuery("memberInsights.amountAnomalyCheck", { isLoading: true });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-
-    // Honest busy state: disabled + labeled; further taps are no-ops.
-    const busy = screen.getByRole("button", { name: "Checking…" });
-    expect(busy).toBeDisabled();
-    fireEvent.click(busy);
-    fireEvent.click(busy);
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(0);
-  });
-
-  it("Go back closes the dialog without paying", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      data: { anomalous: true, multiple: 4.2, reason: "exceeds_historical_multiple" },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
-    expect(screen.queryByTestId("anomaly-soft-confirm")).not.toBeInTheDocument();
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(0);
-  });
-
-  it("anomalous:false proceeds straight to pay (no dialog)", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      data: { anomalous: false, multiple: 1.1, reason: "within_historical_range" },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-10-abc",
-        authorizationUrl: "https://checkout.paystack.test/bp10",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    expect(screen.queryByTestId("anomaly-soft-confirm")).not.toBeInTheDocument();
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(1);
-  });
-
-  it("a check error degrades silently and proceeds to pay", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      isError: true,
-      error: { message: "DB unavailable" },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-11-def",
-        authorizationUrl: "https://checkout.paystack.test/bp11",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    expect(screen.queryByTestId("anomaly-soft-confirm")).not.toBeInTheDocument();
-    expect(getMutationCalls("memberBillPayments.pay")).toHaveLength(1);
-  });
-
-  it("a terminal confirm surfaces the recurring prompt when the payee matches a candidate (once per session)", () => {
-    setQuery("memberInsights.recurringCandidates", {
-      data: {
-        candidates: [
-          {
-            naturalKey: "nk1",
-            rail: "bill",
-            occurrences: 3,
-            cadenceDays: 30,
-            averageAmountKobo: 500000, // ₦5,000 — matches the paid amount
-            dueSoon: true,
-          },
-        ],
-        state: "detections_only",
-      },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-12-ghi",
-        authorizationUrl: "https://checkout.paystack.test/bp12",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    setMutation("memberBillPayments.confirmPay", {
-      data: {
-        reference: "BP-12-ghi",
-        status: "success",
-        providerStatus: "success",
-        amount: "5000.00",
-        currency: "NGN",
-      },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "I've paid — verify" })
-    );
-    const prompt = screen.getByTestId("recurring-prompt");
-    expect(prompt).toHaveTextContent("This looks like a monthly payment");
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByTestId("recurring-prompt")).not.toBeInTheDocument();
-  });
-
-  it("once per session per rail: a SECOND terminal confirm must NOT re-prompt (regression for the once-guard, verify-w11b3b Finding 3)", () => {
-    setQuery("memberInsights.recurringCandidates", {
-      data: {
-        candidates: [
-          {
-            naturalKey: "nk1",
-            rail: "bill",
-            occurrences: 3,
-            cadenceDays: 30,
-            averageAmountKobo: 500000, // ₦5,000 — matches the paid amount
-            dueSoon: true,
-          },
-        ],
-        state: "detections_only",
-      },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-14-mno",
-        authorizationUrl: "https://checkout.paystack.test/bp14",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    setMutation("memberBillPayments.confirmPay", {
-      data: {
-        reference: "BP-14-mno",
-        status: "success",
-        providerStatus: "success",
-        amount: "5000.00",
-        currency: "NGN",
-      },
-    });
-    render(<MemberBills />);
-
-    // First terminal confirm → prompt shows once; dismiss it.
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "I've paid — verify" })
-    );
-    expect(screen.getByTestId("recurring-prompt")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByTestId("recurring-prompt")).not.toBeInTheDocument();
-
-    // Second full payment in the SAME session → terminal confirm must NOT
-    // re-show the prompt (the rail is already marked shown in
-    // sessionStorage). Removing the once-guard in insightsGuards.tsx turns
-    // this RED.
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "I've paid — verify" })
-    );
-    expect(getMutationCalls("memberBillPayments.confirmPay")).toHaveLength(2);
-    expect(screen.queryByTestId("recurring-prompt")).not.toBeInTheDocument();
-  });
-
-  it("no prompt when the paid amount does not match any candidate", () => {
-    setQuery("memberInsights.recurringCandidates", {
-      data: {
-        candidates: [
-          {
-            naturalKey: "nk9",
-            rail: "bill",
-            occurrences: 3,
-            cadenceDays: 30,
-            averageAmountKobo: 999900, // ₦9,999 — does NOT match ₦5,000
-            dueSoon: true,
-          },
-        ],
-        state: "detections_only",
-      },
-    });
-    setMutation("memberBillPayments.pay", {
-      data: {
-        reference: "BP-13-jkl",
-        authorizationUrl: "https://checkout.paystack.test/bp13",
-        amount: "5000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    setMutation("memberBillPayments.confirmPay", {
-      data: {
-        reference: "BP-13-jkl",
-        status: "success",
-        providerStatus: "success",
-        amount: "5000.00",
-        currency: "NGN",
-      },
-    });
-    render(<MemberBills />);
-    preparePayable();
-    fireEvent.click(screen.getByRole("button", { name: "Pay" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "I've paid — verify" })
-    );
-    expect(screen.queryByTestId("recurring-prompt")).not.toBeInTheDocument();
-  });
-});
-
-describe("Anomaly soft-confirm gate — MemberAirtime (W11-B3b)", () => {
-  beforeEach(() => {
-    resetTrpcMock();
-    sessionStorage.clear();
-    localStorage.clear();
-    setQuery("auth.me", { data: MEMBER });
-    // Buy section only needs the history/summary queries to settle empty.
-  });
-  afterEach(() => cleanup());
-
-  function prepareVendable() {
-    fireEvent.change(screen.getByLabelText("Phone (optional)"), {
-      target: { value: "08031234567" },
-    });
-    fireEvent.change(screen.getByLabelText("Amount (NGN)"), {
-      target: { value: "1000" },
-    });
-  }
-
-  it("an anomalous verdict holds the vend until the explicit confirm tap", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      data: { anomalous: true, multiple: 6.5, reason: "exceeds_historical_multiple" },
-    });
-    setMutation("memberAirtime.vend", {
-      data: {
-        reference: "AV-1-abc",
-        authorizationUrl: "https://checkout.paystack.test/av1",
-        amount: "1000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    render(<MemberAirtime />);
-    prepareVendable();
-    fireEvent.click(screen.getByRole("button", { name: "Buy airtime" }));
-
-    expect(screen.getByTestId("anomaly-soft-confirm")).toHaveTextContent(
-      "₦1,000.00 is 6.5× your usual payment"
-    );
-    expect(getMutationCalls("memberAirtime.vend")).toHaveLength(0);
-    fireEvent.click(screen.getByTestId("anomaly-confirm"));
-    expect(getMutationCalls("memberAirtime.vend")).toHaveLength(1);
-  });
-
-  it("Buy airtime is disabled with a visible Checking… state while the anomaly check is in flight (no multi-tap dispatch)", () => {
-    // verify-w11b3b Finding 1 / W13-B.
-    setQuery("memberInsights.amountAnomalyCheck", { isLoading: true });
-    render(<MemberAirtime />);
-    prepareVendable();
-    fireEvent.click(screen.getByRole("button", { name: "Buy airtime" }));
-
-    const busy = screen.getByRole("button", { name: "Checking…" });
-    expect(busy).toBeDisabled();
-    fireEvent.click(busy);
-    expect(getMutationCalls("memberAirtime.vend")).toHaveLength(0);
-  });
-
-  it("anomalous:false proceeds straight to vend (no dialog)", () => {
-    setQuery("memberInsights.amountAnomalyCheck", {
-      data: { anomalous: false, multiple: 1.0, reason: "within_historical_range" },
-    });
-    setMutation("memberAirtime.vend", {
-      data: {
-        reference: "AV-2-def",
-        authorizationUrl: "https://checkout.paystack.test/av2",
-        amount: "1000.00",
-        currency: "NGN",
-        idempotent: false,
-      },
-    });
-    render(<MemberAirtime />);
-    prepareVendable();
-    fireEvent.click(screen.getByRole("button", { name: "Buy airtime" }));
-    expect(screen.queryByTestId("anomaly-soft-confirm")).not.toBeInTheDocument();
-    expect(getMutationCalls("memberAirtime.vend")).toHaveLength(1);
-  });
-});
+// 2026-11-29 (DECON): the two "Anomaly soft-confirm gate" describes
+// (MemberBills Pay + MemberAirtime Buy) were deleted with the bill/airtime
+// verticals — the client anomaly gate (useAmountAnomalyGate /
+// useRecurringPrompt in insightsGuards.tsx) was wired only into those two
+// removed forms, and insightsGuards.tsx was deleted in the same wave. The
+// server-side memberInsights.amountAnomalyCheck proc is retained (KEEP
+// router); wiring a gate into the surviving momo cash-in form is tracked
+// as T-DECON (see decon-report.md).

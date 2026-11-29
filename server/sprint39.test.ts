@@ -31,8 +31,6 @@ const sprint39Routers = [
   { name: "aiCashFlowPredictor", file: "./routers/aiCashFlowPredictor" },
   { name: "blockchainAuditTrail", file: "./routers/blockchainAuditTrail" },
   { name: "voiceCommandPos", file: "./routers/voiceCommandPos" },
-  { name: "socialCommerceGateway", file: "./routers/socialCommerceGateway" },
-  { name: "esgCarbonTracker", file: "./routers/esgCarbonTracker" },
   { name: "distributedTracingDash", file: "./routers/distributedTracingDash" },
   { name: "canaryReleaseManager", file: "./routers/canaryReleaseManager" },
   {
@@ -43,7 +41,6 @@ const sprint39Routers = [
   { name: "cdnCacheManager", file: "./routers/cdnCacheManager" },
   { name: "cqrsEventStore", file: "./routers/cqrsEventStore" },
   { name: "digitalTwinSimulator", file: "./routers/digitalTwinSimulator" },
-  { name: "cbdcIntegrationGateway", file: "./routers/cbdcIntegrationGateway" },
   {
     name: "decentralizedIdentityManager",
     file: "./routers/decentralizedIdentityManager",
@@ -55,8 +52,11 @@ const sprint39Routers = [
 ];
 
 describe("Sprint 39 — Platform Maturity & Infrastructure Hardening", () => {
-  it("should have exactly 20 routers in Sprint 39", () => {
-    expect(sprint39Routers).toHaveLength(20);
+  // 2026-11-29 (DECON): socialCommerceGateway / esgCarbonTracker /
+  // cbdcIntegrationGateway entries removed — routers deleted as
+  // non-insurance verticals (decon-audit REMOVE class). 20 → 17.
+  it("should have exactly 17 routers in Sprint 39 (2026-11-29 DECON: 3 non-insurance verticals removed)", () => {
+    expect(sprint39Routers).toHaveLength(17);
   });
 
   sprint39Routers.forEach(({ name, file }) => {

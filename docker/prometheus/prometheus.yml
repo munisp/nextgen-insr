@@ -49,15 +49,8 @@ scrape_configs:
       - targets: ['geospatial-service:8009']
     metrics_path: /metrics
 
-  - job_name: 'telco-integration'
-    static_configs:
-      - targets: ['telco-integration:8010']
-    metrics_path: /metrics
-
-  - job_name: 'erpnext-integration'
-    static_configs:
-      - targets: ['erpnext-integration:8011']
-    metrics_path: /metrics
+  # 2026-11-29 (DECON): telco-integration + erpnext-integration scrape
+  # jobs removed with the modules (non-insurance verticals).
 
   - job_name: 'openimis-integration'
     static_configs:

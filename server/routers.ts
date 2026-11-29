@@ -85,7 +85,6 @@ import { agentTrainingPortalRouter } from "./routers/agentTrainingPortal";
 import { aiCashFlowPredictorRouter } from "./routers/aiCashFlowPredictor";
 import { aiChatSupportRouter } from "./routers/aiChatSupport";
 import { aiMonitoringRouter } from "./routers/aiMonitoring";
-import { airtimeVendingRouter } from "./routers/airtimeVending";
 import { alertNotificationsRouter } from "./routers/alertNotifications";
 import { amlScreeningRouter } from "./routers/amlScreening";
 import { analyticsRouter } from "./routers/analytics";
@@ -124,7 +123,6 @@ import { billingLifecycleRouter } from "./routers/billingLifecycle";
 import { billingProductionRouter } from "./routers/billingProduction";
 import { billingRbacRouter } from "./routers/billingRbac";
 import { billingRevenuePeriodsRouter } from "./routers/billingRevenuePeriodsCrud";
-import { billPaymentsRouter } from "./routers/billPayments";
 import { biometricAuditDashboardRouter } from "./routers/biometricAuditDashboard";
 import { biometricAuthRouter } from "./routers/biometricAuth";
 import { biometricAuthGatewayRouter } from "./routers/biometricAuthGateway";
@@ -146,7 +144,6 @@ import { carrierCostRouter } from "./routers/carrierCost";
 import { carrierLivePricingRouter } from "./routers/carrierLivePricing";
 import { carrierSlaRouter } from "./routers/carrierSla";
 import { carrierSwitchingRouter } from "./routers/carrierSwitching";
-import { cbdcIntegrationGatewayRouter } from "./routers/cbdcIntegrationGateway";
 import { cbnReportingRouter } from "./routers/cbnReporting";
 import { cdnCacheManagerRouter } from "./routers/cdnCacheManager";
 import { chaosEngineeringConsoleRouter } from "./routers/chaosEngineeringConsole";
@@ -167,7 +164,6 @@ import { complianceTrainingTrackerRouter } from "./routers/complianceTrainingTra
 import { configManagementRouter } from "./routers/configManagement";
 import { connectionPoolMonitorRouter } from "./routers/connectionPoolMonitor";
 import { cqrsEventStoreRouter } from "./routers/cqrsEventStore";
-import { crossBorderRemittanceHubRouter } from "./routers/crossBorderRemittanceHub";
 import { currencyHedgingRouter } from "./routers/currencyHedging";
 import { customerRouter } from "./routers/customer";
 import { customer360Router } from "./routers/customer360";
@@ -224,9 +220,7 @@ import { emailNotificationsRouter } from "./routers/emailNotifications";
 import { embeddedPartnerFactoryRouter } from "./routers/embeddedPartnerFactory";
 import { encryptedFieldsRouter } from "./routers/encryptedFieldsCrud";
 import { eodReconciliationRouter } from "./routers/eodReconciliation";
-import { erpRouter } from "./routers/erp";
 import { escalationChainsRouter } from "./routers/escalationChains";
-import { esgCarbonTrackerRouter } from "./routers/esgCarbonTracker";
 import { eventDrivenArchRouter } from "./routers/eventDrivenArch";
 import { executiveCommandCenterRouter } from "./routers/executiveCommandCenter";
 import { exportRouter } from "./routers/export";
@@ -302,10 +296,8 @@ import { lakehouseRouter } from "./routers/lakehouse";
 import { lakehouseAiIntegrationRouter } from "./routers/lakehouseAiIntegration";
 import { liveBillingDashboardRouter } from "./routers/liveBillingDashboard";
 import { loadTestMetricsRouter } from "./routers/loadTestMetrics";
-import { loanDisbursementRouter } from "./routers/loanDisbursement";
 import { loyaltyRouter } from "./routers/loyalty";
 import { managementRouter } from "./routers/management";
-import { marketplaceRouter } from "./routers/marketplace";
 import { mccManagerRouter } from "./routers/mccManager";
 import { mdmRouter } from "./routers/mdm";
 import { merchantRouter } from "./routers/merchant";
@@ -370,8 +362,6 @@ import { memberDisputesRouter } from "./routers/memberDisputes";
 import { memberPaymentsRouter } from "./routers/memberPayments";
 // R3 batch 3 (2026-10-01, R3-b3): member payments-rails reads.
 import { memberMobileMoneyRouter } from "./routers/memberMobileMoney";
-import { memberAirtimeRouter } from "./routers/memberAirtime";
-import { memberBillPaymentsRouter } from "./routers/memberBillPayments";
 // W11-B1a (2026-10-05): member payee directory (bill/airtime/momo).
 import { memberPayeesRouter } from "./routers/memberPayees";
 // W11-B2 (2026-10-24): UX instrumentation backbone (privacy-minimal).
@@ -383,7 +373,6 @@ import { memberInsightsRouter } from "./routers/memberInsights";
 import { memberIntentRouter } from "./routers/memberIntent";
 // W11-B4c-1 (2026-10-25): OCR bill-scan intake (extract-only prefill
 // proposal; never persists images, never moves funds).
-import { memberBillScanRouter } from "./routers/memberBillScan";
 import { memberFxRatesRouter } from "./routers/memberFxRates";
 import { memberBeneficiariesRouter } from "./routers/memberBeneficiaries";
 import { memberRenewalsRouter } from "./routers/memberRenewals";
@@ -479,7 +468,6 @@ import { regulatoryReportGeneratorRouter } from "./routers/regulatoryReportGener
 import { regulatoryReportingEngineRouter } from "./routers/regulatoryReportingEngine";
 import { regulatorySandboxRouter } from "./routers/regulatorySandbox";
 import { regulatorySandboxTesterRouter } from "./routers/regulatorySandboxTester";
-import { remittanceRouter } from "./routers/remittance";
 import { reportBuilderTemplatesRouter } from "./routers/reportBuilderTemplates";
 import { reportSchedulerRouter } from "./routers/reportScheduler";
 import { reportTemplateDesignerRouter } from "./routers/reportTemplateDesigner";
@@ -508,10 +496,8 @@ import { skillCreatorIntegrationRouter } from "./routers/skillCreatorIntegration
 import { slaManagementRouter } from "./routers/slaManagement";
 import { slaMonitoringRouter } from "./routers/slaMonitoring";
 import { slaMonitoringDashRouter } from "./routers/slaMonitoringDash";
-import { smartContractPaymentRouter } from "./routers/smartContractPayment";
 import { smsNotificationsRouter } from "./routers/smsNotifications";
 import { smsReceiptRouter } from "./routers/smsReceipt";
-import { socialCommerceGatewayRouter } from "./routers/socialCommerceGateway";
 import { splitPaymentsRouter } from "./routers/splitPayments";
 import {
   notificationAnalyticsRouter,
@@ -533,13 +519,11 @@ import {
 import { sprint23Router } from "./routers/sprint23Router";
 import { superAdminRouter } from "./routers/superAdmin";
 import { supervisorRouter } from "./routers/supervisor";
-import { supplyChainRouter } from "./routers/supplyChain";
 import { systemConfigRouter } from "./routers/systemConfig";
 import { systemConfigManagerRouter } from "./routers/systemConfigManager";
 import { systemHealthDashboardRouter } from "./routers/systemHealthDashboard";
 import { systemHealthMonitorRouter } from "./routers/systemHealthMonitor";
 import { systemMigrationToolsRouter } from "./routers/systemMigrationTools";
-import { taxCollectionRouter } from "./routers/taxCollection";
 import { temporalWorkflowsRouter } from "./routers/temporalWorkflows";
 import { tenantAdminRouter } from "./routers/tenantAdmin";
 import { tenantBillingOnboardingRouter } from "./routers/tenantBillingOnboarding";
@@ -709,8 +693,9 @@ export const appRouter = router({
   superAdmin: superAdminRouter,
   // Platform microservice proxy (APISix gateway)
   platform: platformProxyRouter,
-  // ERP webhook configuration & sync
-  erp: erpRouter,
+  // 2026-11-29 (DECON): erp router + ERPConfigTab + erpConfig/erpSyncLog
+  // tables + erpRetryWorker removed — ERP sync is a non-insurance vertical
+  // (decon-audit REMOVE class; user directive 2026-11-27).
   // Fluvio MQTT bridge configuration
   mqttBridge: mqttBridgeRouter,
   // Real-time analytics metrics
@@ -843,16 +828,12 @@ export const appRouter = router({
   offlineSync: offlineSyncRouter,
   whatsappChannel: whatsappChannelRouter,
   merchantPayments: merchantPaymentsRouter,
-  billPayments: billPaymentsRouter,
-  airtimeVending: airtimeVendingRouter,
-  loanDisbursement: loanDisbursementRouter,
   insuranceProducts: insuranceProductsRouter,
   insuranceWorkflows: insuranceWorkflowsRouter,
   savingsProducts: savingsProductsRouter,
   referralProgramDedicated: referralProgramRouter,
   cardRequest: cardRequestRouter,
   accountOpening: accountOpeningRouter,
-  taxCollection: taxCollectionRouter,
   pensionCollection: pensionCollectionRouter,
   // Sprint 29: AI/ML/DL/GNN/LLM Production Integration
   qdrantVectorSearch: qdrantVectorSearchRouter,
@@ -1013,8 +994,6 @@ export const appRouter = router({
   aiCashFlowPredictor: aiCashFlowPredictorRouter,
   blockchainAuditTrail: blockchainAuditTrailRouter,
   voiceCommandPos: voiceCommandPosRouter,
-  socialCommerceGateway: socialCommerceGatewayRouter,
-  esgCarbonTracker: esgCarbonTrackerRouter,
   distributedTracingDash: distributedTracingDashRouter,
   canaryReleaseManager: canaryReleaseManagerRouter,
   chaosEngineeringConsole: chaosEngineeringConsoleRouter,
@@ -1022,11 +1001,9 @@ export const appRouter = router({
   cdnCacheManager: cdnCacheManagerRouter,
   cqrsEventStore: cqrsEventStoreRouter,
   digitalTwinSimulator: digitalTwinSimulatorRouter,
-  cbdcIntegrationGateway: cbdcIntegrationGatewayRouter,
   decentralizedIdentityManager: decentralizedIdentityManagerRouter,
   platformMaturityScorecard: platformMaturityScorecardRouter,
   // ── Sprint 40 ──
-  smartContractPayment: smartContractPaymentRouter,
   predictiveAgentChurn: predictiveAgentChurnRouter,
   currencyHedging: currencyHedgingRouter,
   agentClusterAnalytics: agentClusterAnalyticsRouter,
@@ -1219,18 +1196,16 @@ export const appRouter = router({
   naicomReporting: naicomReportingRouter,
   receiptTemplates: receiptTemplatesRouter,
   // E-commerce & Supply Chain
-  supplyChain: supplyChainRouter,
-  marketplace: marketplaceRouter,
   promotions: promotionsRouter,
   // KYC/KYB Enforcement & Compliance
   kycEnforcement: kycEnforcementRouter,
   // Insurance KPI Dashboards — all 16 roles
   insuranceKpiDashboard: insuranceKpiDashboardRouter,
-  // E-Commerce, Remittance & Terminal Fleet (Sprint 98 gap closure)
+  // 2026-11-29 (DECON): remittance + crossBorderRemittanceHub removed —
+  // non-insurance remittance vertical (decon-audit REMOVE class).
+  // Terminal Fleet (Sprint 98 gap closure)
   insuranceServiceFleet: insuranceServiceFleetRouter,
-  remittance: remittanceRouter,
   terminalLeasing: terminalLeasingRouter,
-  crossBorderRemittanceHub: crossBorderRemittanceHubRouter,
   insurancePolicyQuoteManager: insurancePolicyQuoteManagerRouter,
   insuranceProductCatalog: insuranceProductCatalogRouter,
   insuranceJourneyOrchestrator: insuranceJourneyOrchestratorRouter,
@@ -1291,8 +1266,6 @@ export const appRouter = router({
   // fxRates.updateRates/refresh (broken authz — any authed user could
   // overwrite the global rate book) never exposed. Router count 481 -> 485.
   memberMobileMoney: memberMobileMoneyRouter,
-  memberAirtime: memberAirtimeRouter,
-  memberBillPayments: memberBillPaymentsRouter,
   // W11-B1a (2026-10-05): member payee directory — caller-scoped list/
   // rename/remove over payee_directory; recording is server-side only
   // (memberFunds confirm success path). Router count +1.
@@ -1315,7 +1288,6 @@ export const appRouter = router({
   // (unavailable/error/low_confidence → manual_entry; no fabrication),
   // 30/hour PG-count rate limit, no image persistence, no funds writes.
   // Router count 498 -> 499 (sprint95 gate updated with measured value).
-  memberBillScan: memberBillScanRouter,
   memberFxRates: memberFxRatesRouter,
   // R3 batch 5 (2026-10-01, R3-b5): member beneficiaries/renewals/
   // endorsements/quote-cart. insuranceWorkflows requestRenewal/

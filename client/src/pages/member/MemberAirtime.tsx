@@ -1,28 +1,25 @@
 /**
+ * 2026-11-29 (DECON): the airtime-vending sections of this combined page
+ * were REMOVED with the memberAirtime router (non-insurance airtime
+ * vertical, decon-audit REMOVE class). This page now hosts ONLY the
+ * mobile-money (KEEP channel) cash-in/cash-out + history surface.
+ * ScanBillButton import removed (bill-scan deleted with memberBillScan).
  * MemberAirtime.tsx — /member/airtime "Airtime & Mobile Money"
  * (W7-B10, 2026-10-06)
  *
- * One combined page for both phone-scoped money rails (documented choice —
- * the two real backends share the same caller-phone scoping and by-status
- * summary shape, and both are strictly read-only, so one page with two
- * sections is clearer than two near-identical pages):
+ * Mobile-money member surface (server/routers/memberMobileMoney.ts).
+ * (2026-11-29 DECON: the airtime rail that used to share this page was
+ * removed as a non-insurance vertical — see the top-of-file note.)
  *
- *   Airtime (server/routers/memberAirtime.ts):
- *     - memberAirtime.myHistory  (paginated, newest first, ALL statuses
- *                                 verbatim incl. failed/pending)
- *     - memberAirtime.mySummary  (per-status counts + volumes over N days)
  *   Mobile money (server/routers/memberMobileMoney.ts):
  *     - memberMobileMoney.myTransactions (paginated, optional provider filter)
  *     - memberMobileMoney.myTransaction  (detail by ref — click a row)
  *     - memberMobileMoney.mySummary      (per-status counts + volumes)
  *     - memberMobileMoney.providers      (registry + honest `configured` flag)
  *
- * Funds mutations (W10-B2/B4a, 2026-10-04): this page also wires the REAL
+ * Funds mutations (W10-B2/B4a, 2026-10-04): this page wires the REAL
  * member funds rails on the same two-phase capture discipline as
- * MemberPayments / MemberBills:
- *   - memberAirtime.vend + confirmVend       (₦50–₦50,000; Paystack capture
- *     → authorizationUrl handoff → tri-state confirm; beneficiary phone
- *     optional — the server defaults it to the member's registered number)
+ * MemberPayments:
  *   - memberMobileMoney.cashIn + confirmCashIn (₦100–₦300,000; same pattern)
  *   - memberMobileMoney.cashOut (honest v1: PENDING provider-debit request
  *     only — there is NO capture leg, and the server FAILS CLOSED with
@@ -52,14 +49,13 @@ import {
   RecentPayeePicker,
   type RecentPayee,
 } from "./RecentPayeePicker";
-// 2026-10-25 (W11-B4c-2): OCR "Scan a bill" intake (memberBillScan.parse).
 // PREFILL-ONLY — Apply feeds the extracted network/phone through the SAME
 // onPayeeSelect path below; the scanned amount is only a suggestion chip.
-import { ScanBillButton, SCAN_PREFILL_LABEL } from "./ScanBillButton";
-// 2026-10-24 (W11-B3b): anomaly soft-confirm + recurring-payment prompt
-// (memberInsights). UX-ONLY signal, never a security gate — anomalous:false
-// or a check error proceeds normally (see insightsGuards.tsx header).
-import { useAmountAnomalyGate, useRecurringPrompt } from "./insightsGuards";
+// 2026-11-29 (DECON): the W11-B3b anomaly soft-confirm / recurring-prompt
+// hooks were wired only into the removed buy-airtime form. The momo cash-in
+// flow never used the client gate (the anomaly check runs server-side in
+// memberMobileMoney.cashIn — see MomoCashSection note below), so the
+// imports are dropped with the airtime sections.
 // 2026-10-25 (W11-B4b): one-shot omnibox prefill handoff (PREFILL-ONLY —
 // the parsed draft lands in normal form state; the member still taps the
 // normal Buy/Cash-in button and the anomaly gate still runs on submit).
@@ -137,13 +133,8 @@ function SummaryList({
 }
 
 // ── Funds rails (W10-B4a, 2026-10-04) ─────────────────────────────────────
-// Server zod boundary copies (memberAirtime.ts:90-94): the client displays
-// these bounds; the server enforces them.
-const NETWORKS = ["MTN", "Glo", "Airtel", "9mobile"] as const;
-const VEND_MIN_NGN = 50;
-const VEND_MAX_NGN = 50_000;
-const NIGERIAN_PHONE = /^(0|\+234)[789][01]\d{8}$/;
-const VEND_IDEM_SCOPE = "member-airtime-vend";
+// 2026-11-29 (DECON): airtime vend constants removed with memberAirtime
+// (non-insurance vertical). Momo bounds enforced server-side.
 const CASHIN_IDEM_SCOPE = "member-momo-cashin";
 const CASHOUT_IDEM_SCOPE = "member-momo-cashout";
 
@@ -160,306 +151,8 @@ interface CashOutResultView {
   idempotent?: boolean;
 }
 
-/** Buy-airtime form: vend (capture) → authorizationUrl → confirmVend. */
-function BuyAirtimeSection() {
-  const [network, setNetwork] = useState<string>("");
-  const [phone, setPhone] = useState("");
-  const [amount, setAmount] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
-  const [vendState, setVendState] = useState<CaptureInitiationView | null>(
-    null
-  );
-  const [vendError, setVendError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] =
-    useState<CaptureConfirmationView | null>(null);
-  const [confirmError, setConfirmError] = useState<string | null>(null);
-  // 2026-10-05 (W11-B1b): provenance label after a payee-directory prefill.
-  const [prefilledFrom, setPrefilledFrom] = useState<string | null>(null);
-
-  // 2026-10-24 (W11-B3b): Phase 3 insights guards (UX-only).
-  const anomalyGate = useAmountAnomalyGate("airtime");
-  const recurringPrompt = useRecurringPrompt("airtime");
-
-  // 2026-10-24 (W11-B2c): form_started once per section mount; the
-  // prefill-override probe fires at most once per prefilled draft.
-  useEffect(() => {
-    trackEvent(UX_FLOW, "form_started", { step: "buy_airtime" });
-  }, []);
-  const overrideTracked = useRef(false);
-
-  // 2026-10-25 (W11-B4b): consume a one-shot omnibox prefill (PREFILL-ONLY).
-  // Network/phone/amount land in the NORMAL form state; the member still
-  // taps Buy airtime and the anomaly soft-confirm still runs on submit.
-  useEffect(() => {
-    const prefill = takeOmniboxPrefill("airtime");
-    if (!prefill || prefill.rail !== "airtime") return;
-    if ((NETWORKS as readonly string[]).includes(prefill.network)) {
-      setNetwork(prefill.network);
-    }
-    setPhone(prefill.phone);
-    setAmount(String(prefill.amountNGN));
-    setVendState(null);
-    setVendError(null);
-    setConfirmation(null);
-    setConfirmError(null);
-    setFormError(null);
-    setPrefilledFrom("omnibox");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const confirmMutation = trpc.memberAirtime.confirmVend.useMutation({
-    onSuccess: (data: CaptureConfirmationView) => {
-      setConfirmError(null);
-      setConfirmation(data);
-      // 2026-10-24 (W11-B2c): a terminal confirm outcome completes the flow.
-      if (isTerminalConfirmation(data)) {
-        trackEvent(UX_FLOW, "completed", { step: "buy_airtime" });
-      }
-      if (isTerminalConfirmation(data)) retireIntentKey(VEND_IDEM_SCOPE);
-      // 2026-10-24 (W11-B3b): recurring-payment prompt at the completed
-      // moment (once per session; rail + average-amount join).
-      if (isTerminalConfirmation(data) && data.amount != null) {
-        recurringPrompt.maybePrompt(Number(data.amount));
-      }
-    },
-    onError: (err: { message: string }) => {
-      setConfirmation(null);
-      setConfirmError(err.message);
-    },
-  });
-
-  const vendMutation = trpc.memberAirtime.vend.useMutation({
-    onSuccess: (data: CaptureInitiationView) => {
-      setVendError(null);
-      setConfirmation(null);
-      setConfirmError(null);
-      setVendState(data);
-    },
-    onError: (err: { message: string }) => {
-      setVendState(null);
-      setVendError(err.message);
-    },
-  });
-
-  const chosenNetwork = network || NETWORKS[0];
-  const amountNGN = Number(amount);
-  const amountInBounds =
-    Number.isInteger(amountNGN) &&
-    amountNGN >= VEND_MIN_NGN &&
-    amountNGN <= VEND_MAX_NGN;
-
-  // 2026-10-05 (W11-B1b): payee-directory prefill — network + phone only;
-  // the amount is ALWAYS cleared (never silently carried into a submit).
-  // The prefilled values flow into the vend idempotency fingerprint, so any
-  // edit mints a new intent key (memberFundsIntent.tsx).
-  const onPayeeSelect = (p: RecentPayee) => {
-    if (p.network && (NETWORKS as readonly string[]).includes(p.network)) {
-      setNetwork(p.network);
-    }
-    if (p.phone) setPhone(p.phone);
-    setAmount("");
-    setVendState(null);
-    setVendError(null);
-    setConfirmation(null);
-    setConfirmError(null);
-    setFormError(null);
-    setPrefilledFrom(p.label);
-    // 2026-10-24 (W11-B2c): prefill accepted; re-arm the once-per-draft
-    // override probe (phone is the prefilled IDENTIFIER here).
-    overrideTracked.current = false;
-    trackEvent(UX_FLOW, "prefill_accepted", {
-      step: "buy_airtime",
-      metadata: { rail: "airtime", hasPhone: Boolean(p.phone) },
-    });
-  };
-
-  const onPhoneChange = (value: string) => {
-    // 2026-10-24 (W11-B2c): override of a prefilled identifier — once per
-    // draft, field NAME only, never the typed value.
-    if (prefilledFrom && !overrideTracked.current) {
-      overrideTracked.current = true;
-      trackEvent(UX_FLOW, "prefill_overridden", {
-        step: "buy_airtime",
-        fieldName: "phone",
-      });
-    }
-    setPhone(value);
-  };
-
-  const onVend = () => {
-    // 2026-10-26 (W13-B): in-flight guard — a re-tap while the anomaly check
-    // or the vend itself is in flight must not re-enter (verify-w11b3b
-    // Finding 1); the button is also disabled in that state.
-    if (anomalyGate.checking || vendMutation.isPending) return;
-    setFormError(null);
-    setVendError(null);
-    setConfirmation(null);
-    setConfirmError(null);
-    const trimmedPhone = phone.trim();
-    // zod-exact client guards (server enforces the same rules).
-    if (!amountInBounds) {
-      setFormError(
-        `Enter a whole amount between ₦${VEND_MIN_NGN} and ₦${VEND_MAX_NGN.toLocaleString()}.`
-      );
-      return;
-    }
-    if (trimmedPhone && !NIGERIAN_PHONE.test(trimmedPhone)) {
-      setFormError("Enter a valid Nigerian phone number (e.g. 08031234567).");
-      return;
-    }
-    // The beneficiary phone defaults server-side to the member's own
-    // registered number; an empty field sends NO phoneNumber.
-    const beneficiary = trimmedPhone || null;
-    const doVend = () => {
-      const intent = {
-        network: chosenNetwork,
-        phoneNumber: beneficiary,
-        amountNGN,
-      };
-      vendMutation.mutate({
-        network: chosenNetwork as (typeof NETWORKS)[number],
-        ...(beneficiary ? { phoneNumber: beneficiary } : {}),
-        amountNGN,
-        idempotencyKey: intentIdempotencyKey(
-          VEND_IDEM_SCOPE,
-          JSON.stringify(intent)
-        ),
-      });
-    };
-    // 2026-10-24 (W11-B3b): anomaly soft-confirm AFTER the zod-exact client
-    // guards pass, BEFORE vend fires. UX-only — a non-anomalous verdict or a
-    // check error proceeds straight to doVend. An empty beneficiary phone
-    // yields an incomplete identifier tuple, which the server fails closed
-    // (anomalous:false) — never a false alarm.
-    anomalyGate.check(
-      { network: chosenNetwork, ...(beneficiary ? { phone: beneficiary } : {}) },
-      Math.round(amountNGN * 100),
-      doVend
-    );
-  };
-
-  return (
-    <div className="space-y-4 max-w-lg">
-      <RecentPayeePicker rail="airtime" onSelect={onPayeeSelect} />
-      <ScanBillButton
-        rail="airtime"
-        onApply={onPayeeSelect}
-        onAmountSuggestion={(ngn) => setAmount(String(ngn))}
-      />
-      {prefilledFrom ? (
-        <p
-          className="text-xs text-muted-foreground"
-          data-testid="prefill-hint-airtime"
-        >
-          {prefilledFrom === "omnibox"
-            ? "Prefilled from your omnibox request — review and edit freely, then buy when you're ready."
-            : prefilledFrom === SCAN_PREFILL_LABEL
-              ? "Prefilled from your scanned bill photo — review and edit freely, then buy when you're ready."
-              : `Prefilled from your recent payments (${prefilledFrom}) — review and edit freely; the amount was left blank for you to confirm.`}
-        </p>
-      ) : null}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="space-y-2">
-          <Label htmlFor="vend-network">Network</Label>
-          <Select
-            value={chosenNetwork}
-            onValueChange={(v) => {
-              // 2026-10-24 (W11-B2c): enum value, discrete change.
-              trackEvent(UX_FLOW, "field_edited", {
-                step: "buy_airtime",
-                fieldName: "network",
-              });
-              setNetwork(v);
-            }}
-          >
-            <SelectTrigger id="vend-network">
-              <SelectValue placeholder="Network" />
-            </SelectTrigger>
-            <SelectContent>
-              {NETWORKS.map((n) => (
-                <SelectItem key={n} value={n}>
-                  {n}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="vend-phone">Phone (optional)</Label>
-          <Input
-            id="vend-phone"
-            value={phone}
-            onChange={(e) => onPhoneChange(e.target.value)}
-            placeholder="Defaults to your number"
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="vend-amount">Amount (NGN)</Label>
-          <Input
-            id="vend-amount"
-            inputMode="numeric"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            // 2026-10-24 (W11-B2c): onBlur, NOT per keystroke; NAME only.
-            onBlur={() =>
-              trackEvent(UX_FLOW, "field_edited", {
-                step: "buy_airtime",
-                fieldName: "amount",
-              })
-            }
-            placeholder={`${VEND_MIN_NGN} – ${VEND_MAX_NGN.toLocaleString()}`}
-          />
-        </div>
-      </div>
-      {formError ? (
-        <p
-          role="alert"
-          className="text-sm text-destructive border border-destructive/40 rounded-md p-3"
-        >
-          {formError}
-        </p>
-      ) : null}
-      {vendError ? (
-        <p
-          role="alert"
-          className="text-sm text-destructive border border-destructive/40 rounded-md p-3"
-        >
-          Airtime purchase could not be initiated: {vendError}
-        </p>
-      ) : null}
-      {/* 2026-10-24 (W11-B3b): inline anomaly soft-confirm + recurring
-          prompt (UX-only, never block the purchase). */}
-      {anomalyGate.dialog}
-      {recurringPrompt.node}
-      <Button
-        onClick={onVend}
-        disabled={
-          !amountInBounds || vendMutation.isPending || anomalyGate.checking
-        }
-      >
-        {vendMutation.isPending
-          ? "Initiating…"
-          : anomalyGate.checking
-            ? "Checking…"
-            : "Buy airtime"}
-      </Button>
-      {vendState ? (
-        <MemberCapturePanel
-          initiation={vendState}
-          label="airtime purchase"
-          confirming={confirmMutation.isPending}
-          confirmation={confirmation}
-          confirmError={confirmError}
-          onVerify={() =>
-            confirmMutation.mutate({ reference: vendState.reference })
-          }
-        />
-      ) : null}
-    </div>
-  );
-}
-
-/** Mobile-money cash-in (two-phase) and cash-out (PENDING-only honest v1). */
+/** Mobile-money cash-in/cash-out (2026-11-29 DECON: was the shared section
+ *  beside the removed buy-airtime form). */
 function MomoCashSection({
   providers,
   limits,
@@ -790,16 +483,6 @@ export default function MemberAirtime() {
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
   const [providerFilter, setProviderFilter] = useState<string>("all");
 
-  // ── Airtime ────────────────────────────────────────────────────────────
-  const airtimeHistory = trpc.memberAirtime.myHistory.useQuery(
-    { limit: 20, offset: 0 },
-    { retry: false }
-  );
-  const airtimeSummary = trpc.memberAirtime.mySummary.useQuery(
-    { periodDays: 30 },
-    { retry: false }
-  );
-
   // ── Mobile money ───────────────────────────────────────────────────────
   const momoProviders = trpc.memberMobileMoney.providers.useQuery(undefined, {
     retry: false,
@@ -835,75 +518,6 @@ export default function MemberAirtime() {
   return (
     <MemberLayout>
       <div className="space-y-6">
-        <MemberSection
-          title="Buy Airtime"
-          description="Pay by card/bank; the airtime is vended only after your payment is verified — never instantly. Leave the phone empty to top up your own registered number."
-        >
-          <BuyAirtimeSection />
-        </MemberSection>
-
-        <MemberSection
-          title="Airtime Summary"
-          description="Per-status totals for your airtime purchases over the last 30 days — pending and failed rows are counted honestly."
-        >
-          {airtimeSummary.isLoading ? (
-            <MemberLoading label="Loading airtime summary" />
-          ) : airtimeSummary.isError ? (
-            <MemberError message={airtimeSummary.error.message} />
-          ) : airtimeSummary.data ? (
-            <SummaryList summary={airtimeSummary.data} />
-          ) : null}
-        </MemberSection>
-
-        <MemberSection
-          title="Airtime History"
-          description="Your airtime purchases, newest first."
-        >
-          {airtimeHistory.isLoading ? (
-            <MemberLoading label="Loading airtime history" />
-          ) : airtimeHistory.isError ? (
-            <MemberError message={airtimeHistory.error.message} />
-          ) : (airtimeHistory.data?.history ?? []).length === 0 ? (
-            <p className="text-sm text-muted-foreground py-6 text-center">
-              You have no airtime purchases yet.
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Reference</TableHead>
-                  <TableHead>Network</TableHead>
-                  <TableHead>Phone</TableHead>
-                  <TableHead>Amount</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Date</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(airtimeHistory.data?.history ?? []).map((h) => (
-                  <TableRow key={h.ref}>
-                    <TableCell className="font-mono text-xs">{h.ref}</TableCell>
-                    <TableCell>{h.network ?? "—"}</TableCell>
-                    <TableCell>{h.phoneNumber ?? "—"}</TableCell>
-                    <TableCell>{fmt(Number(h.amount ?? 0))}</TableCell>
-                    <TableCell>
-                      <Badge variant={statusVariant(h.status)}>
-                        {h.status ?? "unknown"}
-                      </Badge>
-                      {h.failureReason ? (
-                        <span className="block text-xs text-muted-foreground mt-1">
-                          {h.failureReason}
-                        </span>
-                      ) : null}
-                    </TableCell>
-                    <TableCell>{fmtDate(h.createdAt)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </MemberSection>
-
         <MemberSection
           title="Cash In / Cash Out"
           description="Cash in by card/bank (credited after your payment is verified). Cash out is a provider-settled request — it is recorded as pending and is never a completed payout here."

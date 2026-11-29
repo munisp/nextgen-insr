@@ -375,45 +375,8 @@ services:
     networks:
       - insurance-network
 
-  telco-integration:
-    build:
-      context: ../telco-data-integration-service
-      dockerfile: Dockerfile
-    container_name: insurance-telco-integration
-    ports:
-      - "8010:8010"
-    environment:
-      - DATABASE_URL=postgresql://insurance_admin:${POSTGRES_PASSWORD:-insurance_dev_password}@postgresql:5432/insurance
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_dev_password}@redis:6379
-      - KAFKA_BROKERS=kafka:9092
-      - JAEGER_ENDPOINT=http://jaeger:14268/api/traces
-    depends_on:
-      postgresql:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - insurance-network
-
-  erpnext-integration:
-    build:
-      context: ../erpnext-integration-service
-      dockerfile: Dockerfile
-    container_name: insurance-erpnext-integration
-    ports:
-      - "8011:8011"
-    environment:
-      - DATABASE_URL=postgresql://insurance_admin:${POSTGRES_PASSWORD:-insurance_dev_password}@postgresql:5432/insurance
-      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_dev_password}@redis:6379
-      - KAFKA_BROKERS=kafka:9092
-      - JAEGER_ENDPOINT=http://jaeger:14268/api/traces
-    depends_on:
-      postgresql:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - insurance-network
+  # 2026-11-29 (DECON): telco-integration + erpnext-integration
+  # services removed — modules deleted (non-insurance verticals).
 
   openimis-integration:
     build:

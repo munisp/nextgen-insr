@@ -288,10 +288,13 @@ jobs:
 
       - name: Lint Python services
         run: |
+          # 2026-11-29 (DECON): telco-data-integration-service removed from
+          # the lint list — module deleted (non-insurance vertical).
+          # 2026-11-29 (DECON fix1, lead): comment hoisted out of the line-continuation
+          # chain — inline '#' after '\' broke bash parsing (CI Python Lint exit 2).
           for svc in kyc-kyb-system/liveness-service \
                      kyc-kyb-system/monitoring-service \
                      kyc-kyb-system/document-verification-service \
-                     telco-data-integration-service \
                      geospatial-service/python-service; do
             if [ -d "$svc" ]; then
               echo "=== Linting $svc ==="

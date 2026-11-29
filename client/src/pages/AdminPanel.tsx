@@ -34,7 +34,8 @@ import { DisputesAdminTab } from "../components/admin/DisputesAdminTab";
 import { SecurityTab } from "../components/admin/SecurityTab";
 import { GeofencingTab } from "../components/admin/GeofencingTab";
 import { FluvioStreamTab } from "../components/admin/FluvioStreamTab";
-import ERPConfigTab from "../components/admin/ERPConfigTab";
+// 2026-11-29 (DECON): ERPConfigTab removed with the erp vertical
+// (decon-audit REMOVE class); the "erp" admin tab is removed in lockstep.
 import { FraudRulesTab } from "./admin/FraudRulesTab";
 import { SystemConfigTab } from "../components/admin/SystemConfigTab";
 import { SimOrchestratorTab } from "../components/admin/SimOrchestratorTab";
@@ -1392,7 +1393,6 @@ export default function AdminPanel() {
     | "geofencing"
     | "settlement"
     | "fluvio"
-    | "erp"
     | "fraud-rules"
     | "sysconfig"
     | "sim-orch"
@@ -1412,7 +1412,6 @@ export default function AdminPanel() {
     | "geofencing"
     | "settlement"
     | "fluvio"
-    | "erp"
     | "fraud-rules"
     | "sysconfig"
     | "sim-orch"
@@ -1559,7 +1558,6 @@ export default function AdminPanel() {
     { id: "geofencing" as const, label: "Geofencing", icon: "📍" },
     { id: "settlement" as const, label: "Settlement", icon: "💳" },
     { id: "fluvio" as const, label: "Fluvio Stream", icon: "📡" },
-    { id: "erp" as const, label: "ERP Integration", icon: "🏢" },
     { id: "fraud-rules" as const, label: "Fraud Rules", icon: "🛡" },
     { id: "sysconfig" as const, label: "System Config", icon: "⚙️" },
     { id: "sim-orch" as const, label: "SIM Orchestrator", icon: "📶" },
@@ -1914,7 +1912,6 @@ export default function AdminPanel() {
           {tab === "geofencing" && <GeofencingTab />}
           {tab === "settlement" && <SettlementHistoryTab />}
           {tab === "fluvio" && <FluvioStreamTab />}
-          {tab === "erp" && <ERPConfigTab />}
           {tab === "fraud-rules" && <FraudRulesTab />}
           {tab === "sysconfig" && <SystemConfigTab />}
           {tab === "sim-orch" && <SimOrchestratorTab />}

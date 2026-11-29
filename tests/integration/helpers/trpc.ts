@@ -38,7 +38,8 @@ import { router } from "../../../server/_core/trpc";
 import type { TrpcContext } from "../../../server/_core/context";
 import type { User } from "../../../drizzle/schema";
 import { disputeRefundRouter } from "../../../server/routers/disputeRefund";
-import { airtimeVendingRouter } from "../../../server/routers/airtimeVending";
+// 2026-11-29 (DECON): airtimeVending/billPayments unmounted — routers
+// deleted as non-insurance verticals (decon-audit REMOVE class).
 import { txMonitorRouter } from "../../../server/routers/txMonitor";
 import { managementRouter } from "../../../server/routers/management";
 import { mlScoringServiceRouter } from "../../../server/routers/mlScoringService";
@@ -57,7 +58,6 @@ import { agentFloatInsuranceClaimsRouter } from "../../../server/routers/agentFl
 import { auditComplianceRouter } from "../../../server/routers/auditCompliance";
 import { gdprDashboardRouter } from "../../../server/routers/gdprDashboard";
 import { fxRatesRouter } from "../../../server/routers/fxRates";
-import { billPaymentsRouter } from "../../../server/routers/billPayments";
 import { mobileMoneyRouter } from "../../../server/routers/mobileMoney";
 import { billingLedgerRouter } from "../../../server/routers/billingLedger";
 import { dbSchemaPushRouter } from "../../../server/routers/dbSchemaPush";
@@ -114,7 +114,6 @@ export const integrationRouter = router({
   // Imported and mounted (same path as production) so the suite can never
   // again miss a module-level SyntaxError in this money path (F-01 boot blocker).
   transactions: transactionsRouter,
-  airtimeVending: airtimeVendingRouter,
   txMonitor: txMonitorRouter,
   management: managementRouter,
   mlScoring: mlScoringServiceRouter,
@@ -136,7 +135,6 @@ export const integrationRouter = router({
   gdprDashboard: gdprDashboardRouter,
   // Provider-integration routers (F-02) — same mount paths as production.
   fxRates: fxRatesRouter,
-  billPayments: billPaymentsRouter,
   mobileMoney: mobileMoneyRouter,
   // F-12 (wave-3): rewired-from-mockware routers under test — same mount paths
   // as production.

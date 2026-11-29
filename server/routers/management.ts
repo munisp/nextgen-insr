@@ -21,7 +21,6 @@ import {
   reversalRequests,
   shareableLinks,
   vatRecords,
-  erpSyncLog,
   transactions,
   fraudAlerts,
   kycSessions,
@@ -59,7 +58,7 @@ import { getDb } from "../db";
 //1416. shareableLinks — Link CRUD, list, expire, delete
 //1491. storefrontAds  — Ad CRUD, list, approve, reject, delete
 //1590. vat            — VAT records CRUD, list, delete
-//1654. erp            — ERP sync log CRUD, list, delete
+//1654. erp            — REMOVED 2026-11-29 (DECON): non-insurance ERP vertical
 //1715. emailQueue     — Email queue CRUD, list, delete
 //1851. settings       — App settings CRUD, list, update
 //
@@ -1693,66 +1692,8 @@ export const managementRouter = router({
       }),
   }),
 
-  // ── ERP / Accounting ───────────────────────────────────────────────────────
-  erp: router({
-    syncLog: mgmtProcedure
-      .input(
-        z.object({
-          page: z.number().default(1),
-          limit: z.number().default(20),
-          status: z.enum(["pending", "synced", "failed", "skipped"]).optional(),
-        })
-      )
-      .query(async ({ input }) => {
-        try {
-          const db = (await getDb())!;
-          if (!db) return { items: [], total: 0 };
-          const offset = (input.page - 1) * input.limit;
-          const where = input.status
-            ? eq(erpSyncLog.status, input.status)
-            : undefined;
-          const [items, [{ total }]] = await Promise.all([
-            db
-              .select()
-              .from(erpSyncLog)
-              .where(where)
-              .orderBy(desc(erpSyncLog.createdAt))
-              .limit(input.limit)
-              .offset(offset),
-            db.select({ total: count() }).from(erpSyncLog).where(where),
-          ]);
-          return { items, total };
-        } catch (error) {
-          if (error instanceof TRPCError) throw error;
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message:
-              error instanceof Error ? error.message : "Internal server error",
-          });
-        }
-      }),
-    retrySync: adminProcedure
-      .input(z.object({ id: z.number() }))
-      .mutation(async ({ input }) => {
-        try {
-          const db = (await getDb())!;
-          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR" });
-          const [entry] = await db
-            .update(erpSyncLog)
-            .set({ status: "pending", errorMessage: null })
-            .where(eq(erpSyncLog.id, input.id))
-            .returning();
-          return entry;
-        } catch (error) {
-          if (error instanceof TRPCError) throw error;
-          throw new TRPCError({
-            code: "INTERNAL_SERVER_ERROR",
-            message:
-              error instanceof Error ? error.message : "Internal server error",
-          });
-        }
-      }),
-  }),
+  // 2026-11-29 (DECON): management.erp sync-log sub-router removed with the
+  // erp vertical (decon-audit REMOVE class; erpSyncLog table dropped).
 
   // ── Email Queue CRUD ────────────────────────────────────────────────
   emailQueue: router({

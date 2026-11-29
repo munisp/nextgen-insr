@@ -199,12 +199,6 @@ export const tenantStatusEnum = pgEnum("tenant_status", [
   "suspended",
   "churned",
 ]);
-export const erpSyncStatusEnum = pgEnum("erp_sync_status", [
-  "pending",
-  "synced",
-  "failed",
-  "skipped",
-]);
 export const adStatusEnum = pgEnum("ad_status", [
   "draft",
   "active",
@@ -217,15 +211,6 @@ export const vatRateTypeEnum = pgEnum("vat_rate_type", [
   "standard",
   "zero",
   "exempt",
-]);
-export const erpTypeEnum = pgEnum("erp_type", [
-  "odoo",
-  "sap",
-  "netsuite",
-  "quickbooks",
-  "sage",
-  "dynamics365",
-  "custom",
 ]);
 export const mqttQosEnum = pgEnum("mqtt_qos", ["0", "1", "2"]);
 // P3-A: Merchant portal
@@ -1518,36 +1503,6 @@ export const tenants = pgTable(
 export type Tenant = typeof tenants.$inferSelect;
 export type InsertTenant = typeof tenants.$inferInsert;
 
-// ─── ERP Sync Log ─────────────────────────────────────────────────────────────
-export const erpSyncLog = pgTable(
-  "erp_sync_log",
-  {
-    id: serial("id").primaryKey(),
-    entityType: varchar("entityType", { length: 64 }).notNull(),
-    entityId: varchar("entityId", { length: 64 }).notNull(),
-    erpDocType: varchar("erpDocType", { length: 64 }),
-    erpDocName: varchar("erpDocName", { length: 128 }),
-    status: erpSyncStatusEnum("status").default("pending").notNull(),
-    errorMessage: text("errorMessage"),
-    payload: json("payload"),
-    syncedAt: timestamp("syncedAt"),
-    retryCount: integer("retryCount").default(0).notNull(),
-    maxRetries: integer("maxRetries").default(5).notNull(),
-    nextRetryAt: timestamp("nextRetryAt"),
-    createdAt: timestamp("createdAt").defaultNow().notNull(),
-  },
-  t => ({
-    statusNextRetryIdx: index("erp_status_nextRetry_idx").on(
-      t.status,
-      t.nextRetryAt
-    ),
-    entityTypeIdx: index("erp_entityType_idx").on(t.entityType),
-  })
-);
-
-export type ErpSyncLog = typeof erpSyncLog.$inferSelect;
-
-
 // ─── VAT Records ──────────────────────────────────────────────────────────────
 export const vatRecords = pgTable(
   "vat_records",
@@ -1578,40 +1533,11 @@ export const vatRecords = pgTable(
 
 export type VatRecord = typeof vatRecords.$inferSelect;
 
-// ─── ERP Configuration ────────────────────────────────────────────────────────
-export const erpConfig = pgTable(
-  "erp_config",
-  {
-    id: serial("id").primaryKey(),
-    erpType: erpTypeEnum("erpType").default("odoo").notNull(),
-    name: varchar("name", { length: 128 }).notNull().default("Default ERP"),
-    baseUrl: text("baseUrl").notNull().default(""),
-    apiKey: text("apiKey").default(""),
-    username: varchar("username", { length: 128 }).default(""),
-    database: varchar("database", { length: 128 }).default(""),
-    fieldMappings: json("fieldMappings")
-      .$type<Record<string, string>>()
-      .default({}),
-    syncEnabled: boolean("syncEnabled").default(false).notNull(),
-    syncIntervalMinutes: integer("syncIntervalMinutes").default(60).notNull(),
-    syncTransactions: boolean("syncTransactions").default(true).notNull(),
-    syncAgents: boolean("syncAgents").default(false).notNull(),
-    syncInventory: boolean("syncInventory").default(false).notNull(),
-    lastSyncAt: timestamp("lastSyncAt"),
-    lastSyncStatus: varchar("lastSyncStatus", { length: 32 }).default("never"),
-    lastSyncError: text("lastSyncError"),
-    lastSyncCount: integer("lastSyncCount").default(0),
-    createdAt: timestamp("createdAt").defaultNow().notNull(),
-    updatedAt: timestamp("updatedAt").defaultNow().notNull(),
-  },
-  t => ({
-    ec_erpType_idx2: index("ec_erpType_idx2").on(t.erpType),
-    ec_erpType_idx: index("ec_erpType_idx").on(t.erpType),
-  })
-);
-
-export type ErpConfig = typeof erpConfig.$inferSelect;
-export type ErpConfigInsert = typeof erpConfig.$inferInsert;
+// 2026-11-29 (DECON): erpSyncLog + erpConfig tables and erp_sync_status /
+// erp_type enums REMOVED — non-insurance ERP vertical (decon-audit REMOVE
+// class; erp router deleted the same wave). Production drop DDL:
+// drizzle/0097_decon_drop_erp_vertical.sql. Shared tables (transactions,
+// audit_log, agents, payee_directory) are untouched.
 
 // ─── MQTT Bridge Configuration ────────────────────────────────────────────────
 export const mqttBridgeConfig = pgTable(

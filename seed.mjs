@@ -1291,16 +1291,10 @@ async function seed() {
         [2, "notifications.push",     1, 44102, "FCM 503 Service Unavailable",        2, J({ notificationId: 2, demo: true }),  "pending", daysAgo(1)],
       ]);
 
-    // ── 85. ERP & MQTT Integrations ───────────────────────────────────────────
-    await ins(client, "erp_config",
-      ["id", "erpType", "name", "baseUrl", "syncEnabled", "syncIntervalMinutes", "syncTransactions", "syncAgents", "lastSyncAt", "lastSyncStatus", "createdAt", "updatedAt"],
-      [[1, "custom", "Demo ERPNext", "http://erpnext:8000", true, 15, true, true, daysAgo(1), "success", daysAgo(60), now()]]);
-    await ins(client, "erp_sync_log",
-      ["id", "entityType", "entityId", "erpDocType", "erpDocName", "status", "syncedAt", "retryCount", "createdAt"],
-      [
-        [1, "transaction", "TXN-SEED-0001", "Sales Invoice", "SINV-DEMO-0001", "synced", daysAgo(1), 0, daysAgo(1)],
-        [2, "agent",       "AGT001",        "Employee",      "EMP-DEMO-0001",  "synced", daysAgo(20), 0, daysAgo(20)],
-      ]);
+    // ── 85. MQTT Integrations ─────────────────────────────────────────────
+    // 2026-11-29 (DECON): erp_config + erp_sync_log seed rows removed — the
+    // tables were dropped with the non-insurance erp vertical (schema.ts
+    // DECON note; drizzle/0097_decon_drop_erp_vertical.sql).
     await ins(client, "mqtt_bridge_config",
       ["id", "name", "brokerUrl", "port", "useTls", "clientId", "topicMappings", "qos", "enabled", "lastTestAt", "lastTestStatus", "createdAt", "updatedAt"],
       [[1, "POS Shell Bridge (demo)", "mqtt://mqtt-broker", 1883, false, "pos-shell-bridge", J({ "pos/transactions": "transactions", "pos/alerts": "alerts" }), "1", true, daysAgo(1), "success", daysAgo(30), now()]]);

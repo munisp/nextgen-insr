@@ -1,3 +1,8 @@
+> **2026-11-29 (DECON):** bill/airtime rails were REMOVED (non-insurance
+> verticals). The "~80% coverage" statement below is historical; the
+> surviving rail is momo cash-in, whose identifier GAP noted below still
+> stands.
+
 # Data Readiness Inventory (W11-B5)
 
 **Honest baseline.** Coverage percentages are estimates from reading the

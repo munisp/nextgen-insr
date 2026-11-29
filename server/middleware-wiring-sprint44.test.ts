@@ -28,23 +28,23 @@ const ROUTERS_DIR = path.join(__dirname, "routers");
 // deleted when the router was remediated to session-scoped identity +
 // success-only balance derivation. Its honest contract is asserted in the
 // dedicated describe block below.
+// 2026-11-29 (DECON): loanDisbursement, remittance,
+// crossBorderRemittanceHub, smartContractPayment, taxCollection removed from
+// this list — routers deleted as non-insurance verticals (decon-audit
+// REMOVE class). File is quarantined (vitest.config exclude); list kept
+// consistent for re-enablement.
 const SPRINT_44_ROUTERS = [
   "premiumTopUp",
-  "loanDisbursement",
   "merchantPayments",
   "mobileMoney",
-  "remittance",
-  "crossBorderRemittanceHub",
   "dynamicFeeCalculator",
   "transactionReversalManager",
   "multiChannelPaymentOrch",
-  "smartContractPayment",
   "paymentGatewayRouter",
   "settlementBatchProcessor",
   "settlementNettingEngine",
   "settlementReconciliation",
   "merchantSettlementDashboard",
-  "taxCollection",
   "pensionCollection",
   "savingsProducts",
   "partnerRevenueSharing",

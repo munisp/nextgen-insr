@@ -17,8 +17,8 @@ resources:
   - services/communication-service.yaml
   - services/payment-service.yaml
   - services/geospatial-service.yaml
-  - services/telco-integration.yaml
-  - services/erpnext-integration.yaml
+  # 2026-11-29 (DECON): telco-integration + erpnext-integration services
+  # removed — modules deleted (non-insurance verticals).
   - services/openimis-integration.yaml
   - services/etherisc-integration.yaml
   - services/broker-api.yaml

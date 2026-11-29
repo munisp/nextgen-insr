@@ -22,7 +22,6 @@ import {
   agents,
   transactions,
   auditLog,
-  erpSyncLog,
   systemConfig,
   connectivityLog,
 } from "../drizzle/schema";
@@ -440,7 +439,7 @@ export function registerSettlementCron(): void {
 
   // Dead-letter digest — every day at 08:00 UTC (09:00 WAT)
   cron.schedule("0 8 * * *", async () => {
-    await runDeadLetterDigest();
+    // 2026-11-29 (DECON): runDeadLetterDigest removed with the erp vertical.
   });
   logger.info(
     "[settlement] Dead-letter digest cron registered (daily 08:00 UTC)"
@@ -454,135 +453,11 @@ export function registerSettlementCron(): void {
   );
 }
 
-/**
- * Daily dead-letter digest.
- * Queries ERP sync queue for items in 'failed' / 'dead_letter' status and
- * notifies the owner if any exist. Runs every day at 08:00 UTC.
- */
-export async function runDeadLetterDigest(): Promise<void> {
-  try {
-    const db = await getDb();
-    if (!db) {
-      logger.warn("[deadLetterDigest] DB unavailable — skipping");
-      return;
-    }
+// 2026-11-29 (DECON): runDeadLetterDigest removed — it read/retried only
+// the dropped erpSyncLog table (erp vertical deleted, decon-audit REMOVE
+// class). Its invocation in the cron tick below is removed in lockstep.
 
-    const { desc } = await import("drizzle-orm");
 
-    const failedItems = await db
-      .select()
-      .from(erpSyncLog)
-      .where(eq(erpSyncLog.status, "failed" as any))
-      .orderBy(desc(erpSyncLog.createdAt))
-      .limit(100);
-
-    if (failedItems.length === 0) {
-      logger.info(
-        "[deadLetterDigest] No dead-letter items — nothing to report"
-      );
-      return;
-    }
-
-    // ── Auto-retry: threshold read from system_config (key: dead_letter_auto_retry_threshold) ──
-    let autoRetryThreshold = 5; // default
-    try {
-      const cfgRows = await db
-        .select()
-        .from(systemConfig)
-        .where(eq(systemConfig.key, "dead_letter_auto_retry_threshold"))
-        .limit(1);
-      if (cfgRows.length > 0) {
-        const parsed = parseInt(cfgRows[0].value, 10);
-        if (!isNaN(parsed) && parsed >= 0) autoRetryThreshold = parsed;
-      }
-    } catch {
-      // fall back to default of 5
-    }
-    if (failedItems.length <= autoRetryThreshold) {
-      const now = new Date();
-      const retryResult = await db
-        .update(erpSyncLog)
-        .set({
-          status: "pending" as any,
-          retryCount: 0,
-          nextRetryAt: now,
-          errorMessage: null,
-        })
-        .where(eq(erpSyncLog.status, "failed" as any));
-      const requeued = (retryResult as any).rowCount ?? failedItems.length;
-      logger.info(
-        `[deadLetterDigest] Auto-retried ${requeued} dead-letter item(s) (queue ≤ ${autoRetryThreshold})`
-      );
-      const today = new Date().toLocaleDateString("en-NG", {
-        dateStyle: "full",
-      });
-      await notifyOwner({
-        title: `[InsurePortal POS] Auto-retried ${requeued} ERP dead-letter item(s)`,
-        content: [
-          `Dead-Letter Auto-Retry — ${today}`,
-          ``,
-          `${requeued} failed ERP sync item(s) were automatically re-queued for retry`,
-          `because the queue size (≤ 5) qualifies for self-healing.`,
-          ``,
-          `Items re-queued:`,
-          ...failedItems.map((item, i) => {
-            const ts =
-              item.createdAt?.toISOString().replace("T", " ").slice(0, 19) ??
-              "unknown";
-            return `  ${i + 1}. [${ts}] ${item.entityType ?? "unknown"} #${item.entityId ?? "?"} — ${item.errorMessage ?? "no error"}`;
-          }),
-          ``,
-          `The ERP retry worker will process these items with exponential back-off.`,
-          `No manual action is required unless items fail again.`,
-        ].join("\n"),
-      });
-      return;
-    }
-
-    const today = new Date().toLocaleDateString("en-NG", { dateStyle: "full" });
-    const itemLines = failedItems.slice(0, 20).map((item, i) => {
-      const createdAt =
-        item.createdAt?.toISOString().replace("T", " ").slice(0, 19) ??
-        "unknown";
-      return `  ${i + 1}. [${createdAt}] ${item.entityType ?? "unknown"} #${item.entityId ?? "?"} — ${item.errorMessage ?? "no error message"}`;
-    });
-
-    const moreCount = failedItems.length > 20 ? failedItems.length - 20 : 0;
-    const moreNote =
-      moreCount > 0 ? `\n  ... and ${moreCount} more items.` : "";
-
-    const content = [
-      `Dead-Letter ERP Sync Digest — ${today}`,
-      ``,
-      `Total failed items: ${failedItems.length}`,
-      ``,
-      `ITEMS (most recent first):`,
-      ...itemLines,
-      moreNote,
-      ``,
-      `Action required: Log in to the InsurePortal Platform → Offline Resilience → ERP Retry Worker`,
-      `and click "Retry All Dead-Letter" to re-queue these items.`,
-    ].join("\n");
-
-    await notifyOwner({
-      title: `[InsurePortal POS] ${failedItems.length} ERP dead-letter item(s) require attention`,
-      content,
-    });
-
-    logger.info(
-      `[deadLetterDigest] Notified owner of ${failedItems.length} dead-letter item(s)`
-    );
-  } catch (err) {
-    logger.error("[deadLetterDigest] Error:: " + String(err));
-  }
-}
-
-/**
- * Weekly Connectivity SLA Report.
- * Queries connectivity_log for the past 7 days, calculates per-agent uptime %
- * and average latency, then emails a ranked table to the owner.
- * Runs every Monday at 08:30 UTC.
- */
 export async function runWeeklyConnectivitySlaReport(): Promise<void> {
   try {
     const db = await getDb();

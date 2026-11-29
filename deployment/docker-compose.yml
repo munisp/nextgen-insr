@@ -11,7 +11,8 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-insurance}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-insurance_password}
-      POSTGRES_MULTIPLE_DATABASES: customer_portal,telco_service,fraud_database
+      # 2026-11-29 (DECON): telco_service dropped (module deleted).
+      POSTGRES_MULTIPLE_DATABASES: customer_portal,fraud_database
     ports:
       - "5432:5432"
     volumes:
@@ -44,33 +45,8 @@ services:
   # retired in favour of the monolith member portal (/member/*, W7-B1..B10).
   # See docs/CUSTOMER_PORTAL_RETIREMENT.md.
 
-  # ============================================
-  # TELCO DATA INTEGRATION SERVICE
-  # ============================================
-  
-  telco-service:
-    build:
-      context: ../telco-data-integration-service
-      dockerfile: Dockerfile
-    container_name: telco-service
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-insurance}:${POSTGRES_PASSWORD:-insurance_password}@postgres:5432/telco_service
-      MTN_API_URL: ${MTN_API_URL}
-      MTN_API_KEY: ${MTN_API_KEY}
-      AIRTEL_API_URL: ${AIRTEL_API_URL}
-      AIRTEL_API_KEY: ${AIRTEL_API_KEY}
-      GLO_API_URL: ${GLO_API_URL}
-      GLO_API_KEY: ${GLO_API_KEY}
-      NINEMOBILE_API_URL: ${NINEMOBILE_API_URL}
-      NINEMOBILE_API_KEY: ${NINEMOBILE_API_KEY}
-    ports:
-      - "8010:8010"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - insurance-network
-    restart: unless-stopped
+  # 2026-11-29 (DECON): telco-service removed — telco-data-integration-service
+  # module deleted (non-insurance vertical). fraud-database + nginx retained.
 
   # ============================================
   # CROSS-COMPANY FRAUD DATABASE
@@ -108,8 +84,8 @@ services:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/ssl:/etc/nginx/ssl:ro
     # 2026-10-03 (W7-B11): customer-portal removed from depends_on (service retired).
+    # 2026-11-29 (DECON): telco-service dependency removed.
     depends_on:
-      - telco-service
       - fraud-database
     networks:
       - insurance-network

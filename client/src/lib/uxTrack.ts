@@ -51,17 +51,10 @@ export const UX_EVENT_KINDS = [
   "intent_parsed",
   "prefill_applied",
   "clarify_shown",
-  // 2026-10-25 (W11-B4c-2): bill-scan intake funnel events (ScanBillButton,
-  // flow "bill_scan"). CLIENT-side vocabulary ahead of the server — the
-  // server zod enum does NOT accept these yet, so they are dropped
-  // fail-silently at the enqueue boundary (isServerAcceptedKind), exactly
-  // the pre-B4c-1 omnibox pattern. The server already records its own
-  // privacy-minimal bill_scan telemetry row per attempt
-  // (memberBillScan.ts recordOutcome), so no funnel data is lost. WHEN the
-  // server enum accepts them: add them to SERVER_ACCEPTED_KINDS below.
-  "scan_started",
-  "scan_succeeded",
-  "scan_failed",
+  // 2026-11-29 (DECON): the W11-B4c-2 bill-scan funnel kinds (scan_started/
+  // scan_succeeded/scan_failed) removed with ScanBillButton/memberBillScan
+  // (non-insurance bill vertical, decon-audit REMOVE class). They were
+  // never server-accepted, so nothing server-side changes.
 ] as const;
 export type UxEventKind = (typeof UX_EVENT_KINDS)[number];
 
@@ -73,7 +66,8 @@ export type UxEventKind = (typeof UX_EVENT_KINDS)[number];
 // normal queue/flush path — the old "excludes them / dropped at the
 // enqueue boundary" behavior applied only pre-B4c-1. The _AllListedKinds-
 // AreServerAccepted tripwire below proves every listed kind is inside the
-// server's enum. The W11-B4c-2 scan_* kinds are NOT yet server-accepted
+// server's enum. (2026-11-29 DECON: the W11-B4c-2 scan_* kinds are gone
+// with the bill vertical; nothing remains unlisted.) The pre-DECON text:
 // and stay unlisted (dropped fail-silently at enqueue) until a server
 // batch extends the enum.
 type TrackMutationInput = Parameters<
@@ -207,7 +201,7 @@ export function trackEvent(
 ): void {
   try {
     // Explicit, typed drop at the ENQUEUE boundary for kinds the server's
-    // zod enum does not accept yet (today: only the W11-B4c-2 scan_*
+    // zod enum does not accept yet (pre-DECON this was the W11-B4c-2 scan_*
     // kinds — the omnibox kinds are accepted since B4c-1 / PR #304,
     // 2026-10-25). A dropped event is never queued — an undeliverable
     // event would otherwise be requeued forever and poison the batch for
