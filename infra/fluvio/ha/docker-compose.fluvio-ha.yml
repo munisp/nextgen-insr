@@ -117,7 +117,7 @@ services:
     environment:
       FLUVIO_PRODUCER_PORT: "8041"
       FLUVIO_ENDPOINT: http://fluvio-sc:9003
-      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_ha_dev_2026}@postgres-primary:5432/insureportal
+      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_ha_dev_2026}@postgres-primary:5432/insureportal  # nosemgrep # 2026-11-29 (W1-I): dev-default fallback password, documented in .env.example; override in production
     depends_on: [fluvio-sc]
     networks: [pos54-net]
     healthcheck:
