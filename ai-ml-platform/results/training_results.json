@@ -1,19 +1,32 @@
 {
-  "total_time_s": 205.58,
-  "pytorch_version": "2.12.0+cu130",
+  "run": "w2b_retrain_core_models",
+  "date_utc": "2026-11-29T18:46:35.664838+00:00",
+  "seed": 42,
+  "pytorch_version": "2.8.0+cu128",
   "device": "cpu",
+  "hardware": "AMD EPYC, 2 torch threads, 3.8GB RAM, CPU-only",
   "models": {
     "fraud_detection": {
-      "best_auc": 1.0,
-      "best_f1": 1.0,
-      "best_epoch": 31,
-      "total_time_s": 71.02071046829224
+      "test_auc": 0.8284,
+      "best_val_auc": 0.8109,
+      "best_f1": 0.1552,
+      "best_epoch": 8,
+      "linear_probe_cv_auc": 0.8109,
+      "n_rows": 50000,
+      "base_rate": 0.0793,
+      "total_time_s": 16.01,
+      "onnx": "exported"
     },
     "churn_prediction": {
-      "best_auc": 1.0,
-      "best_f1": 1.0,
-      "best_epoch": 28,
-      "total_time_s": 36.4430365562439
+      "test_auc": 0.8284,
+      "best_val_auc": 0.8266,
+      "best_f1": 0.3942,
+      "best_epoch": 13,
+      "linear_probe_cv_auc": 0.8289,
+      "n_rows": 40000,
+      "base_rate": 0.1499,
+      "total_time_s": 14.87,
+      "onnx": "exported"
     },
     "claims_adjudication": {
       "best_f1": 0.4810586483810545,
@@ -21,7 +34,14 @@
       "total_time_s": 16.742117643356323
     },
     "credit_scoring": {
-      "best_auc": 0.5562
+      "test_auc": 0.8162,
+      "best_val_auc": 0.8092,
+      "best_epoch": 9,
+      "linear_probe_cv_auc": 0.8169,
+      "n_rows": 35000,
+      "base_rate": 0.0988,
+      "total_time_s": 6.05,
+      "onnx": "exported"
     },
     "anomaly_detection": {
       "best_val_loss": 0.2738000825047493,
@@ -40,6 +60,278 @@
       "total_time_s": 10.04
     }
   },
+  "w2b_run": {
+    "run": "w2b_retrain_core_models",
+    "date_utc": "2026-11-29T18:46:35.664838+00:00",
+    "seed": 42,
+    "torch_version": "2.8.0+cu128",
+    "python_version": "3.12.12",
+    "device": "cpu",
+    "hardware": "AMD EPYC, 2 torch threads, 3.8GB RAM, CPU-only",
+    "data": {
+      "fraud_detection": {
+        "rows": 50000,
+        "seed": 42,
+        "fraud_rate": 0.0793
+      },
+      "churn_prediction": {
+        "rows": 40000,
+        "seed": 43,
+        "churn_rate": 0.1499
+      },
+      "credit_scoring": {
+        "rows": 35000,
+        "seed": 45,
+        "default_rate": 0.0988
+      }
+    },
+    "models": {
+      "fraud_detection": {
+        "test_auc": 0.8284,
+        "best_val_auc": 0.8109,
+        "best_f1": 0.1552,
+        "best_epoch": 8,
+        "linear_probe_cv_auc": 0.8109,
+        "n_rows": 50000,
+        "base_rate": 0.0793,
+        "total_time_s": 16.01,
+        "onnx": "exported"
+      },
+      "churn_prediction": {
+        "test_auc": 0.8284,
+        "best_val_auc": 0.8266,
+        "best_f1": 0.3942,
+        "best_epoch": 13,
+        "linear_probe_cv_auc": 0.8289,
+        "n_rows": 40000,
+        "base_rate": 0.1499,
+        "total_time_s": 14.87,
+        "onnx": "exported"
+      },
+      "credit_scoring": {
+        "test_auc": 0.8162,
+        "best_val_auc": 0.8092,
+        "best_epoch": 9,
+        "linear_probe_cv_auc": 0.8169,
+        "n_rows": 35000,
+        "base_rate": 0.0988,
+        "total_time_s": 6.05,
+        "onnx": "exported"
+      }
+    },
+    "notes": [
+      "AUC values are measured on the held-out TEST split (never used for model selection); best_val_auc kept for continuity with the old results format.",
+      "linear_probe_cv_auc = 3-fold CV logistic regression AUC; values well below 0.98 evidence that labels are NOT linearly separable.",
+      "claims_adjudication/anomaly_detection/gnn_fraud/mcmc_risk weights were NOT retrained in this run (generators unchanged); their entries below are carried over from the previous run."
+    ],
+    "previous_run": {
+      "run": "w2b_retrain_core_models",
+      "date_utc": "2026-11-29T18:40:56.269846+00:00",
+      "seed": 42,
+      "pytorch_version": "2.8.0+cu128",
+      "device": "cpu",
+      "hardware": "AMD EPYC, 2 torch threads, 3.8GB RAM, CPU-only",
+      "models": {
+        "fraud_detection": {
+          "test_auc": 0.8284,
+          "best_val_auc": 0.8109,
+          "best_f1": 0.1552,
+          "best_epoch": 8,
+          "linear_probe_cv_auc": 0.8109,
+          "n_rows": 50000,
+          "base_rate": 0.0793,
+          "total_time_s": 16.33,
+          "onnx": "exported"
+        },
+        "churn_prediction": {
+          "test_auc": 0.8284,
+          "best_val_auc": 0.8266,
+          "best_f1": 0.3942,
+          "best_epoch": 13,
+          "linear_probe_cv_auc": 0.8289,
+          "n_rows": 40000,
+          "base_rate": 0.1499,
+          "total_time_s": 15.28,
+          "onnx": "exported"
+        },
+        "claims_adjudication": {
+          "best_f1": 0.4810586483810545,
+          "best_epoch": 16,
+          "total_time_s": 16.742117643356323
+        },
+        "credit_scoring": {
+          "test_auc": 0.8162,
+          "best_val_auc": 0.8092,
+          "best_epoch": 9,
+          "linear_probe_cv_auc": 0.8169,
+          "n_rows": 35000,
+          "base_rate": 0.0988,
+          "total_time_s": 6.18,
+          "onnx": "exported"
+        },
+        "anomaly_detection": {
+          "best_val_loss": 0.2738000825047493,
+          "total_time_s": 25.66755223274231
+        },
+        "gnn_fraud": {
+          "test_auc": 0.9986,
+          "test_f1": 0.875,
+          "test_accuracy": 0.9958,
+          "total_time_s": 11.98
+        },
+        "mcmc_risk": {
+          "n_products": 16,
+          "portfolio_mean_loss_rate": 0.212273,
+          "portfolio_var_99": 0.392672,
+          "total_time_s": 10.04
+        }
+      },
+      "w2b_run": {
+        "run": "w2b_retrain_core_models",
+        "date_utc": "2026-11-29T18:40:56.269846+00:00",
+        "seed": 42,
+        "torch_version": "2.8.0+cu128",
+        "python_version": "3.12.12",
+        "device": "cpu",
+        "hardware": "AMD EPYC, 2 torch threads, 3.8GB RAM, CPU-only",
+        "data": {
+          "fraud_detection": {
+            "rows": 50000,
+            "seed": 42,
+            "fraud_rate": 0.0793
+          },
+          "churn_prediction": {
+            "rows": 40000,
+            "seed": 43,
+            "churn_rate": 0.1499
+          },
+          "credit_scoring": {
+            "rows": 35000,
+            "seed": 45,
+            "default_rate": 0.0988
+          }
+        },
+        "models": {
+          "fraud_detection": {
+            "test_auc": 0.8284,
+            "best_val_auc": 0.8109,
+            "best_f1": 0.1552,
+            "best_epoch": 8,
+            "linear_probe_cv_auc": 0.8109,
+            "n_rows": 50000,
+            "base_rate": 0.0793,
+            "total_time_s": 16.33,
+            "onnx": "exported"
+          },
+          "churn_prediction": {
+            "test_auc": 0.8284,
+            "best_val_auc": 0.8266,
+            "best_f1": 0.3942,
+            "best_epoch": 13,
+            "linear_probe_cv_auc": 0.8289,
+            "n_rows": 40000,
+            "base_rate": 0.1499,
+            "total_time_s": 15.28,
+            "onnx": "exported"
+          },
+          "credit_scoring": {
+            "test_auc": 0.8162,
+            "best_val_auc": 0.8092,
+            "best_epoch": 9,
+            "linear_probe_cv_auc": 0.8169,
+            "n_rows": 35000,
+            "base_rate": 0.0988,
+            "total_time_s": 6.18,
+            "onnx": "exported"
+          }
+        },
+        "notes": [
+          "AUC values are measured on the held-out TEST split (never used for model selection); best_val_auc kept for continuity with the old results format.",
+          "linear_probe_cv_auc = 3-fold CV logistic regression AUC; values well below 0.98 evidence that labels are NOT linearly separable.",
+          "claims_adjudication/anomaly_detection/gnn_fraud/mcmc_risk weights were NOT retrained in this run (generators unchanged); their entries below are carried over from the previous run."
+        ],
+        "previous_run": {
+          "total_time_s": 205.58,
+          "pytorch_version": "2.12.0+cu130",
+          "device": "cpu",
+          "models": {
+            "fraud_detection": {
+              "best_auc": 1.0,
+              "best_f1": 1.0,
+              "best_epoch": 31,
+              "total_time_s": 71.02071046829224
+            },
+            "churn_prediction": {
+              "best_auc": 1.0,
+              "best_f1": 1.0,
+              "best_epoch": 28,
+              "total_time_s": 36.4430365562439
+            },
+            "claims_adjudication": {
+              "best_f1": 0.4810586483810545,
+              "best_epoch": 16,
+              "total_time_s": 16.742117643356323
+            },
+            "credit_scoring": {
+              "best_auc": 0.5562
+            },
+            "anomaly_detection": {
+              "best_val_loss": 0.2738000825047493,
+              "total_time_s": 25.66755223274231
+            },
+            "gnn_fraud": {
+              "test_auc": 0.9986,
+              "test_f1": 0.875,
+              "test_accuracy": 0.9958,
+              "total_time_s": 11.98
+            },
+            "mcmc_risk": {
+              "n_products": 16,
+              "portfolio_mean_loss_rate": 0.212273,
+              "portfolio_var_99": 0.392672,
+              "total_time_s": 10.04
+            }
+          },
+          "weight_files": {
+            "anomaly_detection.pt": 0.04,
+            "churn_prediction.pt": 0.26,
+            "claims_adjudication.pt": 0.17,
+            "credit_scoring.pt": 0.16,
+            "fraud_detection.pt": 0.5,
+            "fraud_gnn.pt": 0.12
+          },
+          "data_files": {
+            "anomaly_detection.parquet": 2.89,
+            "churn_prediction.parquet": 1.04,
+            "claims_adjudication.parquet": 1.43,
+            "credit_scoring.parquet": 1.91,
+            "fraud_detection.parquet": 2.74,
+            "graph_edges.parquet": 0.44,
+            "graph_nodes.parquet": 0.48,
+            "risk_actuarial.parquet": 0.85
+          }
+        }
+      },
+      "weight_files": {
+        "anomaly_detection.pt": 0.04,
+        "churn_prediction.pt": 0.26,
+        "claims_adjudication.pt": 0.17,
+        "credit_scoring.pt": 0.16,
+        "fraud_detection.pt": 0.5,
+        "fraud_gnn.pt": 0.12
+      },
+      "data_files": {
+        "anomaly_detection.parquet": 2.89,
+        "churn_prediction.parquet": 1.11,
+        "claims_adjudication.parquet": 1.43,
+        "credit_scoring.parquet": 2.04,
+        "fraud_detection.parquet": 3.53,
+        "graph_edges.parquet": 0.44,
+        "graph_nodes.parquet": 0.48,
+        "risk_actuarial.parquet": 0.85
+      }
+    }
+  },
   "weight_files": {
     "anomaly_detection.pt": 0.04,
     "churn_prediction.pt": 0.26,
@@ -50,10 +342,10 @@
   },
   "data_files": {
     "anomaly_detection.parquet": 2.89,
-    "churn_prediction.parquet": 1.04,
+    "churn_prediction.parquet": 1.11,
     "claims_adjudication.parquet": 1.43,
-    "credit_scoring.parquet": 1.91,
-    "fraud_detection.parquet": 2.74,
+    "credit_scoring.parquet": 2.04,
+    "fraud_detection.parquet": 3.53,
     "graph_edges.parquet": 0.44,
     "graph_nodes.parquet": 0.48,
     "risk_actuarial.parquet": 0.85
