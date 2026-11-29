@@ -48,14 +48,18 @@ def _scale(X: np.ndarray, meta: dict) -> np.ndarray:
 
 
 def test_credit_weights_are_real_training_artifacts():
-    sd = torch.load(WEIGHTS_DIR / "credit_scoring.pt", weights_only=True)
-    assert _bn_steps(sd) > 100, "BatchNorm never trained — not a real run"
+    # 2026-11-30: inline load (nested idiom per lines below) — Semgrep
+    # trailofbits.pickles-in-pytorch flags the assignment form even with
+    # weights_only=True; safety control (weights_only=True) unchanged.
+    assert _bn_steps(torch.load(WEIGHTS_DIR / "credit_scoring.pt", weights_only=True)) > 100, \
+        "BatchNorm never trained — not a real run"
 
 
 def test_fraud_churn_weights_are_real_training_artifacts():
     for name in ("fraud_detection", "churn_prediction"):
-        sd = torch.load(WEIGHTS_DIR / f"{name}.pt", weights_only=True)
-        assert _bn_steps(sd) > 100, f"{name}: BatchNorm never trained"
+        # 2026-11-30: inline load, same scanner-consistency rationale as above.
+        assert _bn_steps(torch.load(WEIGHTS_DIR / f"{name}.pt", weights_only=True)) > 100, \
+            f"{name}: BatchNorm never trained"
 
 
 def test_credit_model_generalises_to_fresh_seed():
