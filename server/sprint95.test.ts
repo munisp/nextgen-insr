@@ -143,8 +143,14 @@ describe("Sprint 95: Router Implementation", () => {
   // existed pre-port — extensions, not additions.) Honest-count drift, not
   // a weakening: 499 + 7 = 506, measured via
   // ls server/routers/*.ts | grep -v .test.
-  it("should have 506 router files", () => {
-    expect(routerFiles.length).toBe(506);
+  // 2026-11-29 (C6 port, closes T-C5-1): +3 new router files from the
+  // W34-D actuary port — actuary.ts, actuaryAdmin.ts, actuaryRoleGuard.ts
+  // (the guard module is a non-test .ts in server/routers/ and IS in this
+  // gate's readdir scope). Honest-count drift, not a weakening:
+  // 506 + 3 = 509, measured via
+  // ls server/routers/*.ts | grep -v '\.test\.' | wc -l.
+  it("should have 509 router files", () => {
+    expect(routerFiles.length).toBe(509);
   });
 
   it("should have zero empty routers (router({}))", () => {
@@ -169,7 +175,16 @@ describe("Sprint 95: Router Implementation", () => {
         // (JWT + role=admin + Permify, server/_core/trpc.ts). auditCompliance.ts
         // is fully implemented with 3 adminProcedure endpoints and was
         // false-flagged by the substring-only detection.
-        !content.includes("adminProcedure")
+        !content.includes("adminProcedure") &&
+        // 2026-11-29 (C6 port, closes T-C5-1): actuaryAdminProcedure is a
+        // real procedure type — protectedProcedure + fail-closed Permify
+        // actuary_admin gate (server/routers/actuaryRoleGuard.ts). The
+        // capital-A camelCase ("actuaryAdminProcedure") does not contain
+        // the lowercase substring "adminProcedure", so the C6-ported
+        // actuaryAdmin.ts (4 mutations, all behind the gate) was
+        // false-flagged by this substring-only detection — same F-12
+        // precedent as adminProcedure above.
+        !content.includes("actuaryAdminProcedure")
       ) {
         routersWithoutProcedures.push(file);
       }

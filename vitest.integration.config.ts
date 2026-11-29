@@ -37,7 +37,13 @@ export default defineConfig({
     // file). The isolated config gives each ported file a fresh fork.
     // 2026-11-28 (T-C3-4): tc34LoyaltyTransactions follows the same per-suite
     // PGlite respawn harness and is excluded here for the same reason.
+    // 2026-11-29 (T-C5-1/C6): actuaryMigration follows the same per-suite
+    // PGlite respawn harness (own spawned instance + real migration apply +
+    // pool end in afterAll) and is excluded here for the same reason; the
+    // shared-exclude ≡ isolated-include invariant is maintained 12↔12
+    // (measured by diffing the two lists — identical sets).
     exclude: [
+      "tests/integration/actuaryMigration.integration.test.ts",
       "tests/integration/commissionApproveK.integration.test.ts",
       "tests/integration/disputeResolutionW31.integration.test.ts",
       "tests/integration/merchantPayoutH2.integration.test.ts",
