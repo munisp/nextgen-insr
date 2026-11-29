@@ -9,54 +9,47 @@
  *
  * SCOPE (fail-closed, honesty boundary). The parser maps text onto flows
  * that correspond to EXISTING member-safe server mutations only:
- *   - airtime_vend   → memberAirtime.vend    (network, phone, amountNGN)
- *   - bill_pay       → memberBillPayments.pay (billerCode, customerNumber, amountNGN)
+ *   2026-11-29 (DECON): airtime_vend and bill_pay intents REMOVED — the
+ *   airtime/bill verticals are non-insurance (decon-audit REMOVE class;
+ *   routers memberAirtime/memberBillPayments/memberBillScan deleted in the
+ *   same wave). Those phrases now honestly parse to `unsupported`.
  *   - momo_cash_in   → memberMobileMoney.cashIn (provider, amountNGN)
  *   - navigate       → claims file / policy renewal NAVIGATION intent only
  *                      (no payload is fabricated for these — the member is
  *                      routed to the real form).
  *
  * DELIBERATELY UNSUPPORTED (returns status:'unsupported', NEVER guessed):
- *   - data bundles: memberAirtime.vend carries no bundle/plan field — the
- *     rail does not exist, so "buy 1gb data" is refused, not approximated.
+ *   - data bundles: no data-bundle rail exists, so "buy 1gb data" is
+ *     refused, not approximated.
  *   - bank transfers / "send money to my bank": no member-safe bank payout
  *     rail exists.
  *   - momo cash OUT: memberMobileMoney.cashOut is a PENDING provider-debit
  *     request rail with different semantics; the omnibox does not prefill it.
- *   - providers/billers NOT in the server registries (e.g. OPay, PalmPay —
- *     the memberMobileMoney registry is MTN MoMo / Airtel Money / Glo Xtra /
+ *   - providers NOT in the server registry (e.g. OPay, PalmPay — the
+ *     memberMobileMoney registry is MTN MoMo / Airtel Money / Glo Xtra /
  *     9PSB only; memberMobileMoney.ts:104).
  *   - broader Yoruba/Pidgin grammar: only "abeg" (please) is treated as an
  *     ignorable filler word. Anything beyond that is NOT parsed — a half
  *     understood sentence that moves money is worse than a refusal.
  *
- * NEVER GUESSED: amounts, payees, networks. Network inference from phone
- * prefix is FORBIDDEN (Nigerian numbers are ported between networks — an
- * 0814 number may no longer be Glo); the network must be explicit text.
- * Ambiguity (two amounts, two phones, an unrecognised biller) ALWAYS yields
- * status:'clarification' with the specific missing fields, never a pick.
- *   - alphanumeric customer numbers: extractCustomerNumbers matches digit
- *     runs only (meter/smartcard reality); an alphanumeric exam/profile
- *     code → clarification (missing customerNumber), never a truncation.
+ * NEVER GUESSED: amounts, payees, providers. Ambiguity (two amounts, two
+ * provider brands) ALWAYS yields status:'clarification' with the specific
+ * missing fields, never a pick.
  *
  * Amount grammar: ₦ / NGN / naira as a PREFIX marker (₦-as-suffix was
  * removed 2026-10-24 — it swallowed preceding meter digit runs), k / ngn /
  * naira as a suffix (5k = 5000, 2.5k = 2500), strict thousands commas
  * (1,000 / 1,000,000 only). Explicit AND bare candidates are combined; two
  * DISTINCT values → ambiguous clarification, with no precedence pick.
- * Bounds are per-rail and mirror the server routers exactly:
- *   airtime ₦50–₦50,000  (memberAirtime.ts:91-92)
- *   bill    ₦100–₦500,000 (memberBillPayments.ts MIN_AMOUNT/MAX_AMOUNT)
+ * Bounds are per-rail and mirror the server router exactly:
  *   momo    ₦100–₦300,000 (memberMobileMoney.ts:105-106)
+ * (2026-11-29 DECON: airtime/bill bounds removed with the rails.)
  * An out-of-bounds amount is reported as missing:['amount'] (the value is
  * present but not usable) with the offending value kept in partial for the
  * client to display — the router NEVER clamps silently.
  */
 
 // ── Registries (kept in sync with the routers they mirror; dated above) ─────
-
-export const AIRTIME_NETWORKS = ["MTN", "Glo", "Airtel", "9mobile"] as const;
-export type AirtimeNetwork = (typeof AIRTIME_NETWORKS)[number];
 
 export const MOMO_PROVIDERS = [
   "MTN MoMo",
@@ -68,8 +61,7 @@ export type MomoProvider = (typeof MOMO_PROVIDERS)[number];
 
 /** Per-rail naira bounds — copies of the router constants (see header). */
 export const RAIL_BOUNDS = {
-  airtime_vend: { min: 50, max: 50_000 },
-  bill_pay: { min: 100, max: 500_000 },
+  // 2026-11-29 (DECON): airtime_vend/bill_pay bounds removed with the rails.
   momo_cash_in: { min: 100, max: 300_000 },
 } as const;
 
@@ -77,30 +69,16 @@ export const RAIL_BOUNDS = {
 
 export type MemberIntent =
   | {
-      flow: "airtime_vend";
-      network: AirtimeNetwork;
-      phone: string; // normalized 0XXXXXXXXXX
-      amountNGN: number;
-    }
-  | {
-      flow: "bill_pay";
-      billerCode: string; // canonical registry code (e.g. IKEDC)
-      customerNumber: string; // meter / smartcard / exam number
-      amountNGN: number;
-    }
-  | {
       flow: "momo_cash_in";
       provider: MomoProvider;
       amountNGN: number;
     }
   | { flow: "navigate"; target: "claims_file" | "policy_renewal" };
 
+// 2026-11-29 (DECON): phone/network/biller/customerNumber dropped — they
+// belonged to the removed airtime/bill rails.
 export type MissingField =
   | "amount"
-  | "phone"
-  | "network"
-  | "biller"
-  | "customerNumber"
   | "provider";
 
 export type ParseResult =
@@ -115,65 +93,9 @@ export type ParseResult =
     }
   | { status: "unsupported"; reason: string };
 
-// ── Biller alias table (2026-10-24, W11-B4a) ────────────────────────────────
-// Fuzzy common-name → canonical code. The canonical code set is the
-// BILLER_COMMISSION registry in memberBillPayments.ts (registry block,
-// 2026-10-01 R3-b3): EKEDC/IKEDC/AEDC/PHED/BEDC/EEDC/JED/KEDCO, DSTV/GOtv/
-// Startimes/Showmax, WAEC/JAMB/NECO/NABTEB, LCC/LASG/FIRS/CAC. Aliases are
-// matched against lowercase word-boundary substrings of the input, LONGEST
-// alias first, so "eko electric" beats "electric". A biller name with no
-// table hit is NEVER mapped to a code — clarification, not a guess.
-export const BILLER_ALIASES: ReadonlyArray<readonly [string, string]> = [
-  ["port harcourt electric", "PHED"],
-  ["portharcourt electric", "PHED"],
-  ["ikeja electric", "IKEDC"],
-  ["ikeja disco", "IKEDC"],
-  ["eko electric", "EKEDC"],
-  ["eko disco", "EKEDC"],
-  ["abuja electric", "AEDC"],
-  ["benin electric", "BEDC"],
-  ["enugu electric", "EEDC"],
-  ["jos electric", "JED"],
-  ["kano electric", "KEDCO"],
-  ["ikedc", "IKEDC"],
-  ["ekedc", "EKEDC"],
-  ["aedc", "AEDC"],
-  ["phed", "PHED"],
-  ["bedc", "BEDC"],
-  ["eedc", "EEDC"],
-  ["kedco", "KEDCO"],
-  ["jed", "JED"],
-  ["dstv", "DSTV"],
-  ["gotv", "GOtv"],
-  ["go tv", "GOtv"],
-  ["startimes", "Startimes"],
-  ["star times", "Startimes"],
-  ["showmax", "Showmax"],
-  ["waec", "WAEC"],
-  ["jamb", "JAMB"],
-  ["neco", "NECO"],
-  ["nabteb", "NABTEB"],
-  ["lekki toll", "LCC"],
-  ["lcc", "LCC"],
-  ["lagos state", "LASG"],
-  ["lasg", "LASG"],
-  ["firs", "FIRS"],
-  ["cac", "CAC"],
-];
-
-/**
- * Resolve a biller alias to its canonical registry code. Exported for the
- * router's resolvePayeeHint proc. Returns null on no hit (never a guess).
- */
-export function resolveBillerAlias(text: string): string | null {
-  const lower = text.toLowerCase();
-  for (const [alias, code] of BILLER_ALIASES) {
-    if (new RegExp(`\\b${escapeRegExp(alias)}\\b`, "i").test(lower)) {
-      return code;
-    }
-  }
-  return null;
-}
+// 2026-11-29 (DECON): BILLER_ALIASES + resolveBillerAlias removed with the
+// bill-payment vertical (decon-audit REMOVE class); memberIntent's
+// resolvePayeeHint proc was removed in the same wave.
 
 // ── Momo provider aliases (registry: memberMobileMoney.ts:104) ──────────────
 // Names that clearly intend a SUPPORTED provider map to it; names of
@@ -213,15 +135,7 @@ const UNSUPPORTED_WALLET_BRANDS = [
   "chipper",
 ] as const;
 
-// ── Network aliases (explicit text ONLY — prefix inference is forbidden) ────
-const NETWORK_ALIASES: ReadonlyArray<readonly [string, AirtimeNetwork]> = [
-  ["mtn", "MTN"],
-  ["glo", "Glo"],
-  ["airtel", "Airtel"],
-  ["9mobile", "9mobile"],
-  ["9 mobile", "9mobile"],
-  ["etisalat", "9mobile"], // legacy brand of 9mobile
-];
+// 2026-11-29 (DECON): NETWORK_ALIASES removed with the airtime vertical.
 
 // ── Amount parsing ──────────────────────────────────────────────────────────
 // 2026-10-24 (W11-B4a verifier hardening, adversarial findings 1/2/3/7):
@@ -315,8 +229,8 @@ export function extractAmounts(text: string): AmountHit[] {
 
 /**
  * Bare (no currency marker) amount candidates for rail contexts. Nigerian
- * omnibox phrasing is marker-less more often than not ("buy 5000 mtn
- * airtime to 0803…"). Standalone digit groups of at most 6 digits (rail
+ * omnibox phrasing is marker-less more often than not ("fund my mtn momo
+ * wallet 5000"). Standalone digit groups of at most 6 digits (rail
  * max ₦500,000) that are NOT phone spans and NOT explicit-amount spans
  * count as candidates; longer digit runs (meter/account numbers) never
  * qualify. Bare candidates are COMBINED with explicit ones — they never
@@ -453,22 +367,7 @@ function singleCanonical(
 
 /** (stripSpans removed 2026-10-24 — overlap-skip on original indices.) */
 
-/** Meter / smartcard / exam number: 5-13 digits, not a phone, not an amount. */
-function extractCustomerNumbers(
-  text: string,
-  amounts: AmountHit[]
-): string[] {
-  const phoneSpans = phoneSpansOf(text);
-  const hits: string[] = [];
-  const re = /(?<![\dA-Za-z])\d{5,13}(?![\dA-Za-z])/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const span = { index: m.index, length: m[0].length };
-    if (overlaps(span, amounts) || overlaps(span, phoneSpans)) continue;
-    hits.push(m[0]);
-  }
-  return [...new Set(hits)];
-}
+// 2026-11-29 (DECON): extractCustomerNumbers removed with the bill rail.
 
 function unsupported(reason: string): ParseResult {
   return { status: "unsupported", reason };
@@ -522,7 +421,9 @@ export function parseMemberIntent(rawText: string): ParseResult {
   const lower = text.toLowerCase().replace(/\babeg\b/g, " ");
 
   const amounts = extractAmounts(text);
-  const phones = extractPhones(text);
+  // 2026-11-29 (DECON): phone extraction moved out of the hot path — the
+  // only phone-consuming rail (airtime_vend) is removed. extractPhones
+  // remains an exported, tested helper.
 
   // ── Navigate: claims ──────────────────────────────────────────────────
   // A claim word together with an action intent (verb or "new"), or the
@@ -547,8 +448,10 @@ export function parseMemberIntent(rawText: string): ParseResult {
   }
 
   // ── Honestly unsupported rails (detected BEFORE happy-path parsing) ──
+  // 2026-11-29 (DECON): airtime/bill rails removed — those phrases fall
+  // through to no_supported_intent_detected (honest unsupported).
   if (/\bdata\b/.test(lower) && /(\bbundle\b|\bplan\b|\d\s*(gb|mb)\b)/.test(lower)) {
-    // memberAirtime.vend has no bundle field — the rail does not exist.
+    // No data-bundle rail exists on the platform.
     return unsupported("data_bundle_not_supported");
   }
   if (/\b(bank|account)\b/.test(lower) &&
@@ -558,49 +461,6 @@ export function parseMemberIntent(rawText: string): ParseResult {
   if (/\b(cash\s?out|withdraw)\b/.test(lower) &&
       /\b(wallet|momo|mobile money)\b/.test(lower)) {
     return unsupported("momo_cash_out_not_supported");
-  }
-
-  // ── Airtime ───────────────────────────────────────────────────────────
-  if (/\b(airtime|recharge|top\s?up)\b/.test(lower) &&
-      !/\b(wallet|momo|mobile money)\b/.test(lower)) {
-    const partial: Record<string, string | number> = {};
-    const missing: MissingField[] = [];
-    // Two DISTINCT network names → clarification, never a table-order pick
-    // (verifier finding 4: "mtn glo" silently vended MTN).
-    const net = singleCanonical(collectAliases(lower, NETWORK_ALIASES));
-    if (net.value) partial.network = net.value;
-    else missing.push("network"); // absent, conflict, or ported-prefix trap
-    const netConflict = net.conflict;
-    if (phones.length === 1) partial.phone = phones[0];
-    else if (phones.length === 0) missing.push("phone");
-    else missing.push("phone"); // ambiguous: two numbers
-    const bounds = RAIL_BOUNDS.airtime_vend;
-    const amt = amountStatus(railAmounts(text, amounts), bounds);
-    if (amt.ok) partial.amountNGN = amt.amount;
-    else {
-      missing.push("amount");
-      if (amt.offending !== undefined) partial.amountNGN = amt.offending;
-    }
-    if (missing.length === 0) {
-      return {
-        status: "ready",
-        intent: {
-          flow: "airtime_vend",
-          network: partial.network as AirtimeNetwork,
-          phone: partial.phone as string,
-          amountNGN: partial.amountNGN as number,
-        },
-      };
-    }
-    const reason =
-      phones.length > 1
-        ? "ambiguous_phones"
-        : netConflict
-          ? "conflicting_networks"
-          : !amt.ok && amt.reason !== "no_amount"
-            ? amt.reason
-            : "missing_fields";
-    return clarify("airtime_vend", missing, partial, reason);
   }
 
   // ── Momo cash-in ──────────────────────────────────────────────────────
@@ -647,53 +507,6 @@ export function parseMemberIntent(rawText: string): ParseResult {
           ? amt.reason
           : "missing_fields"
     );
-  }
-
-  // ── Bill payment ──────────────────────────────────────────────────────
-  // Distinct-biller conflict ("pay ikeja electric and dstv …") → missing
-  // biller clarification, never a longest/first pick.
-  const billerHits = collectAliases(lower, BILLER_ALIASES);
-  const biller = singleCanonical(billerHits);
-  const billerCode = biller.value;
-  const billerMentioned =
-    billerCode !== null ||
-    biller.conflict ||
-    (/\b(pay|settle|clear)\b/.test(lower) &&
-      /\b(bill|electric|electricity|power|meter|tv|cable|exam|toll|tax)\b/.test(lower));
-  if (billerMentioned) {
-    const partial: Record<string, string | number> = {};
-    const missing: MissingField[] = [];
-    if (billerCode) partial.billerCode = billerCode;
-    else missing.push("biller"); // unrecognised biller — never guessed
-    const customers = extractCustomerNumbers(text, railAmounts(text, amounts));
-    if (customers.length === 1) partial.customerNumber = customers[0];
-    else missing.push("customerNumber"); // absent or ambiguous
-    const amt = amountStatus(railAmounts(text, amounts), RAIL_BOUNDS.bill_pay);
-    if (amt.ok) partial.amountNGN = amt.amount;
-    else {
-      missing.push("amount");
-      if (amt.offending !== undefined) partial.amountNGN = amt.offending;
-    }
-    if (missing.length === 0) {
-      return {
-        status: "ready",
-        intent: {
-          flow: "bill_pay",
-          billerCode: partial.billerCode as string,
-          customerNumber: partial.customerNumber as string,
-          amountNGN: partial.amountNGN as number,
-        },
-      };
-    }
-    const reason =
-      customers.length > 1
-        ? "ambiguous_customer_numbers"
-        : biller.conflict
-          ? "conflicting_billers"
-          : !amt.ok && amt.reason !== "no_amount"
-            ? amt.reason
-            : "missing_fields";
-    return clarify("bill_pay", missing, partial, reason);
   }
 
   return unsupported("no_supported_intent_detected");

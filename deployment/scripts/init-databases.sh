@@ -48,8 +48,8 @@ echo "Creating databases..."
 # has been migrated into the monolith DB (see docs/CUSTOMER_PORTAL_RETIREMENT.md).
 PGPASSWORD=$DB_PASS psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d postgres -c "CREATE DATABASE customer_portal;" 2>/dev/null || echo "  - customer_portal already exists"
 
-# Telco Service Database
-PGPASSWORD=$DB_PASS psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d postgres -c "CREATE DATABASE telco_service;" 2>/dev/null || echo "  - telco_service already exists"
+# 2026-11-29 (DECON): telco_service database creation removed — the
+# telco-data-integration-service module was deleted (non-insurance vertical).
 
 # Fraud Database
 PGPASSWORD=$DB_PASS psql -h $DB_HOST -p $DB_PORT -U $DB_USER -d postgres -c "CREATE DATABASE fraud_database;" 2>/dev/null || echo "  - fraud_database already exists"
@@ -63,17 +63,7 @@ echo ""
 # The `customer_portal` database itself is intentionally still created above so any
 # existing data is preserved; migrate data into the monolith DB before dropping it.
 
-# Initialize Telco Service Schema
-echo "Initializing telco service schema..."
-cd /home/ubuntu/telco-data-integration-service
-export DATABASE_URL="postgresql://$DB_USER:$DB_PASS@$DB_HOST:$DB_PORT/telco_service"
-python3 -c "
-from app.models.telco_data import Base
-from app.services.database import engine
-Base.metadata.create_all(bind=engine)
-print('✓ Telco service schema initialized')
-"
-echo ""
+# 2026-11-29 (DECON): telco service schema init removed with the module.
 
 # Initialize Fraud Database Schema
 echo "Initializing fraud database schema..."

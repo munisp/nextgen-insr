@@ -291,7 +291,8 @@ jobs:
           for svc in kyc-kyb-system/liveness-service \
                      kyc-kyb-system/monitoring-service \
                      kyc-kyb-system/document-verification-service \
-                     telco-data-integration-service \
+                     # 2026-11-29 (DECON): telco-data-integration-service removed from
+                     # the lint list — module deleted (non-insurance vertical).
                      geospatial-service/python-service; do
             if [ -d "$svc" ]; then
               echo "=== Linting $svc ==="

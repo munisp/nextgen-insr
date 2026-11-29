@@ -13,7 +13,6 @@
 import { describe, it, expect } from "vitest";
 // Sprint 40: Enterprise Scaling & Operational Excellence Tests
 const sprint40Routers = [
-  { name: "smartContractPayment", file: "./routers/smartContractPayment" },
   { name: "predictiveAgentChurn", file: "./routers/predictiveAgentChurn" },
   { name: "currencyHedging", file: "./routers/currencyHedging" },
   { name: "agentClusterAnalytics", file: "./routers/agentClusterAnalytics" },
@@ -56,17 +55,16 @@ const sprint40Routers = [
     file: "./routers/platformRevenueOptimizer",
   },
   {
-    name: "crossBorderRemittanceHub",
-    file: "./routers/crossBorderRemittanceHub",
-  },
-  {
     name: "operationalCommandBridge",
     file: "./routers/operationalCommandBridge",
   },
 ];
 describe("Sprint 40 — Enterprise Scaling & Operational Excellence", () => {
-  it("should have exactly 20 routers in Sprint 40", () => {
-    expect(sprint40Routers).toHaveLength(20);
+  // 2026-11-29 (DECON): smartContractPayment + crossBorderRemittanceHub
+  // entries removed — routers deleted as non-insurance verticals
+  // (decon-audit REMOVE class). 20 → 18.
+  it("should have exactly 18 routers in Sprint 40 (2026-11-29 DECON: 2 non-insurance verticals removed)", () => {
+    expect(sprint40Routers).toHaveLength(18);
   });
   sprint40Routers.forEach(({ name, file }) => {
     describe(name, () => {

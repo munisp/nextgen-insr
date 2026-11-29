@@ -6,10 +6,18 @@
  * into the W10-B2 confirm flows (server/lib/memberFunds.ts), and the claim
  * prefill endpoint (memberClaims.getClaimPrefill).
  *
+ * 2026-11-29 (DECON): the confirm-wiring legs were re-pointed from the
+ * deleted memberBillPayments router (bill-pay vertical, decon-audit REMOVE
+ * class) to the surviving memberMobileMoney cash-in rail (KEEP channel) —
+ * SAME memberFunds capture/confirm engine, SAME recordPayee write path,
+ * SAME wire-server discipline, assertions unchanged in strength. Bill and
+ * rail-agnostic directory behaviors (encryption/upsert/list filters) are
+ * exercised on the surviving momo rail.
+ *
  * REAL PGlite PostgreSQL; the schema under test is applied by executing the
  * REAL migration file drizzle/0090_payee_directory.sql (so the migration is
  * verified to apply cleanly here). The ONLY doubles are the external HTTP
- * boundaries (Paystack + bill provider wire servers,
+ * boundaries (Paystack + momo provider wire servers,
  * memberAirtimeVendW10B2.test.ts harness pattern); nothing on the production
  * path is mocked.
  *
@@ -21,8 +29,8 @@
  *   - Cross-member isolation: member B cannot list/rename/remove A's payees
  *     (NOT_FOUND, non-enumerating) — mutant-probed below.
  *   - Confirm wiring: successful confirm (gateway verify success) records a
- *     bill payee; a gateway-FAILED confirm creates NO payee; an unconfirmed
- *     (pending) payment creates NO payee.
+ *     momo payee; a gateway-FAILED confirm creates NO payee; an unconfirmed
+ *     (pending) cash-in creates NO payee.
  *   - getClaimPrefill: ownership (foreign policy → NOT_FOUND), correct field
  *     derivation (policy/product/member contact/lastClaim).
  */
@@ -192,7 +200,7 @@ async function createTablesAndSeed() {
     ON CONFLICT DO NOTHING`);
 }
 
-// ── Wire servers (Paystack + bill provider) — memberAirtimeVendW10B2 pattern ──
+// ── Wire servers (Paystack + momo provider) — memberAirtimeVendW10B2 pattern (2026-11-29 DECON re-point) ──
 let gatewayServer: Server | null = null;
 let providerServer: Server | null = null;
 const initiatedAmounts = new Map<string, number>();
@@ -243,7 +251,7 @@ async function startWireServers() {
   });
   providerServer = http.createServer((req, res) => {
     res.setHeader("content-type", "application/json");
-    if (req.method === "POST" && req.url === "/pay") {
+    if (req.method === "POST" && req.url === "/cashin") {
       res.end(JSON.stringify({ status: "accepted", provider_ref: "PRV-W11" }));
       return;
     }
@@ -256,7 +264,8 @@ async function startWireServers() {
   const p = providerServer.address();
   process.env.PAYSTACK_SECRET_KEY = "sk_wire_test";
   process.env.PAYSTACK_BASE_URL = `http://127.0.0.1:${typeof g === "object" && g ? g.port : 0}`;
-  process.env.BILL_PROVIDER_URL = `http://127.0.0.1:${typeof p === "object" && p ? p.port : 0}`;
+  // 2026-11-29 (DECON): bill provider URL swapped for the momo rail.
+  process.env.MOBILE_MONEY_PROVIDER_URL = `http://127.0.0.1:${typeof p === "object" && p ? p.port : 0}`;
 }
 
 type Db = NonNullable<Awaited<ReturnType<(typeof import("../../db"))["getDb"]>>>;
@@ -281,8 +290,8 @@ let payeesA: ReturnType<
 >;
 let payeesB: typeof payeesA;
 let payeesAnon: typeof payeesA;
-let billsA: ReturnType<
-  (typeof import("../memberBillPayments"))["memberBillPaymentsRouter"]["createCaller"]
+let momoA: ReturnType<
+  (typeof import("../memberMobileMoney"))["memberMobileMoneyRouter"]["createCaller"]
 >;
 let claimsA: ReturnType<
   (typeof import("../memberClaims"))["memberClaimsRouter"]["createCaller"]
@@ -303,12 +312,12 @@ beforeAll(async () => {
   await createTablesAndSeed();
   await startWireServers();
   const { memberPayeesRouter } = await import("../memberPayees");
-  const { memberBillPaymentsRouter } = await import("../memberBillPayments");
+  const { memberMobileMoneyRouter } = await import("../memberMobileMoney");
   const { memberClaimsRouter } = await import("../memberClaims");
   payeesA = memberPayeesRouter.createCaller(ctxFor(A_USER));
   payeesB = memberPayeesRouter.createCaller(ctxFor(B_USER));
   payeesAnon = memberPayeesRouter.createCaller(makeUnauthenticatedCtx());
-  billsA = memberBillPaymentsRouter.createCaller(ctxFor(A_USER));
+  momoA = memberMobileMoneyRouter.createCaller(ctxFor(A_USER));
   claimsA = memberClaimsRouter.createCaller(ctxFor(A_USER));
   claimsB = memberClaimsRouter.createCaller(ctxFor(B_USER));
 
@@ -348,11 +357,10 @@ afterAll(async () => {
 });
 
 describe("memberPayees directory (W11-B1a, 2026-10-05)", () => {
-  it("records a bill payee ONLY on gateway-verified successful confirm; failed/pending payments create none", async () => {
-    // Pending (never confirmed) payment → no payee.
-    const pending = await billsA.pay({
-      biller: "EKEDC",
-      customerNumber: "04512345678",
+  it("records a momo payee ONLY on gateway-verified successful confirm; failed/pending payments create none (2026-11-29 DECON: re-pointed bill→momo, same memberFunds engine)", async () => {
+    // Pending (never confirmed) cash-in → no payee.
+    const pending = await momoA.cashIn({
+      provider: "MTN MoMo",
       amountNGN: 2500,
       idempotencyKey: "w11-pend-001",
     });
@@ -360,78 +368,77 @@ describe("memberPayees directory (W11-B1a, 2026-10-05)", () => {
     expect(await rawPayeeRows(A_CUSTOMER)).toHaveLength(0);
 
     // Gateway-FAILED confirm → row fails, NO payee.
-    const failed = await billsA.pay({
-      biller: "EKEDC",
-      customerNumber: "04599999999",
+    const failed = await momoA.cashIn({
+      provider: "MTN MoMo",
       amountNGN: 1000,
       idempotencyKey: "w11-fail-001",
     });
     verifyStatus.set(failed.reference, "failed");
-    const failedConf = await billsA.confirmPay({ reference: failed.reference });
+    const failedConf = await momoA.confirmCashIn({ reference: failed.reference });
     expect(failedConf.status).toBe("failed");
     expect(await rawPayeeRows(A_CUSTOMER)).toHaveLength(0);
 
-    // Successful confirm → payee recorded.
-    const ok = await billsA.pay({
-      biller: "EKEDC",
-      customerNumber: "04512345678",
+    // Successful confirm → payee recorded (wallet = the member's registered
+    // phone, 09000000001 — the momo wallet credited by cash-in).
+    const ok = await momoA.cashIn({
+      provider: "MTN MoMo",
       amountNGN: 2500,
       idempotencyKey: "w11-ok-00001",
     });
-    const conf = await billsA.confirmPay({ reference: ok.reference });
+    const conf = await momoA.confirmCashIn({ reference: ok.reference });
     expect(conf.captureStatus).toBe("captured");
     expect(conf.providerStatus).toBe("submitted");
     const rows = await rawPayeeRows(A_CUSTOMER);
     expect(rows).toHaveLength(1);
-    expect(rows[0].rail).toBe("bill");
-    expect(rows[0].billerCode).toBe("EKEDC");
+    expect(rows[0].rail).toBe("momo");
+    expect(rows[0].provider).toBe("MTN MoMo");
     expect(Number(rows[0].lastAmountKobo)).toBe(250_000);
     expect(Number(rows[0].useCount)).toBe(1);
   });
 
-  it("encryption at rest: the raw row carries no plaintext meter/phone", async () => {
+  it("encryption at rest: the raw row carries no plaintext wallet/phone (2026-11-29 DECON: meter→wallet re-point)", async () => {
     const rows = await rawPayeeRows(A_CUSTOMER);
     expect(rows).toHaveLength(1);
-    const meter = String(rows[0].meterNumber ?? "");
-    expect(meter).not.toContain("04512345678");
-    expect(meter.startsWith("pii:v1:")).toBe(true);
-    expect(String(rows[0].naturalKey)).not.toContain("04512345678");
+    const wallet = String(rows[0].walletNumber ?? "");
+    expect(wallet).not.toContain("09000000001");
+    expect(wallet.startsWith("pii:v1:")).toBe(true);
+    expect(String(rows[0].naturalKey)).not.toContain("09000000001");
   });
 
-  it("upsert: same natural key dedupes, useCount increments, amount updates, label survives", async () => {
+  it("upsert: same natural key dedupes, useCount increments, amount updates, label survives (2026-11-29 DECON: airtime rail → momo; recordPayee is rail-agnostic)", async () => {
     const d = await db();
     const { recordPayee } = await import("../../lib/memberPayees");
     const id1 = await recordPayee(d, {
       customerId: A_CUSTOMER,
-      rail: "airtime",
-      identifiers: { network: "MTN", phone: "08031234567" },
+      rail: "momo",
+      identifiers: { provider: "Airtel Money", walletNumber: "08031234567" },
       amountKobo: 100_000,
     });
     expect(id1).toBeTruthy();
     const id2 = await recordPayee(d, {
       customerId: A_CUSTOMER,
-      rail: "airtime",
-      identifiers: { network: "MTN", phone: "08031234567" },
+      rail: "momo",
+      identifiers: { provider: "Airtel Money", walletNumber: "08031234567" },
       amountKobo: 200_000,
     });
     expect(id2).toBe(id1);
     const rows = await rawPayeeRows(A_CUSTOMER);
-    const airtime = rows.filter(r => r.rail === "airtime");
-    expect(airtime).toHaveLength(1);
-    expect(Number(airtime[0].useCount)).toBe(2);
-    expect(Number(airtime[0].lastAmountKobo)).toBe(200_000);
+    const second = rows.filter(r => r.provider === "Airtel Money");
+    expect(second).toHaveLength(1);
+    expect(Number(second[0].useCount)).toBe(2);
+    expect(Number(second[0].lastAmountKobo)).toBe(200_000);
 
     // Label is preserved across upserts (rename is the only label writer).
-    const renamed = await payeesA.rename({ id: String(id1), label: "Mum's phone" });
-    expect(renamed.payee.label).toBe("Mum's phone");
+    const renamed = await payeesA.rename({ id: String(id1), label: "Mum's wallet" });
+    expect(renamed.payee.label).toBe("Mum's wallet");
     await recordPayee(d, {
       customerId: A_CUSTOMER,
-      rail: "airtime",
-      identifiers: { network: "MTN", phone: "08031234567" },
+      rail: "momo",
+      identifiers: { provider: "Airtel Money", walletNumber: "08031234567" },
       amountKobo: 300_000,
     });
-    const after = (await rawPayeeRows(A_CUSTOMER)).find(r => r.rail === "airtime")!;
-    expect(after.label).toBe("Mum's phone");
+    const after = (await rawPayeeRows(A_CUSTOMER)).find(r => r.provider === "Airtel Money")!;
+    expect(after.label).toBe("Mum's wallet");
     expect(Number(after.useCount)).toBe(3);
 
     // Incomplete identifier tuple → nothing recorded (fail-closed on junk).
@@ -444,15 +451,17 @@ describe("memberPayees directory (W11-B1a, 2026-10-05)", () => {
     expect(skipped).toBeNull();
   });
 
-  it("list: owner-only, decrypted server-side, rail filter works", async () => {
+  it("list: owner-only, decrypted server-side, rail filter works (2026-11-29 DECON: bill+airtime rows → two momo rows)", async () => {
     const all = await payeesA.list();
-    expect(all.payees.length).toBe(2); // bill + airtime
-    const airtime = all.payees.find(p => p.rail === "airtime")!;
-    expect(airtime.phone).toBe("08031234567"); // decrypted for the owner
-    expect(airtime.label).toBe("Mum's phone");
+    expect(all.payees.length).toBe(2); // two momo rails (MTN MoMo + Airtel Money)
+    const airtel = all.payees.find(p => p.provider === "Airtel Money")!;
+    expect(airtel.walletNumber).toBe("08031234567"); // decrypted for the owner
+    expect(airtel.label).toBe("Mum's wallet");
+    const momoOnly = await payeesA.list({ rail: "momo" });
+    expect(momoOnly.payees).toHaveLength(2);
+    // A removed rail honestly filters to empty (never an error).
     const billOnly = await payeesA.list({ rail: "bill" });
-    expect(billOnly.payees).toHaveLength(1);
-    expect(billOnly.payees[0].meterNumber).toBe("04512345678");
+    expect(billOnly.payees).toHaveLength(0);
     // Member B sees none of A's payees.
     expect((await payeesB.list()).payees).toHaveLength(0);
     // Anonymous → UNAUTHORIZED.

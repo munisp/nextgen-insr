@@ -1,4 +1,10 @@
 /**
+ * 2026-11-29 (DECON): the taxCollection legs were REMOVED with the
+ * taxCollection router (pure tax/VAT vertical — decon-audit REMOVE-flag).
+ * The savings/pension legs are UNTOUCHED at full strength. The vat_records
+ * DDL + seed rows remain in the harness (exercised by savings analytics
+ * assertions) but nothing under test reads them as a tax surface anymore.
+
  * w31SavingsPensionTax.integration.test.ts — W31-B (2026-11-27) REAL-DB
  * (PGlite) tests for the three procedures W30 left fail-loud, plus the
  * deposit/withdraw dual-write cutover (design: w30-design.md §1, §6 Q2):
@@ -60,7 +66,7 @@ const DB_URL = `postgres://postgres:postgres@127.0.0.1:${PGLITE_PORT}/postgres`;
 let child: ChildProcess;
 let savingsProductsRouter: typeof import("../../server/routers/savingsProducts").savingsProductsRouter;
 let pensionCollectionRouter: typeof import("../../server/routers/pensionCollection").pensionCollectionRouter;
-let taxCollectionRouter: typeof import("../../server/routers/taxCollection").taxCollectionRouter;
+// 2026-11-29 (DECON): taxCollectionRouter import removed with the router.
 let getDb: typeof import("../../server/db").getDb;
 let getPool: typeof import("../../server/db").getPool;
 
@@ -400,9 +406,6 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
     ({ pensionCollectionRouter } = await import(
       "../../server/routers/pensionCollection"
     ));
-    ({ taxCollectionRouter } = await import(
-      "../../server/routers/taxCollection"
-    ));
     const db = (await getDb())!;
     await db.execute(DDL as never);
     // NOTE: no seed yet — the empty-domain honesty test below runs first
@@ -424,15 +427,11 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
   it("empty domain returns honest empty arrays — never fabricated rows", async () => {
     const savCaller = savingsProductsRouter.createCaller(ctxFor(plainUser));
     const penCaller = pensionCollectionRouter.createCaller(ctxFor(plainUser));
-    const taxCaller = taxCollectionRouter.createCaller(ctxFor(plainUser));
     expect(await savCaller.list()).toEqual({ accounts: [] });
     expect(await penCaller.history()).toEqual({ contributions: [] });
-    // 2026-11-28 (C3 contract alignment): root's taxCollection.history is
-    // fail-loud NOT_IMPLEMENTED (F-12; C1 kept root's stub — ip's W31
-    // tax-history impl was NOT merged) and taxCollection is DECON
-    // REMOVE-class. Server contract wins: assert the truthful failure
-    // instead of fabricated empty rows.
-    await expectTrpcCode(taxCaller.history(), "NOT_IMPLEMENTED");
+    // 2026-11-29 (DECON): the taxCollection.history NOT_IMPLEMENTED pin was
+    // removed with the router (decon-audit REMOVE-flag) — there is no tax
+    // surface left to assert against.
   });
 
   describe("seeded domain", () => {
@@ -552,26 +551,10 @@ describe("W31-B: savings list + pension/tax history real reads and deposit/withd
       );
     });
 
-    // ── taxCollection.history ──────────────────────────────────────────────
-    // 2026-11-28 (C3 contract alignment): ip's W31 tax-history implementation
-    // was NOT merged — C1 kept root's fail-loud NOT_IMPLEMENTED stub in
-    // server/routers/taxCollection.ts:145, and taxCollection is DECON
-    // REMOVE-class (dies at C5). The seeded vat_records rows remain exercised
-    // by the deposit/withdraw and analytics assertions in this suite; this
-    // case asserts the truthful root contract instead of an unshipped impl.
-    it("taxCollection.history is fail-loud NOT_IMPLEMENTED on root (F-12 stub — ip W31 impl not merged)", async () => {
-      await expectTrpcCode(
-        taxCollectionRouter.createCaller(ctxFor(plainUser)).history(),
-        "NOT_IMPLEMENTED"
-      );
-    });
-
-    it("taxCollection.history gates unauthenticated callers (UNAUTHORIZED)", async () => {
-      await expectTrpcCode(
-        taxCollectionRouter.createCaller(ctxFor(null)).history(),
-        "UNAUTHORIZED"
-      );
-    });
+    // 2026-11-29 (DECON): the two taxCollection.history pins (NOT_IMPLEMENTED
+    // contract + UNAUTHORIZED gate) were removed with the taxCollection
+    // router (decon-audit REMOVE-flag). The seeded vat_records rows remain
+    // exercised by the savings deposit/withdraw + analytics assertions below.
 
     // ── deposit/withdraw dual-write cutover (design §6 Q2) ─────────────────
     it("deposit posts a savings_ledger deposit row (system of record) + keeps the transactions float mirror + audit row, atomically", async () => {

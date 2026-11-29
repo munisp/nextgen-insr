@@ -17,7 +17,6 @@ import { gte, lte, sql, eq, and, desc, asc } from "drizzle-orm";
 import { z } from "zod";
 
 import {
-  erpSyncLog,
   transactions,
   agents,
   fraudAlerts,
@@ -567,56 +566,9 @@ export const analyticsRouter = router({
       }
     }),
 
-  // ── ERP Sync Health ────────────────────────────────────────────────────────
-  getErpSyncStats: protectedProcedure
-    .input(z.object({ hours: z.number().int().min(1).max(168).default(24) }))
-    .query(async ({ input }) => {
-      try {
-        const db = (await getDb())!;
-        if (!db)
-          return {
-            total: 0,
-            synced: 0,
-            failed: 0,
-            pending: 0,
-            successRate: 0,
-            hours: input.hours,
-          };
-        const since = new Date(Date.now() - input.hours * 60 * 60 * 1000);
-        const rows = await db
-          .select({ status: erpSyncLog.status, count: sql<string>`COUNT(*)` })
-          .from(erpSyncLog)
-          .where(gte(erpSyncLog.createdAt, since))
-          .groupBy(erpSyncLog.status)
-          .limit(100);
-        let total = 0,
-          synced = 0,
-          failed = 0,
-          pending = 0;
-        for (const row of rows) {
-          const c = parseInt(row.count ?? "0", 10);
-          total += c;
-          if (row.status === "synced") synced += c;
-          else if (row.status === "failed") failed += c;
-          else if (row.status === "pending") pending += c;
-        }
-        return {
-          total,
-          synced,
-          failed,
-          pending,
-          successRate: total > 0 ? Math.round((synced / total) * 100) : 0,
-          hours: input.hours,
-        };
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
+  // 2026-11-29 (DECON): getErpSyncStats removed with the erp router and
+  // erpSyncLog/erpConfig tables — non-insurance ERP vertical (decon-audit
+  // REMOVE class; cluster-12 decision: drop with erp removal).
 
   // ── MQTT Throughput ────────────────────────────────────────────────────────
   getMqttThroughput: protectedProcedure

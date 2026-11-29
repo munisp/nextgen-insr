@@ -116,7 +116,9 @@ const MemberIdentity = lazy(() => import("./pages/member/MemberIdentity"));
 // 2026-10-06 (W7-B10): member money-tool & catalog surfaces — bills catalog
 // + validation, airtime & mobile money (read-only), FX rates/convert/
 // historical, parametric coverage/payouts, product marketplace browse.
-const MemberBills = lazy(() => import("./pages/member/MemberBills"));
+// 2026-11-29 (DECON): MemberBills removed — member bill-pay is a
+// non-insurance vertical (decon-audit REMOVE class). MemberAirtime is
+// RETAINED, stripped to the mobile-money (KEEP channel) surface.
 const MemberAirtime = lazy(() => import("./pages/member/MemberAirtime"));
 const MemberFx = lazy(() => import("./pages/member/MemberFx"));
 const MemberParametric = lazy(() => import("./pages/member/MemberParametric"));
@@ -351,9 +353,8 @@ const BiometricAuthPage = lazy(() => import("./pages/BiometricAuthPage"));
 const OfflineSyncPage = lazy(() => import("./pages/OfflineSyncPage"));
 const WhatsAppChannelPage = lazy(() => import("./pages/WhatsAppChannelPage"));
 const InsuranceMerchantPayments = lazy(() => import("./pages/InsuranceMerchantPayments"));
-const BillPaymentsPage = lazy(() => import("./pages/BillPaymentsPage"));
-const AirtimeVendingPage = lazy(() => import("./pages/AirtimeVendingPage"));
-const LoanDisbursementPage = lazy(() => import("./pages/LoanDisbursementPage"));
+// 2026-11-29 (DECON): BillPayments/AirtimeVending/LoanDisbursement pages
+// removed — non-insurance verticals (decon-audit REMOVE class).
 const InsuranceProductsPage = lazy(
   () => import("./pages/InsuranceProductsPage")
 );
@@ -361,7 +362,8 @@ const SavingsProductsPage = lazy(() => import("./pages/SavingsProductsPage"));
 const ReferralProgramPage = lazy(() => import("./pages/ReferralProgramPage"));
 const CardRequestPage = lazy(() => import("./pages/CardRequestPage"));
 const AccountOpeningPage = lazy(() => import("./pages/AccountOpeningPage"));
-const TaxCollectionPage = lazy(() => import("./pages/TaxCollectionPage"));
+// 2026-11-29 (DECON): TaxCollectionPage removed — pure tax/VAT collection
+// vertical, no premium-tax linkage (decon-audit REMOVE-flag).
 const PensionCollectionPage = lazy(
   () => import("./pages/PensionCollectionPage")
 );
@@ -646,10 +648,10 @@ const OfflinePosMode = lazy(() => import("./pages/OfflinePosMode"));
 const AiCashFlowPredictor = lazy(() => import("./pages/AiCashFlowPredictor"));
 const BlockchainAuditTrail = lazy(() => import("./pages/BlockchainAuditTrail"));
 const VoiceCommandPos = lazy(() => import("./pages/VoiceCommandPos"));
-const SocialCommerceGateway = lazy(
-  () => import("./pages/SocialCommerceGateway")
-);
-const EsgCarbonTracker = lazy(() => import("./pages/EsgCarbonTracker"));
+// 2026-11-29 (DECON): SocialCommerceGateway removed — non-insurance
+// social-commerce vertical (decon-audit REMOVE class).
+// 2026-11-29 (DECON): EsgCarbonTracker removed — non-insurance ESG carbon
+// tracker vertical (decon-audit REMOVE class).
 const DistributedTracingDash = lazy(
   () => import("./pages/DistributedTracingDash")
 );
@@ -663,9 +665,8 @@ const ConnectionPoolMonitor = lazy(
 const CdnCacheManager = lazy(() => import("./pages/CdnCacheManager"));
 const CqrsEventStore = lazy(() => import("./pages/CqrsEventStore"));
 const DigitalTwinSimulator = lazy(() => import("./pages/DigitalTwinSimulator"));
-const CbdcIntegrationGateway = lazy(
-  () => import("./pages/CbdcIntegrationGateway")
-);
+// 2026-11-29 (DECON): CbdcIntegrationGateway removed — non-insurance CBDC
+// gateway vertical (decon-audit REMOVE class).
 const DecentralizedIdentityManager = lazy(
   () => import("./pages/DecentralizedIdentityManager")
 );
@@ -689,12 +690,14 @@ const SloMonitor = lazy(() => import("./pages/SloMonitor"));
 const EmbeddedInsurance = lazy(() => import("./pages/EmbeddedInsurance"));
 const AiUnderwritingCopilot = lazy(() => import("./pages/AiUnderwritingCopilot"));
 const RegulatorySandboxDashboard = lazy(() => import("./pages/RegulatorySandboxDashboard"));
-const CarbonCreditTracker = lazy(() => import("./pages/CarbonCreditTracker"));
+// 2026-11-29 (DECON): CarbonCreditTracker removed with esgCarbonTracker
+// (decon-audit REMOVE class).
 const InnovationHub = lazy(() => import("./pages/InnovationHub"));
 const PlatformMaturityScorecard = lazy(
   () => import("./pages/PlatformMaturityScorecard")
 );
-const SmartContractPayment = lazy(() => import("./pages/SmartContractPayment"));
+// 2026-11-29 (DECON): SmartContractPayment removed — non-insurance
+// smart-contract payments vertical (decon-audit REMOVE class).
 const PredictiveAgentChurn = lazy(() => import("./pages/PredictiveAgentChurn"));
 const CurrencyHedging = lazy(() => import("./pages/CurrencyHedging"));
 const AgentClusterAnalytics = lazy(
@@ -940,7 +943,8 @@ const AgentTrainingPortal = lazy(() => import("./pages/AgentTrainingPortal"));
 const BiometricAuthGateway = lazy(() => import("./pages/BiometricAuthGateway"));
 const ComplianceTrainingTracker = lazy(() => import("./pages/ComplianceTrainingTracker"));
 const ComponentShowcase = lazy(() => import("./pages/ComponentShowcase"));
-const CrossBorderRemittanceHub = lazy(() => import("./pages/CrossBorderRemittanceHub"));
+// 2026-11-29 (DECON): CrossBorderRemittanceHub removed — non-insurance
+// remittance vertical (decon-audit REMOVE class).
 const InsurancePolicyCheckout = lazy(() => import("./pages/InsurancePolicyCheckout"));
 // F-12 (S87-05): the InsuranceInsuranceAgentMerchantPortal.tsx module was a pure
 // re-export alias; the lazy import now resolves the real page directly.
@@ -1440,7 +1444,6 @@ function AuthenticatedApp() {
             (catalog + format validation only, NO pay mutation exists),
             memberAirtime/memberMobileMoney (read-only), memberFxRates,
             parametricMember, insuranceProductCatalog browse. */}
-        <Route path="/member/bills" component={MemberBills} />
         <Route path="/member/airtime" component={MemberAirtime} />
         <Route path="/member/fx" component={MemberFx} />
         <Route path="/member/parametric" component={MemberParametric} />
@@ -1602,15 +1605,11 @@ function AuthenticatedApp() {
         <Route path="/offline-sync" component={OfflineSyncPage} />
         <Route path="/whatsapp-channel" component={WhatsAppChannelPage} />
         <Route path="/merchant-payments" component={InsuranceMerchantPayments} />
-        <Route path="/bill-payments" component={BillPaymentsPage} />
-        <Route path="/airtime-vending" component={AirtimeVendingPage} />
-        <Route path="/loan-disbursement" component={LoanDisbursementPage} />
         <Route path="/insurance-products" component={InsuranceProductsPage} />
         <Route path="/savings-products" component={SavingsProductsPage} />
         <Route path="/referral-program-v2" component={ReferralProgramPage} />
         <Route path="/card-requests" component={CardRequestPage} />
         <Route path="/account-opening" component={AccountOpeningPage} />
-        <Route path="/tax-collection" component={TaxCollectionPage} />
         <Route path="/pension-collection" component={PensionCollectionPage} />
         {/* Sprint 29: AI/ML/DL/GNN Integrations */}
         <Route
@@ -1947,8 +1946,6 @@ function AuthenticatedApp() {
         <Route path="/ai-cash-flow" component={AiCashFlowPredictor} />
         <Route path="/blockchain-audit" component={BlockchainAuditTrail} />
         <Route path="/voice-command-pos" component={VoiceCommandPos} />
-        <Route path="/social-commerce" component={SocialCommerceGateway} />
-        <Route path="/esg-carbon-tracker" component={EsgCarbonTracker} />
         <Route path="/distributed-tracing" component={DistributedTracingDash} />
         <Route path="/canary-releases" component={CanaryReleaseManager} />
         <Route path="/chaos-engineering" component={ChaosEngineeringConsole} />
@@ -1956,17 +1953,12 @@ function AuthenticatedApp() {
         <Route path="/cdn-cache" component={CdnCacheManager} />
         <Route path="/cqrs-events" component={CqrsEventStore} />
         <Route path="/digital-twin" component={DigitalTwinSimulator} />
-        <Route path="/cbdc-gateway" component={CbdcIntegrationGateway} />
         <Route path="/did-manager" component={DecentralizedIdentityManager} />
         <Route
           path="/maturity-scorecard"
           component={PlatformMaturityScorecard}
         />
         {/* Sprint 40 Routes */}
-        <Route
-          path="/smart-contract-payment"
-          component={SmartContractPayment}
-        />
         <Route
           path="/predictive-agent-churn"
           component={PredictiveAgentChurn}
@@ -2372,9 +2364,6 @@ function AuthenticatedApp() {
         <Route path="/component-showcase">
           <Suspense fallback={<SkeletonDashboard />}><ComponentShowcase /></Suspense>
         </Route>
-        <Route path="/cross-border-remittance">
-          <Suspense fallback={<SkeletonDashboard />}><CrossBorderRemittanceHub /></Suspense>
-        </Route>
         <Route path="/insurance/policy-checkout">
           <Suspense fallback={<SkeletonDashboard />}><InsurancePolicyCheckout /></Suspense>
         </Route>
@@ -2444,9 +2433,6 @@ function AuthenticatedApp() {
         </Route>
         <Route path="/insurance/ai-underwriting">
           <Suspense fallback={<SkeletonDashboard />}><AiUnderwritingCopilot /></Suspense>
-        </Route>
-        <Route path="/insurance/carbon-credit">
-          <Suspense fallback={<SkeletonDashboard />}><CarbonCreditTracker /></Suspense>
         </Route>
         <Route path="/insurance/predictive-renewal">
           <Suspense fallback={<SkeletonDashboard />}><RenewalPrediction /></Suspense>

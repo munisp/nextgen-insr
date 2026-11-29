@@ -49,19 +49,8 @@ services:
       - GO_ENV=development
       - LOG_LEVEL=debug
 
-  telco-integration:
-    volumes:
-      - ../telco-data-integration-service:/app
-    environment:
-      - GO_ENV=development
-      - LOG_LEVEL=debug
-
-  erpnext-integration:
-    volumes:
-      - ../erpnext-integration-service:/app
-    environment:
-      - GO_ENV=development
-      - LOG_LEVEL=debug
+  # 2026-11-29 (DECON): telco-integration + erpnext-integration
+  # services removed — modules deleted.
 
   openimis-integration:
     volumes:

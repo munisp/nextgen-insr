@@ -60,7 +60,6 @@ import {
 } from "../lib/archivalCronWorker";
 import { startPoolMonitor } from "../lib/dbPoolMonitor";
 import { enforceEnvironment } from "../lib/envValidation";
-import { startErpRetryWorker } from "../lib/erpRetryWorker";
 import { setupGracefulShutdown } from "../lib/gracefulShutdown";
 import { getRedisClient } from "../lib/redisClient";
 import { verifyWebhookHmac, captureRawBody } from "../middleware/webhookHmac";
@@ -1037,8 +1036,8 @@ async function startServer() {
     // (node-cron pattern, same as settlement/lakehouse; idempotent per
     // evaluation window — see server/parametricCron.ts).
     registerParametricCron();
-    // Start ERP auto-retry worker (exponential backoff)
-    startErpRetryWorker();
+    // 2026-11-29 (DECON): ERP auto-retry worker removed with the erp
+    // router — non-insurance vertical (decon-audit REMOVE class).
     // Start archival cron worker (S60-3)
     startArchivalCronWorker();
     // Ensure Fluvio topics exist (idempotent)

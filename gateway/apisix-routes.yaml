@@ -444,18 +444,8 @@ routes:
         key_type: var
         key: remote_addr
 
-  - uri: /api/v1/telco/*
-    name: telco-data-integration
-    upstream:
-      type: roundrobin
-      nodes:
-        "telco-data-integration-service:8083": 1
-    plugins:
-      limit-req:
-        rate: 30
-        burst: 10
-        key_type: var
-        key: remote_addr
+  # 2026-11-29 (DECON): /api/v1/telco/* route removed with the
+  # telco-data-integration-service module (non-insurance vertical).
 
   # === Q-wave Q5 (2026-09-25): polyglot parametric services (ADDITIVE) ===
   # Go parametric-evaluator: operator re-evaluation hook + health/metrics.

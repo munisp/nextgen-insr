@@ -7,8 +7,8 @@
  * │ EXECUTION BOUNDARY (loud): this router PARSES ONLY. There is no      │
  * │ `execute` proc and none may be added here without a fresh reviewed   │
  * │ funds wave. The returned intent is a PROPOSAL; the client drives the │
- * │ normal validated mutations (memberAirtime.vend / memberBillPayments. │
- * │ pay / memberMobileMoney.cashIn / memberClaims.fileClaim /            │
+ * │ normal validated mutations (memberMobileMoney.cashIn /               │
+ * │ memberClaims.fileClaim /                                             │
  * │ memberRenewals.requestRenewal) with prefilled values, which re-run   │
  * │ every server-side guard (session identity, KYC, limits, idempotency, │
  * │ real capture). Parsing NEVER moves money, NEVER writes funds rows,   │
@@ -54,7 +54,6 @@ import { resolveMemberCustomer } from "../lib/memberFunds";
 import type { DrizzleDb } from "../lib/memberGuards";
 import {
   parseMemberIntent,
-  resolveBillerAlias,
   type ParseResult,
 } from "../lib/memberIntentParser";
 import { decryptPayeeRow, payeeNaturalKey, type PayeeRail } from "../lib/memberPayees";
@@ -100,17 +99,8 @@ function intentNaturalKey(
   let rail: PayeeRail;
   let identifiers: Parameters<typeof payeeNaturalKey>[1];
   switch (intent.flow) {
-    case "airtime_vend":
-      rail = "airtime";
-      identifiers = { network: intent.network, phone: intent.phone };
-      break;
-    case "bill_pay":
-      rail = "bill";
-      identifiers = {
-        billerCode: intent.billerCode,
-        meterNumber: intent.customerNumber,
-      };
-      break;
+    // 2026-11-29 (DECON): airtime_vend/bill_pay arms removed — the parser
+    // no longer emits those flows (non-insurance verticals deleted).
     case "momo_cash_in":
       // The cashIn rail's wallet is the caller's session-resolved phone
       // (memberFunds recordPayeeForCapture: dispatch.customerPhone).
@@ -165,14 +155,7 @@ export const memberIntentRouter = router({
       return { result, payee: { payeeId: decrypted.id, label: decrypted.label } };
     }),
 
-  /**
-   * Alias hint for the omnibox's biller autocomplete: resolve a free-text
-   * biller mention to the canonical registry code (same alias table the
-   * parser uses, memberIntentParser.ts BILLER_ALIASES). Pure lookup — no
-   * DB, no payee data; returns { billerCode: null } on a miss, never a
-   * nearest-guess.
-   */
-  resolvePayeeHint: protectedProcedure
-    .input(z.object({ billerText: z.string().trim().min(1).max(120) }).strict())
-    .query(({ input }) => ({ billerCode: resolveBillerAlias(input.billerText) })),
+  // 2026-11-29 (DECON): resolvePayeeHint removed — it served the biller
+  // autocomplete of the deleted bill-pay vertical (BILLER_ALIASES gone with
+  // it). Zero client callers at removal (grep-verified 2026-11-29).
 });

@@ -158,13 +158,9 @@ export const ROUTER_OPERATION_MAP: Record<string, FinancialOperation> = {
   "billingLedger.record": "billing_record",
   "billingLedger.reconcile": "billing_reconcile",
   "billingLedger.recordSplit": "billing_record",
-  // Airtime/Bills
-  "airtimeVending.vend": "transfer",
-  "billPayments.pay": "transfer",
-  // Remittance
-  "remittance.initiate": "transfer",
-  "crossBorderRemittanceHub.send": "transfer",
-  "crossBorderRemittanceHub.initiateTransfer": "transfer",
+  // 2026-11-29 (DECON): airtime/bill/remittance mappings removed with those
+  // routers (non-insurance verticals, decon-audit REMOVE class). No
+  // remaining procedure maps to these namespaces.
   // Merchant
   "merchantPayments.process": "transfer",
   "merchantPayments.pay": "transfer",

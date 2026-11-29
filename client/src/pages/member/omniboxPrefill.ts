@@ -1,7 +1,9 @@
 /**
  * omniboxPrefill.ts — 2026-10-25 (W11-B4b): ONE-SHOT prefill handoff from
  * the member omnibox (Omnibox.tsx) to the existing validated funds forms
- * (MemberBills / MemberAirtime).
+ * (the mobile-money section
+ * of MemberAirtime; 2026-11-29 DECON: MemberBills and the airtime rail
+ * removed as non-insurance verticals).
  *
  * PREFILL-ONLY CONTRACT (funds-critical):
  *   - The omnibox NEVER executes a payment. A `ready` intent becomes a
@@ -25,20 +27,10 @@
  * memberFundsIntent.tsx.
  */
 
-/** The prefilled draft, keyed by the rail the target form owns. */
+/** The prefilled draft, keyed by the rail the target form owns.
+ *  2026-11-29 (DECON): bill/airtime rail variants removed — those verticals
+ *  are non-insurance (decon-audit REMOVE class); momo cash-in remains. */
 export type OmniboxPrefill =
-  | {
-      rail: "bill";
-      billerCode: string;
-      customerNumber: string;
-      amountNGN: number;
-    }
-  | {
-      rail: "airtime";
-      network: string;
-      phone: string;
-      amountNGN: number;
-    }
   | { rail: "momo"; provider: string; amountNGN: number };
 
 export type OmniboxRail = OmniboxPrefill["rail"];

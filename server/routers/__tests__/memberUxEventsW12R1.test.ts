@@ -1,6 +1,10 @@
 /**
  * memberUxEventsW12R1.test.ts — W12-R1 UX_EVENT_KINDS extension (2026-10-25)
  *
+ * 2026-11-29 (DECON): extension REVERTED with the bill-scan vertical —
+ * see the describe body for the removal-contract pins. Filename kept as
+ * provenance.
+ *
  * Acceptance tests for the three bill-scan lifecycle kinds —
  * "scan_started", "scan_succeeded", "scan_failed" — already emitted by
  * merged client code (W11-B4c-2/-3) and previously fail-silent rejected by
@@ -144,29 +148,18 @@ afterAll(async () => {
 });
 
 describe("W12-R1 UX_EVENT_KINDS scan-kind extension", () => {
-  it("all three scan kinds are ACCEPTED and stored (previously fail-silent rejected)", async () => {
-    const r = await uxA.track({
-      events: [
-        ev({ event: "scan_started" }),
-        ev({
-          event: "scan_succeeded",
-          metadataJson: { biller: "ekedc", durationMs: 1800 },
-        }),
-        ev({
-          event: "scan_failed",
-          metadataJson: { reason: "blur", durationMs: 950 },
-        }),
-      ],
-    });
-    expect(r).toEqual({ accepted: 3, duplicates: 0 });
-    const rows = await rawRows(A_CUSTOMER);
-    expect(rows).toHaveLength(3);
-    expect(rows.map(x => x.event).sort()).toEqual([
-      "scan_failed",
-      "scan_started",
-      "scan_succeeded",
-    ]);
-    expect(rows.every(x => x.flow === "bill_scan")).toBe(true);
+  // 2026-11-29 (DECON): the scan-kind extension was REVERTED — the
+  // bill-scan vertical (memberBillScan/ScanBillButton) was deleted as
+  // non-insurance (decon-audit REMOVE class), so the three scan_* kinds
+  // were removed from UX_EVENT_KINDS. This test now pins the removal
+  // contract: scan_* kinds are REJECTED exactly like any unknown kind.
+  it("DECON removal contract: all three scan kinds are now REJECTED (vertical deleted)", async () => {
+    for (const kind of ["scan_started", "scan_succeeded", "scan_failed"]) {
+      await expect(
+        uxA.track({ events: [ev({ event: kind })] })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    expect(await rawRows(A_CUSTOMER)).toHaveLength(0);
   });
 
   it("unknown kinds are STILL rejected", async () => {
@@ -176,6 +169,6 @@ describe("W12-R1 UX_EVENT_KINDS scan-kind extension", () => {
     await expect(
       uxA.track({ events: [ev({ event: "image_captured" })] })
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    expect(await rawRows(A_CUSTOMER)).toHaveLength(3);
+    expect(await rawRows(A_CUSTOMER)).toHaveLength(0);
   });
 });

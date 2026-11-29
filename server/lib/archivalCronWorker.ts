@@ -4,7 +4,9 @@
  * S60-3: Background cron worker that checks the archival schedule config
  * and triggers archival jobs at the configured times.
  *
- * Pattern follows erpRetryWorker.ts: setInterval polling + immediate startup check.
+ * Pattern: setInterval polling + immediate startup check. (2026-11-29 DECON:
+ * the erpRetryWorker.ts this pattern was copied from was deleted with the
+ * erp vertical — this worker is independent and unaffected.)
  * Schedule: checks every 60 seconds if a scheduled archival is due.
  */
 import { runArchivalJob } from "./parquetArchival";

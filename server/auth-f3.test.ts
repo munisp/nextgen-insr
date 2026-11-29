@@ -355,7 +355,8 @@ describe("AUTH-17: financialProcedure coverage", () => {
     const required = [
       "transactions.create","transactions.reverse","transactions.approveReversal","transactions.rejectReversal",
       "insuranceWorkflows.payPremium","insuranceWorkflows.settleClaimPayment","insuranceWorkflows.adjudicateClaim",
-      "airtimeVending.vend","crossBorderRemittanceHub.initiateTransfer",
+      // 2026-11-29 (DECON): airtimeVending.vend / crossBorderRemittanceHub.initiateTransfer
+      // dropped — routers removed as non-insurance verticals; map entries removed in lockstep.
       "transactionReversalWorkflow.create","transactionReversalWorkflow.review","transactionReversalWorkflow.execute",
       "premiumTopUp.topUp","disputeRefund.initiateRefund","merchantPayments.pay","splitPayments.createSplit",
       "agentLoanFacility.applyLoan","billingLedger.recordSplit",

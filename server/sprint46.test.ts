@@ -422,7 +422,14 @@ describe("Sprint 46: Data Integrity", () => {
     // (BASE TABLE, current schema — this gate's runtime information_schema
     // count). Honest-count drift, not a weakening; measured number wins.
     // 283 + 12 = 295.
-    expect(stats.totalTables).toBe(295);
+    // 2026-11-29 (DECON wave, lead-approved): −2 tables erp_sync_log,
+    // erp_config (+ their enums erp_sync_status, erp_type) — the
+    // non-insurance ERP vertical removed with the erp router (decon-audit
+    // REMOVE class; user directive 2026-11-27; production drop DDL:
+    // drizzle/0097_decon_drop_erp_vertical.sql). 295 − 2 = 293.
+    // Honest-count drift, not a weakening — the gate still counts
+    // information_schema at runtime; measured number wins.
+    expect(stats.totalTables).toBe(293);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

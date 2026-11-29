@@ -4,7 +4,8 @@
  * Real-time analytics dashboard for InsurePortal POS Shell.
  * Shows:
  *  - MQTT message throughput (messages/min over time)
- *  - ERP sync success rate (pie + trend)
+ *  2026-11-29 (DECON): ERP sync widgets removed — analytics.getErpSyncStats
+ *  deleted with the non-insurance erp vertical (decon-audit REMOVE class).
  *  - Live stats cards (total messages, avg throughput, sync rate, pending retries)
  *  - Auto-refresh every 30 seconds with manual refresh button
  */
@@ -38,9 +39,6 @@ import {
 import {
   RefreshCw,
   Activity,
-  CheckCircle2,
-  XCircle,
-  Clock,
   Wifi,
 } from "lucide-react";
 import { format } from "date-fns";
@@ -101,7 +99,6 @@ function StatCard({
 // ── Main component ────────────────────────────────────────────────────────────
 export default function AnalyticsDashboard() {
   const [mqttMinutes, setMqttMinutes] = useState(60);
-  const [erpHours, setErpHours] = useState(24);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const refresh = useCallback(() => setRefreshKey(k => k + 1), []);
@@ -110,12 +107,6 @@ export default function AnalyticsDashboard() {
   const { data: throughputData, isLoading: loadingThroughput } =
     trpc.analytics.getMqttThroughput.useQuery(
       { minutes: mqttMinutes },
-      { refetchInterval: 30_000 }
-    );
-
-  const { data: erpStats, isLoading: loadingErp } =
-    trpc.analytics.getErpSyncStats.useQuery(
-      { hours: erpHours },
       { refetchInterval: 30_000 }
     );
 
@@ -170,14 +161,8 @@ export default function AnalyticsDashboard() {
       }));
   })();
 
-  // ── ERP pie data ──────────────────────────────────────────────────────────
-  const erpPieData = erpStats
-    ? [
-        { name: "Synced", value: erpStats.synced },
-        { name: "Failed", value: erpStats.failed },
-        { name: "Pending", value: erpStats.pending },
-      ].filter(d => d.value > 0)
-    : [];
+  // 2026-11-29 (DECON): erpStats query + pie data removed with the erp
+  // vertical (decon-audit REMOVE class).
 
   // ── Live stat lookups ─────────────────────────────────────────────────────
   const liveMap = new Map<string, number>();
@@ -190,7 +175,7 @@ export default function AnalyticsDashboard() {
     (liveMap.get("mqtt.messages.total") ?? 0) || totalSent + totalBuffered;
   const avgPerMin = throughputData?.avgPerMinute ?? 0;
 
-  const loading = loadingThroughput || loadingErp || loadingLive;
+  const loading = loadingThroughput || loadingLive;
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto">
@@ -202,7 +187,7 @@ export default function AnalyticsDashboard() {
             Real-Time Analytics
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            MQTT throughput · ERP sync success rate · Live metrics
+            MQTT throughput · Live metrics
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -239,24 +224,6 @@ export default function AnalyticsDashboard() {
           value={`${avgPerMin.toFixed(1)}/min`}
           sub={`Last ${mqttMinutes} min`}
           colour={COLOURS.sent}
-        />
-        <StatCard
-          icon={CheckCircle2}
-          label="ERP Sync Rate"
-          value={`${erpStats?.successRate ?? 0}%`}
-          sub={`${erpStats?.synced ?? 0} synced / ${erpStats?.total ?? 0} total`}
-          colour={
-            erpStats && erpStats.successRate >= 90
-              ? COLOURS.synced
-              : COLOURS.failed
-          }
-        />
-        <StatCard
-          icon={Clock}
-          label="Pending Retries"
-          value={erpStats?.pending ?? 0}
-          sub={`${erpStats?.failed ?? 0} permanently failed`}
-          colour={COLOURS.pending}
         />
       </div>
 
@@ -360,206 +327,8 @@ export default function AnalyticsDashboard() {
         </CardContent>
       </Card>
 
-      {/* ── ERP Sync Charts ──────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Pie chart */}
-        <Card>
-          <CardHeader className="pb-2">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <CardTitle className="text-base flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-green-500" />
-                ERP Sync Breakdown
-              </CardTitle>
-              <Select
-                value={String(erpHours)}
-                onValueChange={v => setErpHours(Number(v))}
-              >
-                <SelectTrigger className="w-32 h-8 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="1">Last 1 hour</SelectItem>
-                  <SelectItem value="6">Last 6 hours</SelectItem>
-                  <SelectItem value="24">Last 24 hours</SelectItem>
-                  <SelectItem value="72">Last 3 days</SelectItem>
-                  <SelectItem value="168">Last 7 days</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </CardHeader>
-          <CardContent>
-            {erpPieData.length === 0 ? (
-              <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
-                No ERP sync data in this period.
-              </div>
-            ) : (
-              <div className="flex items-center gap-6">
-                <ResponsiveContainer width={180} height={180}>
-                  <PieChart>
-                    <Pie
-                      data={erpPieData}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={50}
-                      outerRadius={80}
-                      paddingAngle={3}
-                      dataKey="value"
-                    >
-                      {erpPieData.map((_, i) => (
-                        <Cell
-                          key={i}
-                          fill={PIE_COLOURS[i % PIE_COLOURS.length]}
-                        />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                  </PieChart>
-                </ResponsiveContainer>
-                <div className="flex-1 space-y-2">
-                  {[
-                    {
-                      label: "Synced",
-                      value: erpStats?.synced ?? 0,
-                      colour: COLOURS.synced,
-                      icon: CheckCircle2,
-                    },
-                    {
-                      label: "Failed",
-                      value: erpStats?.failed ?? 0,
-                      colour: COLOURS.failed,
-                      icon: XCircle,
-                    },
-                    {
-                      label: "Pending",
-                      value: erpStats?.pending ?? 0,
-                      colour: COLOURS.pending,
-                      icon: Clock,
-                    },
-                  ].map(({ label, value, colour, icon: Icon }: any) => (
-                    <div
-                      key={label}
-                      className="flex items-center gap-2 text-sm"
-                    >
-                      <Icon
-                        className="w-4 h-4 flex-shrink-0"
-                        style={{ color: colour }}
-                      />
-                      <span className="flex-1 text-muted-foreground">
-                        {label}
-                      </span>
-                      <span className="font-semibold tabular-nums">
-                        {value.toLocaleString()}
-                      </span>
-                    </div>
-                  ))}
-                  <div className="pt-2 border-t">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="text-muted-foreground">
-                        Success rate
-                      </span>
-                      <span
-                        className="font-bold text-base"
-                        style={{
-                          color:
-                            (erpStats?.successRate ?? 0) >= 90
-                              ? COLOURS.synced
-                              : COLOURS.failed,
-                        }}
-                      >
-                        {erpStats?.successRate ?? 0}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* ERP trend line */}
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base flex items-center gap-2">
-              <XCircle className="w-4 h-4 text-red-500" />
-              ERP Sync Trend
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ErpTrendChart hours={erpHours} refreshKey={refreshKey} />
-          </CardContent>
-        </Card>
-      </div>
+      {/* 2026-11-29 (DECON): ERP sync charts + trend removed with the
+          erp vertical (decon-audit REMOVE class). */}
     </div>
-  );
-}
-
-// ── ERP Trend Chart (separate component to isolate query) ─────────────────────
-function ErpTrendChart({ hours }: { hours: number; refreshKey: number }) {
-  const [fromMs] = useState(() => Date.now() - hours * 60 * 60 * 1000);
-  const { data: syncedSeries } = trpc.analytics.getTimeSeries.useQuery(
-    { metricName: "erp.sync.synced", fromMs, toMs: Date.now() },
-    { refetchInterval: 30_000 }
-  );
-  const { data: failedSeries } = trpc.analytics.getTimeSeries.useQuery(
-    { metricName: "erp.sync.failed", fromMs, toMs: Date.now() },
-    { refetchInterval: 30_000 }
-  );
-  const combined = (() => {
-    const sm = new Map<number, number>();
-    const fm = new Map<number, number>();
-    for (const p of syncedSeries?.series ?? [])
-      sm.set(new Date(p.bucket).getTime(), p.value);
-    for (const p of failedSeries?.series ?? [])
-      fm.set(new Date(p.bucket).getTime(), p.value);
-    const all = Array.from(
-      new Set([...Array.from(sm.keys()), ...Array.from(fm.keys())])
-    );
-    return all
-      .sort((a: any, b: any) => a - b)
-      .map(ts => ({
-        ts,
-        label: fmtTime(ts),
-        synced: sm.get(ts) ?? 0,
-        failed: fm.get(ts) ?? 0,
-      }));
-  })();
-
-  if (combined.length === 0) {
-    return (
-      <div className="h-48 flex items-center justify-center text-muted-foreground text-sm">
-        No trend data yet. ERP sync events will appear here.
-      </div>
-    );
-  }
-
-  return (
-    <ResponsiveContainer width="100%" height={200}>
-      <LineChart
-        data={combined}
-        margin={{ top: 5, right: 10, left: -10, bottom: 0 }}
-      >
-        <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-        <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-        <YAxis tick={{ fontSize: 11 }} allowDecimals={false} />
-        <Tooltip />
-        <Legend />
-        <Line
-          type="monotone"
-          dataKey="synced"
-          stroke={COLOURS.synced}
-          strokeWidth={2}
-          dot={false}
-          name="Synced"
-        />
-        <Line
-          type="monotone"
-          dataKey="failed"
-          stroke={COLOURS.failed}
-          strokeWidth={2}
-          dot={false}
-          name="Failed"
-        />
-      </LineChart>
-    </ResponsiveContainer>
   );
 }

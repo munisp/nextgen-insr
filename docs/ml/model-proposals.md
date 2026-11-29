@@ -1,3 +1,8 @@
+> **2026-11-29 (DECON):** the bill/airtime rails referenced below
+> (`memberBillPayments.pay`, `memberAirtime.vend`) were REMOVED as
+> non-insurance verticals (decon-audit REMOVE class). Read those mentions
+> as historical context; the momo cash-in rail survives.
+
 # Model Proposals (W11-B5)
 
 **Status: PROPOSALS ONLY.** No model is trained, deployed, or scheduled.

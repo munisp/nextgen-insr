@@ -53,6 +53,6 @@ data:
   FRAUD_SERVICE_URL: "http://fraud-detection.insurance-platform.svc.cluster.local:8007"
   COMMUNICATION_SERVICE_URL: "http://communication-service.insurance-platform.svc.cluster.local:8008"
   GEOSPATIAL_SERVICE_URL: "http://geospatial-service.insurance-platform.svc.cluster.local:8009"
-  TELCO_SERVICE_URL: "http://telco-integration.insurance-platform.svc.cluster.local:8010"
-  ERPNEXT_SERVICE_URL: "http://erpnext-integration.insurance-platform.svc.cluster.local:8011"
+  # 2026-11-29 (DECON): TELCO_SERVICE_URL / ERPNEXT_SERVICE_URL removed —
+  # modules deleted; no server consumer existed (grep-verified).
   OPENIMIS_SERVICE_URL: "http://openimis-integration.insurance-platform.svc.cluster.local:8012"

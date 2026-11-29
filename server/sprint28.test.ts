@@ -267,75 +267,10 @@ describe("Merchant Payments", () => {
   });
 });
 
-// ── 11. Bill Payments ────────────────────────────────────────────────────────
-describe("Bill Payments", () => {
-  it("should list billers", async () => {
-    const result = await caller.billPayments.billers();
-    expect(result).toHaveProperty("billers");
-    expect(Array.isArray(result.billers)).toBe(true);
-  });
-
-  it("should list history", async () => {
-    const result = await caller.billPayments.history();
-    expect(result).toHaveProperty("payments");
-  });
-
-  it("should return analytics", async () => {
-    const result = await caller.billPayments.analytics();
-    expect(result).toHaveProperty("totalPayments");
-    expect(result).toHaveProperty("totalVolume");
-    expect(result).toHaveProperty("successRate");
-  });
-});
-
-// ── 12. Airtime Vending ──────────────────────────────────────────────────────
-describe("Airtime Vending", () => {
-  it("should list networks", async () => {
-    const result = await caller.airtimeVending.networks();
-    expect(result).toHaveProperty("networks");
-    expect(Array.isArray(result.networks)).toBe(true);
-  });
-
-  it("should list data bundles", async () => {
-    const result = await caller.airtimeVending.dataBundles({
-      networkId: "mtn",
-    });
-    expect(result).toHaveProperty("bundles");
-  });
-
-  it("should list history", async () => {
-    const result = await caller.airtimeVending.history();
-    expect(result).toHaveProperty("transactions");
-  });
-
-  it("should return analytics", async () => {
-    const result = await caller.airtimeVending.analytics();
-    expect(result).toHaveProperty("totalTransactions");
-    expect(result).toHaveProperty("totalVolume");
-    expect(result).toHaveProperty("totalCommission");
-  });
-});
-
-// ── 13. Loan Disbursement ────────────────────────────────────────────────────
-describe("Loan Disbursement", () => {
-  it("should list products", async () => {
-    const result = await caller.loanDisbursement.products();
-    expect(result).toHaveProperty("products");
-    expect(Array.isArray(result.products)).toBe(true);
-  });
-
-  it("should list applications", async () => {
-    const result = await caller.loanDisbursement.list();
-    expect(result).toHaveProperty("applications");
-  });
-
-  it("should return analytics", async () => {
-    const result = await caller.loanDisbursement.analytics();
-    expect(result).toHaveProperty("totalApplications");
-    expect(result).toHaveProperty("totalDisbursed");
-    expect(result).toHaveProperty("defaultRate");
-  });
-});
+// 2026-11-29 (DECON): describes 11 "Bill Payments", 12 "Airtime Vending",
+// 13 "Loan Disbursement" deleted with those routers (non-insurance
+// verticals, decon-audit REMOVE class). This file is quarantined
+// (vitest.config exclude) — assertions for KEEP routers are untouched.
 
 // ── 14. Insurance Products ───────────────────────────────────────────────────
 describe("Insurance Products", () => {
@@ -438,26 +373,8 @@ describe("Account Opening", () => {
   });
 });
 
-// ── 19. Tax Collection ───────────────────────────────────────────────────────
-describe("Tax Collection", () => {
-  it("should list tax types", async () => {
-    const result = await caller.taxCollection.taxTypes();
-    expect(result).toHaveProperty("taxTypes");
-    expect(Array.isArray(result.taxTypes)).toBe(true);
-  });
-
-  it("should list history", async () => {
-    const result = await caller.taxCollection.history();
-    expect(result).toHaveProperty("payments");
-  });
-
-  it("should return analytics", async () => {
-    const result = await caller.taxCollection.analytics();
-    expect(result).toHaveProperty("totalPayments");
-    expect(result).toHaveProperty("totalVolume");
-    expect(result).toHaveProperty("totalCommission");
-  });
-});
+// 2026-11-29 (DECON): describe 19 "Tax Collection" deleted with the
+// taxCollection router (decon-audit REMOVE-flag).
 
 // ── 20. Pension Collection ───────────────────────────────────────────────────
 describe("Pension Collection", () => {
@@ -480,24 +397,5 @@ describe("Pension Collection", () => {
   });
 });
 
-// ── 21. Remittance ───────────────────────────────────────────────────────────
-describe("Remittance", () => {
-  it("should list partners", async () => {
-    const result = await caller.remittanceDedicated.partners();
-    expect(result).toHaveProperty("partners");
-    expect(Array.isArray(result.partners)).toBe(true);
-  });
-
-  it("should list history", async () => {
-    const result = await caller.remittanceDedicated.history();
-    expect(result).toHaveProperty("transactions");
-  });
-
-  it("should return analytics", async () => {
-    const result = await caller.remittanceDedicated.analytics();
-    expect(result).toHaveProperty("totalTransactions");
-    expect(result).toHaveProperty("totalVolume");
-    expect(result).toHaveProperty("totalFees");
-    expect(result).toHaveProperty("totalCommission");
-  });
-});
+// 2026-11-29 (DECON): describe 21 "Remittance" deleted with the
+// remittance router (non-insurance remittance vertical).

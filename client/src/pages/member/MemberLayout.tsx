@@ -33,7 +33,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AlertTriangle, FileText, ShieldCheck, CreditCard, User, FileSignature, RefreshCw, Users, FilePenLine, Wallet, PiggyBank, Star, UserPlus, LifeBuoy, Bell, AlertCircle, ScanFace, Receipt, Smartphone, ArrowLeftRight, CloudSun, Store } from "lucide-react";
+import { AlertTriangle, FileText, ShieldCheck, CreditCard, User, FileSignature, RefreshCw, Users, FilePenLine, Wallet, PiggyBank, Star, UserPlus, LifeBuoy, Bell, AlertCircle, ScanFace, Smartphone, ArrowLeftRight, CloudSun, Store } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/member/quotes", label: "Quotes", icon: FileSignature },
@@ -61,8 +61,10 @@ const NAV_ITEMS = [
   // 2026-10-06 (W7-B10): money tools & marketplace — bills (catalog +
   // validation only), airtime & mobile money (read-only), FX, parametric
   // coverage, product browse.
-  { href: "/member/bills", label: "Bills", icon: Receipt },
-  { href: "/member/airtime", label: "Airtime & MoMo", icon: Smartphone },
+  // 2026-11-29 (DECON): /member/bills nav removed with the bill-pay
+  // vertical; the airtime rail of /member/airtime removed, so the label is
+  // now the honest "Mobile Money" (route path kept stable).
+  { href: "/member/airtime", label: "Mobile Money", icon: Smartphone },
   { href: "/member/fx", label: "FX Rates", icon: ArrowLeftRight },
   { href: "/member/parametric", label: "Parametric", icon: CloudSun },
   { href: "/member/products", label: "Marketplace", icon: Store },
