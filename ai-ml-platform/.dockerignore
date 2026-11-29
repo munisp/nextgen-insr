@@ -1,0 +1,12 @@
+# 2026-11-30 (W2-A): keep the ai-ml-platform image lean and reproducible.
+.git
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+tests/
+continuous_training/logs/
+continuous_training/ingested_data/
+continuous_training/watermarks/
+results/
+# Benchmark artifacts are committed records, not runtime inputs.
+serving/onnx_cpu_benchmark_results.json

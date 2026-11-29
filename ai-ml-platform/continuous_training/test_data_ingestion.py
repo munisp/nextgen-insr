@@ -14,10 +14,16 @@ Pins the honest-labeling contract of continuous_training/data_ingestion.py:
     raw epoch float).
   - _to_iso_watermark normalizes epochs / Timestamps / datetimes to ISO-8601.
 
-The fallback path is exercised for real (no psycopg2 in the test environment
-→ genuine ImportError). The success path substitutes the psycopg2 module and
-pd.read_sql at the import boundary (test harness only — production code is
-unmodified).
+The fallback path is exercised for real against a genuinely unreachable
+PostgreSQL. 2026-11-30 (W2-A fix-cycle R1): the failure mode is
+environment-dependent — without psycopg2 installed it is a genuine
+ImportError; with psycopg2 installed (the shipped ai-ml-platform image and
+dep-complete CI, per the W2-A dependency declarations) it is a genuine
+OperationalError: connection refused. Both are real failures; the test
+asserts the honest-labeling contract in either environment (see the
+TestSyntheticFallbackLabeling docstring). The success path substitutes the
+psycopg2 module and pd.read_sql at the import boundary (test harness only —
+production code is unmodified).
 
 Runnable with plain `python -m pytest` or `python -m unittest`.
 """
@@ -62,9 +68,30 @@ def _make_ingester(tmp: Path) -> PlatformDataIngester:
 
 
 class TestSyntheticFallbackLabeling(unittest.TestCase):
-    """PostgreSQL down (psycopg2 genuinely absent) → honest synthetic label."""
+    """PostgreSQL unreachable (for ANY reason) → honest synthetic label.
+
+    2026-11-30 (W2-A fix-cycle R1): this class previously assumed the ONLY
+    way the live read can fail is `import psycopg2` raising ImportError
+    (driver absent). W2-A correctly declares psycopg2-binary as a runtime
+    dependency (it was already imported by data_ingestion.py), so in the
+    shipped image / dep-complete CI the driver is PRESENT and the real
+    failure is `psycopg2.OperationalError: connection refused` — the old
+    `assertIn("psycopg2", fallback_reason)` was environment-fragile.
+
+    The contract pinned here is env-robust and no weaker: when the live
+    PostgreSQL read fails for any reason, ingestion MUST fall back to the
+    lakehouse AND label it honestly — synthetic=True, source never claims
+    postgresql, and fallback_reason carries the REAL exception identity
+    ("<ExceptionClass>: <message>"). The per-env expected exception is
+    derived deterministically from driver availability (stronger than a
+    substring union: each environment must produce its own honest reason).
+    """
 
     def test_fallback_labels_lakehouse_not_postgresql(self):
+        import importlib.util
+
+        driver_present = importlib.util.find_spec("psycopg2") is not None
+
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             feature_dir = tmp / "lakehouse_store" / "fraud_features"
@@ -82,7 +109,22 @@ class TestSyntheticFallbackLabeling(unittest.TestCase):
             self.assertNotIn("postgresql", result.source)
             self.assertTrue(result.synthetic)
             self.assertIsNotNone(result.fallback_reason)
-            self.assertIn("psycopg2", result.fallback_reason)
+            # 2026-11-30 (W2-A R1): fallback_reason must carry the REAL
+            # failure — non-empty, formatted "<ExceptionClass>: <message>",
+            # and matching this environment's deterministic failure mode.
+            reason = result.fallback_reason.strip()
+            self.assertTrue(reason, "fallback_reason must be non-empty")
+            self.assertRegex(
+                reason,
+                r"^[A-Za-z_][\w.]*(Error|Exception|Timeout|Interrupt)\b",
+                "fallback_reason must carry the real exception class name",
+            )
+            if driver_present:
+                # Driver loaded but no server is listening in the test env.
+                self.assertIn("OperationalError", reason)
+            else:
+                # Driver import itself failed — the module name is honest here.
+                self.assertIn("psycopg2", reason)
             self.assertEqual(result.n_rows, 2)
             self.assertTrue(any("SYNTHETIC" in m for m in logs.output))
             self.assertTrue(any("FALLBACK" in m for m in logs.output))

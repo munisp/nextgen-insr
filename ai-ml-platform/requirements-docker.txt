@@ -1,0 +1,22 @@
+# 2026-11-30 (W2-A): pinned runtime deps for the ai-ml-platform image.
+# torch is intentionally ABSENT — the Dockerfile installs the CPU-only wheel
+# first from https://download.pytorch.org/whl/cpu (the PyPI wheel pulls ~2GB
+# of CUDA libraries this platform never uses; all models are CPU-pinned).
+numpy>=1.26,<3
+pandas>=2.2,<3
+scikit-learn>=1.4
+scipy>=1.11
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+onnx>=1.16
+onnxruntime>=1.17
+pyarrow>=15
+deltalake>=0.15
+psycopg2-binary>=2.9.9
+# mlflow-skinny = the MLflow tracking/registry REST client without the
+# server/UI stack — the registry migration (continuous_training/
+# model_registry.py) only needs MlflowClient against the compose `mlflow`
+# service.
+mlflow-skinny>=2.9,<3
+structlog>=23

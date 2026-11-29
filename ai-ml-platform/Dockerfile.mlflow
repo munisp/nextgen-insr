@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# MLflow tracking server for the platform (2026-11-30, W2-A, ml-audit §11 #2).
+#
+# Thin layer over the official image adding the PostgreSQL driver — the
+# upstream image ships WITHOUT psycopg2 (mlflow/mlflow#9513), so a Postgres
+# --backend-store-uri fails at startup without this layer.
+# =============================================================================
+FROM ghcr.io/mlflow/mlflow:v2.21.3
+
+RUN pip install --no-cache-dir "psycopg2-binary>=2.9.9,<2.10"
+
+# Server command is supplied by docker-compose / k8s:
+#   mlflow server --host 0.0.0.0 --port 5000 \
+#     --backend-store-uri postgresql://...@postgres:5432/mlflow \
+#     --default-artifact-root /mlflow/artifacts
+EXPOSE 5000

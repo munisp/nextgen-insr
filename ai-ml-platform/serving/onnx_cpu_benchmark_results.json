@@ -1,0 +1,90 @@
+{
+  "benchmark_date": "2026-11-29T18:33:18.806333+00:00",
+  "hardware": {
+    "processor": "AMD EPYC",
+    "machine": "x86_64",
+    "python_version": "3.12.12",
+    "cpu_count": 2,
+    "onnxruntime_version": "1.32.0",
+    "providers": [
+      "CPUExecutionProvider"
+    ]
+  },
+  "config": {
+    "n_runs": 200,
+    "batch_size": 32
+  },
+  "models": {
+    "anomaly_detection": {
+      "status": "ok",
+      "input_dim": 8,
+      "batch_size": 32,
+      "n_runs": 200,
+      "warmup_runs": 20,
+      "latency_p50_ms": 0.0227,
+      "latency_p95_ms": 0.0745,
+      "latency_p99_ms": 0.8126,
+      "latency_mean_ms": 0.0912,
+      "latency_min_ms": 0.0213,
+      "latency_max_ms": 8.36,
+      "total_samples": 1000,
+      "total_time_ms": 3.1,
+      "per_sample_ms": 0.0031,
+      "throughput_per_sec": 322148.0
+    },
+    "churn_prediction": {
+      "status": "ok",
+      "input_dim": 20,
+      "batch_size": 32,
+      "n_runs": 200,
+      "warmup_runs": 20,
+      "latency_p50_ms": 0.0597,
+      "latency_p95_ms": 0.2527,
+      "latency_p99_ms": 9.8877,
+      "latency_mean_ms": 0.3707,
+      "latency_min_ms": 0.055,
+      "latency_max_ms": 24.1269,
+      "total_samples": 1000,
+      "total_time_ms": 57.84,
+      "per_sample_ms": 0.0578,
+      "throughput_per_sec": 17289.0
+    },
+    "claims_adjudication": {
+      "status": "skipped_no_onnx_export"
+    },
+    "credit_scoring": {
+      "status": "ok",
+      "input_dim": 21,
+      "batch_size": 32,
+      "n_runs": 200,
+      "warmup_runs": 20,
+      "latency_p50_ms": 0.0568,
+      "latency_p95_ms": 0.0629,
+      "latency_p99_ms": 4.0648,
+      "latency_mean_ms": 0.1298,
+      "latency_min_ms": 0.0429,
+      "latency_max_ms": 4.101,
+      "total_samples": 1000,
+      "total_time_ms": 0.89,
+      "per_sample_ms": 0.0009,
+      "throughput_per_sec": 1127738.0
+    },
+    "fraud_detection": {
+      "status": "ok",
+      "input_dim": 22,
+      "batch_size": 32,
+      "n_runs": 200,
+      "warmup_runs": 20,
+      "latency_p50_ms": 0.0912,
+      "latency_p95_ms": 0.2643,
+      "latency_p99_ms": 3.5873,
+      "latency_mean_ms": 0.2227,
+      "latency_min_ms": 0.0905,
+      "latency_max_ms": 8.2265,
+      "total_samples": 1000,
+      "total_time_ms": 7.77,
+      "per_sample_ms": 0.0078,
+      "throughput_per_sec": 128727.0
+    }
+  }
+}
