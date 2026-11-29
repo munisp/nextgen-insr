@@ -164,6 +164,23 @@ spec:
           value: /ai-ml/inference_logs
         - name: AI_ML_DRIFT_STATUS_FILE
           value: /ai-ml/inference_logs/drift_status.json
+        # 2026-11-30 (W2-D): fraud-ring graph sync sidecar (analysis path —
+        # never blocks training; honestly skips when Neo4j is down).
+        - name: CT_GRAPH_SYNC_ENABLED
+          value: "true"
+        - name: NEO4J_URI
+          value: bolt://neo4j:7687
+        - name: NEO4J_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-credentials
+              key: auth
+        # 2026-11-30 (W2-D): distributed training through ray-head —
+        # OPT-IN (default false = local training, see RAY.md).
+        - name: CT_RAY_ENABLED
+          value: "false"
+        - name: RAY_ADDRESS
+          value: ray://ray-head:10001
         volumeMounts:
         - name: ai-ml-logs
           mountPath: /ai-ml/inference_logs
@@ -403,4 +420,179 @@ spec:
                 cpu: "2000m"
           imagePullSecrets:
           - name: registry-credentials
+---
+# 2026-11-30 (W2-D): REAL Neo4j for fraud-ring graph analysis
+# (fraud_graph/graph_sync.py — analysis sidecar, NOT a scoring path).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: neo4j-data
+  namespace: insurance-platform
+  labels:
+    app: neo4j
+    tier: ml
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neo4j
+  namespace: insurance-platform
+  labels:
+    app: neo4j
+    tier: ml
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: neo4j
+  template:
+    metadata:
+      labels:
+        app: neo4j
+        tier: ml
+    spec:
+      serviceAccountName: insurance-platform
+      containers:
+      - name: neo4j
+        image: neo4j:5-community
+        ports:
+        - containerPort: 7474
+          name: http
+        - containerPort: 7687
+          name: bolt
+        env:
+        - name: NEO4J_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: neo4j-credentials
+              key: auth
+        - name: NEO4J_server_memory_heap_max__size
+          value: 1g
+        - name: NEO4J_server_memory_pagecache_size
+          value: 512m
+        - name: NEO4J_server_default__listen__address
+          value: 0.0.0.0
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "250m"
+          limits:
+            memory: "2Gi"
+            cpu: "1000m"
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 7474
+          initialDelaySeconds: 45
+          periodSeconds: 10
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: neo4j-data
+      imagePullSecrets:
+      - name: registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neo4j
+  namespace: insurance-platform
+  labels:
+    app: neo4j
+    tier: ml
+spec:
+  selector:
+    app: neo4j
+  ports:
+  - name: http
+    port: 7474
+    targetPort: 7474
+  - name: bolt
+    port: 7687
+    targetPort: 7687
+---
+# 2026-11-30 (W2-D): single-node Ray head. The CT pipeline routes
+# distributed training here ONLY when CT_RAY_ENABLED=true (default off —
+# see ai-ml-platform/RAY.md). Ray Serve and multi-node clusters are NOT
+# deployed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ray-head
+  namespace: insurance-platform
+  labels:
+    app: ray-head
+    tier: ml
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ray-head
+  template:
+    metadata:
+      labels:
+        app: ray-head
+        tier: ml
+    spec:
+      serviceAccountName: insurance-platform
+      containers:
+      - name: ray-head
+        image: rayproject/ray:2.9.3-cpu
+        command: ["ray", "start", "--head", "--dashboard-host", "0.0.0.0", "--block"]
+        ports:
+        - containerPort: 6379
+          name: gcs
+        - containerPort: 8265
+          name: dashboard
+        - containerPort: 10001
+          name: client
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "3Gi"
+            cpu: "2000m"
+        readinessProbe:
+          exec:
+            command: ["sh", "-c", "ray status --address 127.0.0.1:6379 >/dev/null 2>&1"]
+          initialDelaySeconds: 20
+          periodSeconds: 10
+      imagePullSecrets:
+      - name: registry-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ray-head
+  namespace: insurance-platform
+  labels:
+    app: ray-head
+    tier: ml
+spec:
+  selector:
+    app: ray-head
+  ports:
+  - name: gcs
+    port: 6379
+    targetPort: 6379
+  - name: dashboard
+    port: 8265
+    targetPort: 8265
+  - name: client
+    port: 10001
+    targetPort: 10001
 ---

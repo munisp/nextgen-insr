@@ -1,9 +1,21 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# DEPRECATED — 2026-11-30 (W2-D, Ray dedupe): this module is the LEGACY Ray
+# Tune/ASHA CLI. The canonical distributed-training implementation is
+# ai-ml-platform/ray_distributed/distributed_trainer.py (Ray Train
+# TorchTrainer; also the path the CT pipeline routes through when
+# CT_RAY_ENABLED=true). This file is retained for reference only, is not
+# imported by any production code path, and must not gain new callers.
+# ═══════════════════════════════════════════════════════════════════════════
 import os
 import psycopg2
 import psycopg2.extras
 import logging
 
 logger = logging.getLogger(__name__)
+logger.warning(
+    "training/ray_distributed_training.py is DEPRECATED (2026-11-30, W2-D) — "
+    "use ray_distributed/distributed_trainer.py (canonical)"
+)
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://insuretech:insuretech@localhost:5432/insuretech")
 _db_conn = None

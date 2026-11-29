@@ -10,6 +10,10 @@ Provides distributed training and hyperparameter tuning using Ray:
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 import json
 import time
 from dataclasses import dataclass
@@ -61,20 +65,36 @@ class RayDistributedTrainer:
         self._initialized = False
 
     def initialize(self, n_cpus: int = 4) -> None:
-        """Initialize Ray runtime."""
+        """Initialize Ray runtime.
+
+        2026-11-30 (W2-D): when RAY_ADDRESS is set (e.g.
+        ray://ray-head:10001 in the compose/k8s deployment) connect to that
+        REAL cluster; otherwise start a real single-node local cluster.
+        Connection failures RAISE — the caller (CT pipeline) decides
+        whether to fall back to local training; nothing is faked.
+        """
         if not HAS_RAY:
             print("  [Ray] ray not installed — running in local fallback mode")
             return
 
         if not ray.is_initialized():
-            ray.init(
-                num_cpus=n_cpus,
-                num_gpus=0,
-                logging_level="warning",
-                include_dashboard=False,
-            )
-            self._initialized = True
-            print(f"  [Ray] Initialized with {n_cpus} CPUs")
+            import os
+            address = os.environ.get("RAY_ADDRESS")
+            if address:
+                ray.init(address=address, logging_level="warning")
+                print(f"  [Ray] Connected to cluster at {address}")
+            else:
+                ray.init(
+                    num_cpus=n_cpus,
+                    num_gpus=0,
+                    logging_level="warning",
+                    include_dashboard=False,
+                )
+                print(f"  [Ray] Initialized local single-node cluster ({n_cpus} CPUs)")
+        # 2026-11-30 (W2-D): was inside the `not ray.is_initialized()` branch
+        # — attaching to an ALREADY-running cluster left _initialized False
+        # and silently degraded every run to local_fallback.
+        self._initialized = ray.is_initialized()
 
     def shutdown(self) -> None:
         if HAS_RAY and ray.is_initialized():
@@ -211,6 +231,12 @@ class RayDistributedTrainer:
             optimizer = torch.optim.AdamW(model.parameters(), lr=ray_config["lr"])
             criterion = nn.BCEWithLogitsLoss()
 
+            # 2026-11-30 (W2-D): report a REAL best-epoch checkpoint so the
+            # distributed run yields an artifact (was: metrics only — the
+            # trained weights died with the worker).
+            best_auc = -1.0
+            unwrapped = getattr(model, "module", model)
+
             for epoch in range(ray_config["n_epochs"]):
                 model.train()
                 for xb, yb in train_loader:
@@ -224,6 +250,23 @@ class RayDistributedTrainer:
                     val_probs = torch.sigmoid(model(torch.from_numpy(X_vl))).numpy()
                 auc = float(roc_auc_score(y_vl, val_probs)) if len(np.unique(y_vl)) > 1 else 0.0
 
+                checkpoint = None
+                if auc > best_auc:
+                    best_auc = auc
+                    try:
+                        import tempfile
+                        with tempfile.TemporaryDirectory() as ckpt_dir:
+                            torch.save(
+                                {"epoch": epoch + 1, "auc": auc,
+                                 "state_dict": unwrapped.state_dict()},
+                                f"{ckpt_dir}/best.pt",
+                            )
+                            checkpoint = ray_train.Checkpoint.from_directory(ckpt_dir)
+                            ray_train.report({"auc": auc, "epoch": epoch + 1},
+                                             checkpoint=checkpoint)
+                            continue
+                    except Exception as exc:  # checkpoint API drift: metrics still honest
+                        logger.warning("ray checkpoint report failed (%s) — metrics only", exc)
                 ray_train.report({"auc": auc, "epoch": epoch + 1})
 
         trainer = TorchTrainer(
@@ -248,6 +291,26 @@ class RayDistributedTrainer:
         result = trainer.fit()
         elapsed = time.time() - start
 
+        # 2026-11-30 (W2-D): persist the real best-checkpoint artifact when
+        # the workers reported one; artifact_status is honest either way.
+        artifact_path: str | None = None
+        artifact_status = "metrics_only"
+        try:
+            best_ckpt = result.best_checkpoints[0][0] if result.best_checkpoints else result.checkpoint
+            if best_ckpt is not None:
+                import tempfile
+                with best_ckpt.as_directory() as ckpt_dir:
+                    state = torch.load(
+                        f"{ckpt_dir}/best.pt", map_location="cpu", weights_only=True
+                    )
+                out = Path(self.storage_dir) / f"{config.model_name}_ray_best.pt"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(state, out)
+                artifact_path = str(out)
+                artifact_status = "best_checkpoint"
+        except Exception as exc:
+            logger.warning("ray best-checkpoint extraction failed (%s) — metrics only", exc)
+
         return {
             "model_name": config.model_name,
             "best_auc": round(result.metrics.get("auc", 0.0), 4),
@@ -255,6 +318,8 @@ class RayDistributedTrainer:
             "total_time_s": round(elapsed, 2),
             "mode": "ray_distributed",
             "n_workers": config.n_workers,
+            "artifact_path": artifact_path,
+            "artifact_status": artifact_status,
         }
 
     def hyperparameter_search(
