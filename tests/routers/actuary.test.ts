@@ -28,6 +28,11 @@
  * case. Modules are re-imported under vi.resetModules + vi.stubEnv exactly
  * like server/_core/permifyBootGuardW23.test.ts so the module-scoped
  * PERMIFY_URL binding picks up the fake's ephemeral port.
+ *
+ * 2026-11-29 (C6 fix cycle 1, CI #367): the DB outage in the authz legs is
+ * FORCED explicitly (stubForcedDbOutage blanks POSTGRES_URL/DATABASE_URL
+ * before the module re-import) instead of relying on ambient env — CI
+ * provides a live postgres service and the ambient version failed there.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import http from "node:http";
@@ -168,6 +173,45 @@ async function expectTrpcCode(p: Promise<unknown>, code: string) {
   }
 }
 
+/**
+ * 2026-11-29 (C6 fix cycle 1, CI #367): the DB-outage legs below previously
+ * relied on the AMBIENT environment having no DATABASE_URL/POSTGRES_URL —
+ * CI's postgres service makes getDb() return a live handle, the calls
+ * succeeded, and the PRECONDITION_FAILED assertions failed. The outage is
+ * now FORCED explicitly: stubbing both connection-config vars to "" drives
+ * getDb() down its unconfigured path (empty url → null under
+ * NODE_ENV=test, server/db.ts getDb()), so requireRealDb throws the
+ * PRECONDITION_FAILED DB gate deterministically in BOTH environments
+ * (local no-DB and CI live-postgres). vi.unstubAllEnvs in afterEach
+ * restores the ambient env for other suites. Nothing is weakened — the
+ * assertion still fails if the call succeeds or throws a different code,
+ * and expectTrpcDbGate additionally pins the gate's message marker so a
+ * PRECONDITION_FAILED from some OTHER code path cannot false-pass.
+ */
+function stubForcedDbOutage() {
+  vi.stubEnv("POSTGRES_URL", "");
+  vi.stubEnv("DATABASE_URL", "");
+}
+
+async function expectTrpcDbGate(p: Promise<unknown>) {
+  try {
+    await p;
+    throw new Error("expected TRPCError PRECONDITION_FAILED, but call succeeded");
+  } catch (err) {
+    expect(
+      (err as { code?: string }).code,
+      `expected PRECONDITION_FAILED, got: ${(err as Error).message}`
+    ).toBe("PRECONDITION_FAILED");
+    // Teeth: pin the fail-closed DB gate specifically (requireRealDb's
+    // message), not just the code — a PRECONDITION_FAILED raised by some
+    // unrelated path would false-pass a code-only check.
+    expect(
+      (err as Error).message,
+      `expected the forced DB-outage gate message, got: ${(err as Error).message}`
+    ).toContain("no database is configured");
+  }
+}
+
 const VALID_QUOTE = {
   productLine: "motor",
   variables: { vehicle_class: "saloon" },
@@ -261,14 +305,15 @@ function pricingUrl(): string {
 describe("W34-D: reserveEstimate authz (actuary permitted, non-actuary FORBIDDEN)", () => {
   it("actuary-permitted subject passes the gate (reaches the honest DB-outage PRECONDITION_FAILED, not FORBIDDEN)", async () => {
     DENIED_SUBJECTS.clear();
+    // 2026-11-29 (C6 fix cycle 1, CI #367): force the DB outage explicitly —
+    // CI provides a live postgres, under which the ambient-env version of
+    // this leg failed (call succeeded). Deterministic in both envs.
+    stubForcedDbOutage();
     const { actuaryRouter } = await freshRouter();
     const caller = actuaryRouter.createCaller(ctxFor(actuaryUser));
-    // Authz passes; with no database configured the read fails closed at
-    // the DB gate (W29 posture) — proving FORBIDDEN was never thrown.
-    await expectTrpcCode(
-      caller.reserveEstimate({ line: "motor" }),
-      "PRECONDITION_FAILED"
-    );
+    // Authz passes; the forced-outage DB gate fails closed (W29 posture) —
+    // proving FORBIDDEN was never thrown.
+    await expectTrpcDbGate(caller.reserveEstimate({ line: "motor" }));
   });
 
   it("subject DENIED the actuary permission → FORBIDDEN", async () => {
@@ -294,13 +339,15 @@ describe("W34-D: reserveEstimate authz (actuary permitted, non-actuary FORBIDDEN
 
   it("unknown product line is an honest found:false, not fabricated reserves", async () => {
     DENIED_SUBJECTS.clear();
+    // 2026-11-29 (C6 fix cycle 1, CI #367): forced outage — deterministic in
+    // both envs (CI's live postgres previously made this leg assert
+    // PRECONDITION_FAILED while the call succeeded). Gate order authz → DB
+    // (never a fabricated empty result) is asserted with the pinned gate
+    // message; the authz-passing subject reaches the DB gate, proving the
+    // unknown line is never short-circuited into a fabricated result.
+    stubForcedDbOutage();
     const { actuaryRouter } = await freshRouter();
     const caller = actuaryRouter.createCaller(ctxFor(actuaryUser));
-    // DB outage → PRECONDITION_FAILED before line resolution; assert that
-    // the gate order is authz → DB (never a fabricated empty result).
-    await expectTrpcCode(
-      caller.reserveEstimate({ line: "not_a_line" }),
-      "PRECONDITION_FAILED"
-    );
+    await expectTrpcDbGate(caller.reserveEstimate({ line: "not_a_line" }));
   });
 });

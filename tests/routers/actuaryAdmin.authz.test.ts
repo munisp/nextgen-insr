@@ -25,6 +25,12 @@
  * refused, the W23 discard-port posture) for the DOWN case. Modules are
  * re-imported under vi.resetModules + vi.stubEnv so the module-scoped
  * PERMIFY_URL binds the address under test.
+ *
+ * 2026-11-29 (C6 fix cycle 1, CI #367): the DB outage in the UP granted
+ * legs is FORCED explicitly (stubForcedDbOutage blanks
+ * POSTGRES_URL/DATABASE_URL before the module re-import) instead of
+ * relying on ambient env — CI provides a live postgres service and the
+ * ambient version failed there.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import http from "node:http";
@@ -122,6 +128,44 @@ async function expectTrpcCode(p: Promise<unknown>, code: string) {
   }
 }
 
+/**
+ * 2026-11-29 (C6 fix cycle 1, CI #367): the Permify-UP granted legs below
+ * previously relied on the AMBIENT environment having no
+ * DATABASE_URL/POSTGRES_URL — CI's postgres service makes getDb() return a
+ * live handle, the mutations proceeded, and the PRECONDITION_FAILED
+ * assertions failed ("call succeeded"). The outage is now FORCED
+ * explicitly: stubbing both connection-config vars to "" drives getDb()
+ * down its unconfigured path (empty url → null under NODE_ENV=test,
+ * server/db.ts getDb()), so requireRealDb throws the PRECONDITION_FAILED
+ * DB gate deterministically in BOTH environments. vi.unstubAllEnvs in
+ * afterEach restores the ambient env. Nothing is weakened — the assertion
+ * still fails if the call succeeds or throws a different code, and
+ * expectTrpcDbGate pins the gate's message marker so a PRECONDITION_FAILED
+ * from some OTHER path cannot false-pass.
+ */
+function stubForcedDbOutage() {
+  vi.stubEnv("POSTGRES_URL", "");
+  vi.stubEnv("DATABASE_URL", "");
+}
+
+async function expectTrpcDbGate(p: Promise<unknown>) {
+  try {
+    await p;
+    throw new Error("expected TRPCError PRECONDITION_FAILED, but call succeeded");
+  } catch (err) {
+    expect(
+      (err as { code?: string }).code,
+      `expected PRECONDITION_FAILED, got: ${(err as Error).message}`
+    ).toBe("PRECONDITION_FAILED");
+    // Teeth: pin the fail-closed DB gate specifically (requireRealDb's
+    // message), not just the code.
+    expect(
+      (err as Error).message,
+      `expected the forced DB-outage gate message, got: ${(err as Error).message}`
+    ).toContain("no database is configured");
+  }
+}
+
 const UPSERT_INPUT = {
   productLine: "motor",
   version: "2026.09",
@@ -186,12 +230,13 @@ describe("W34-D: Permify-DOWN denies actuaryAdmin.* unconditionally (fail-closed
 describe("W34-D: Permify-UP actuary_admin gate decisions", () => {
   it("granted subject passes the gate (reaches honest DB-outage PRECONDITION_FAILED, not FORBIDDEN)", async () => {
     GRANTED_ACTUARY_ADMIN.add(String(actuaryAdminUser.id));
+    // 2026-11-29 (C6 fix cycle 1, CI #367): force the DB outage explicitly —
+    // CI provides a live postgres, under which the ambient-env version of
+    // this leg failed (call succeeded). Deterministic in both envs.
+    stubForcedDbOutage();
     const { actuaryAdminRouter } = await freshAdminRouter(permifyUrl);
     const caller = actuaryAdminRouter.createCaller(ctxFor(actuaryAdminUser));
-    await expectTrpcCode(
-      caller.upsertRateVersion(UPSERT_INPUT),
-      "PRECONDITION_FAILED"
-    );
+    await expectTrpcDbGate(caller.upsertRateVersion(UPSERT_INPUT));
   });
 
   it("denied subject → FORBIDDEN", async () => {
@@ -209,8 +254,11 @@ describe("W34-D: Permify-UP actuary_admin gate decisions", () => {
 
   it("approveRun also gated (granted → PRECONDITION_FAILED at the DB gate)", async () => {
     GRANTED_ACTUARY_ADMIN.add(String(actuaryAdminUser.id));
+    // 2026-11-29 (C6 fix cycle 1, CI #367): forced DB outage — deterministic
+    // in both envs (ambient-env version failed under CI's live postgres).
+    stubForcedDbOutage();
     const { actuaryAdminRouter } = await freshAdminRouter(permifyUrl);
     const caller = actuaryAdminRouter.createCaller(ctxFor(actuaryAdminUser));
-    await expectTrpcCode(caller.approveRun(APPROVE_INPUT), "PRECONDITION_FAILED");
+    await expectTrpcDbGate(caller.approveRun(APPROVE_INPUT));
   });
 });

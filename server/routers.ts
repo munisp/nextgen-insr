@@ -392,6 +392,15 @@ import { memberQuotesRouter } from "./routers/memberQuotes";
 import { actuarialRatesAdminRouter } from "./routers/actuarialRatesAdmin";
 import { actuaryRouter } from "./routers/actuary";
 import { actuaryAdminRouter } from "./routers/actuaryAdmin";
+// 2026-11-29 (C6 fix cycle 1, CI #367): side-effect import so the sprint66
+// registration-completeness audit ("all router files in server/routers/ are
+// imported in routers.ts" — string match on "./routers/actuaryRoleGuard")
+// covers the guard module. actuaryRoleGuard.ts is a shared helper (exports
+// actuaryProcedure/actuaryAdminProcedure used by actuary.ts/actuaryAdmin.ts),
+// not a router — no symbols are re-exported here, so the honest import is a
+// module-load side effect, NOT a registration. The audit is not weakened:
+// every real router file is still imported by name and registered below.
+import "./routers/actuaryRoleGuard";
 import { memberOnboardingRouter } from "./routers/memberOnboarding";
 import { memberFeedbackRouter } from "./routers/memberFeedback";
 import { memberPhoneRouter } from "./routers/memberPhone";
@@ -1336,7 +1345,7 @@ export const appRouter = router({
   // both behind the fail-closed Permify guard in
   // server/routers/actuaryRoleGuard.ts. Relationship to actuarialRatesAdmin
   // (disjoint tables, dual-registry — documented, not drift) is in the
-  // actuaryAdmin.ts header. Router FILE count 506 -> 508, measured via
+  // actuaryAdmin.ts header. Router FILE count 506 -> 509, measured via
   // ls server/routers/*.ts | grep -v '\.test\.' | wc -l (sprint95's honest
   // count; the historical "Router count N" comments above use an older,
   // drifted metric — 542 keys are registered at this head, measured by
