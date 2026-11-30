@@ -7524,3 +7524,16 @@ export const actModelRegistry = pgTable(
 );
 export type ActModelRegistryEntry = typeof actModelRegistry.$inferSelect;
 export type InsertActModelRegistryEntry = typeof actModelRegistry.$inferInsert;
+
+// ─── W5-C underwriting machinery tables (definitions in schema.uw.ts) ────────
+// 2026-12-01 (W5-C): referral decision audit, per-LoB × amount authority
+// matrix, underwriter tier grants, versioned guideline packs and the
+// auto-cession outbox. Sidecar re-export following the
+// schema.additions/schema.innovations pattern above so drizzle-kit push
+// targets create them; paired with hand-written migration
+// drizzle/0103_w5c_uw.sql. No name collisions with this file,
+// schema.additions.ts or schema.innovations.ts (verified 2026-12-01: the
+// `uw_` table prefix is unused elsewhere in the schema chain).
+// 2026-12-01 (W5-C fix1): this file is rebased onto W5-A-fix1's schema.ts
+// (7-value act_reserve_method enum preserved) — ONLY this tail block is added.
+export * from "./schema.uw";

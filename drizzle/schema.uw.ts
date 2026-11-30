@@ -1,0 +1,191 @@
+/**
+ * schema.uw.ts — W5-C (2026-12-01) underwriting machinery tables.
+ *
+ * Sidecar schema (same pattern as insurance-extended-schema.ts): table
+ * definitions for the referral queue / authority matrix / guideline packs /
+ * auto-cession queue built in W5-C. Paired with hand-written migration
+ * drizzle/0103_w5c_uw.sql (hand-authored transcription, as with 0093/0095).
+ * Re-exported from drizzle/schema.ts so drizzle-kit push targets create them.
+ *
+ * No name collisions with schema.ts / schema.additions.ts /
+ * schema.innovations.ts (verified 2026-12-01: the `uw_` prefix is unused
+ * anywhere else in the schema chain).
+ */
+import {
+  pgTable,
+  serial,
+  integer,
+  varchar,
+  text,
+  boolean,
+  timestamp,
+  numeric,
+  jsonb,
+  index,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+// ─── UW Authority Matrix (per-LoB × amount tiers) ────────────────────────────
+/**
+ * Data-driven underwriting authority matrix. One row per
+ * (coverage_type, tier): the maximum sum insured (NGN) a holder of that tier
+ * may decide for that line of business, and whether decisions in the band
+ * require maker-checker (a second, distinct underwriter countersigning).
+ *
+ * coverage_type uses the coverage_type enum domain plus the literal 'ALL'
+ * as the fallback row set when no LoB-specific row exists. Resolution picks
+ * the exact-LoB row first, then 'ALL'; the smallest max_sum_insured that
+ * covers the amount wins; nothing covering the amount = over all authority
+ * (escalate). Seeded with Nigerian market-sensible thresholds in
+ * 0103_w5c_uw.sql.
+ */
+export const uwAuthorityMatrix = pgTable(
+  "uw_authority_matrix",
+  {
+    id: serial("id").primaryKey(),
+    coverageType: varchar("coverage_type", { length: 32 }).notNull(),
+    tier: varchar("tier", { length: 32 }).notNull(),
+    maxSumInsured: numeric("max_sum_insured", { precision: 18, scale: 2 }).notNull(),
+    requiresMakerChecker: boolean("requires_maker_checker").default(false).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    lobTierIdx: uniqueIndex("uw_auth_lob_tier_idx").on(t.coverageType, t.tier),
+  })
+);
+export type UwAuthorityMatrixRow = typeof uwAuthorityMatrix.$inferSelect;
+export type InsertUwAuthorityMatrixRow = typeof uwAuthorityMatrix.$inferInsert;
+
+// ─── UW Underwriter Tier Grants ───────────────────────────────────────────────
+/**
+ * Per-user authority tier grants for holders of an active
+ * stakeholder_profiles underwriter record. Platform admins/supervisors map
+ * to chief/senior by role convention (see server/lib/underwritingAuthority.ts);
+ * everyone else's tier comes from THIS table (default junior when granted an
+ * underwriter profile but no explicit row — least privilege, fail-closed).
+ */
+export const uwUnderwriterTiers = pgTable(
+  "uw_underwriter_tiers",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").notNull(),
+    tier: varchar("tier", { length: 32 }).notNull(),
+    grantedBy: integer("granted_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    userIdx: uniqueIndex("uw_tier_user_idx").on(t.userId),
+  })
+);
+export type UwUnderwriterTierRow = typeof uwUnderwriterTiers.$inferSelect;
+export type InsertUwUnderwriterTierRow = typeof uwUnderwriterTiers.$inferInsert;
+
+// ─── UW Guideline Packs (per-LoB, versioned) ─────────────────────────────────
+/**
+ * Versioned per-LoB underwriting guideline packs. `rules` is a structured
+ * JSONB document (see UwGuidelineRules in server/lib/uwGuidelines.ts):
+ * required documents, loading-factor boundaries, automatable decline/referral
+ * thresholds and NAICOM/CBN touchpoints. A new version INSERTS a row and
+ * retires the previous active one — packs are never mutated in place, so a
+ * decision can always be traced to the pack version enforced at the time
+ * (uw_referral_decisions.guideline_pack_id).
+ */
+export const uwGuidelinePacks = pgTable(
+  "uw_guideline_packs",
+  {
+    id: serial("id").primaryKey(),
+    coverageType: varchar("coverage_type", { length: 32 }).notNull(),
+    version: integer("version").notNull(),
+    status: varchar("status", { length: 16 }).default("active").notNull(), // draft | active | retired
+    rules: jsonb("rules").notNull(),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    lobVersionIdx: uniqueIndex("uw_pack_lob_version_idx").on(t.coverageType, t.version),
+    lobStatusIdx: index("uw_pack_lob_status_idx").on(t.coverageType, t.status),
+  })
+);
+export type UwGuidelinePackRow = typeof uwGuidelinePacks.$inferSelect;
+export type InsertUwGuidelinePackRow = typeof uwGuidelinePacks.$inferInsert;
+
+// ─── UW Referral Decisions (append-only decision audit) ──────────────────────
+/**
+ * Append-only audit of every underwriting referral decision. The
+ * underwriting_applications row carries the CURRENT outcome (what the W5-A
+ * bind gate reads); this table carries the full history — who decided, why,
+ * under which authority tier and guideline pack, and the maker/checker stage.
+ * Rows are never updated or deleted.
+ *
+ * stage: 'single' (no maker-checker required) | 'maker' (first sign-off of a
+ * maker-checker decision — does NOT flip the application) | 'checker'
+ * (countersign of the referenced maker row — flips the application).
+ */
+export const uwReferralDecisions = pgTable(
+  "uw_referral_decisions",
+  {
+    id: serial("id").primaryKey(),
+    applicationId: integer("application_id").notNull(),
+    applicationRef: varchar("application_ref", { length: 128 }).notNull(),
+    decision: varchar("decision", { length: 24 }).notNull(), // approved | declined | info_requested
+    stage: varchar("stage", { length: 16 }).default("single").notNull(), // single | maker | checker
+    checkerOfDecisionId: integer("checker_of_decision_id"),
+    reason: text("reason").notNull(),
+    decidedBy: integer("decided_by").notNull(),
+    decidedBySub: varchar("decided_by_sub", { length: 128 }).notNull(),
+    authorityTier: varchar("authority_tier", { length: 32 }).notNull(),
+    guidelinePackId: integer("guideline_pack_id"),
+    finalPremium: numeric("final_premium", { precision: 15, scale: 2 }),
+    loadingPct: numeric("loading_pct", { precision: 5, scale: 2 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    appIdx: index("uw_dec_app_idx").on(t.applicationId),
+    decidedByIdx: index("uw_dec_by_idx").on(t.decidedBy),
+    checkerOfIdx: index("uw_dec_checker_of_idx").on(t.checkerOfDecisionId),
+  })
+);
+export type UwReferralDecisionRow = typeof uwReferralDecisions.$inferSelect;
+export type InsertUwReferralDecisionRow = typeof uwReferralDecisions.$inferInsert;
+
+// ─── UW Auto-Cession Queue (treaty-retention outbox) ─────────────────────────
+/**
+ * Durable outbox for automatic reinsurance cessions triggered when an
+ * approved application exceeds treaty retention (W5-C item 5, links the
+ * W3-B cession engine in server/journey-activities.ts). Approval never
+ * blocks on reinsurer/TigerBeetle availability: the transfer is attempted
+ * and failures land here as status='failed' with last_error, surfaced via
+ * fluvio event + audit log (fail-loud, retryable by reconciliation).
+ */
+export const uwCessionQueue = pgTable(
+  "uw_cession_queue",
+  {
+    id: serial("id").primaryKey(),
+    cessionRef: varchar("cession_ref", { length: 128 }).notNull(),
+    applicationId: integer("application_id"),
+    policyId: integer("policy_id"),
+    treatyId: integer("treaty_id").notNull(),
+    coverageType: varchar("coverage_type", { length: 32 }),
+    sumInsured: numeric("sum_insured", { precision: 18, scale: 2 }).notNull(),
+    retentionLimit: numeric("retention_limit", { precision: 18, scale: 2 }).notNull(),
+    cessionAmount: numeric("cession_amount", { precision: 18, scale: 2 }).notNull(),
+    cessionPremium: numeric("cession_premium", { precision: 18, scale: 2 }).notNull(),
+    cessionPercentage: numeric("cession_percentage", { precision: 7, scale: 2 }).notNull(),
+    status: varchar("status", { length: 16 }).default("pending").notNull(), // pending | completed | failed
+    attempts: integer("attempts").default(0).notNull(),
+    lastError: text("last_error"),
+    tbTransferId: varchar("tb_transfer_id", { length: 128 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    processedAt: timestamp("processed_at"),
+  },
+  (t) => ({
+    refIdx: uniqueIndex("uw_cession_ref_idx").on(t.cessionRef),
+    statusIdx: index("uw_cession_status_idx").on(t.status),
+    appIdx: index("uw_cession_app_idx").on(t.applicationId),
+  })
+);
+export type UwCessionQueueRow = typeof uwCessionQueue.$inferSelect;
+export type InsertUwCessionQueueRow = typeof uwCessionQueue.$inferInsert;
