@@ -644,29 +644,12 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8089/health"]
       <<: *hc-defaults
 
-  # ── Python AI/ML Risk Assessment ──────────────────────────────────────────
-  # Repointed 2026-08-12: phantom ./services/python/risk-assessment did not
-  # exist. Closest real service: ./python-ml-engine (Python, ml_models).
-  risk-assessment:
-    build:
-      context: ./python-ml-engine
-      dockerfile: Dockerfile
-    container_name: insureportal-risk
-    <<: *restart-policy
-    profiles: [app, all]
-    networks: [insureportal-infra, insureportal-app]
-    depends_on:
-      redis:
-        condition: service_healthy
-    environment:
-      <<: *common-env
-      PORT: 8091
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      DATABASE_URL: ${DATABASE_URL}
-      ML_MODEL_PATH: /app/models
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8091/health"]
-      <<: *hc-defaults
+  # 2026-11-30 (W2-E, mock-tier decommission): the risk-assessment service
+  # (built from ./python-ml-engine) is REMOVED — python-ml-engine was
+  # mock-tier (hand-tuned weights with fabricated training provenance, no
+  # real training artifacts). Its only live caller
+  # (server/lib/fraudDetection.ts predictWithML) was removed with it. Real
+  # claim-level scoring: ai-ml-inference /score/fraud.
 
   # ── USSD Gateway (Go) ─────────────────────────────────────────────────────
   # Repointed 2026-08-12: phantom ./services/python/ussd-service did not exist.
@@ -1399,6 +1382,9 @@ services:
       AI_ML_FEATURE_LOG: "true"
       AI_ML_FEATURE_LOG_DIR: /ai-ml/inference_logs
       AI_ML_DRIFT_STATUS_FILE: /ai-ml/inference_logs/drift_status.json
+      # 2026-11-30 (W2-E): A/B champion/challenger SHADOW serving — opt-in.
+      AI_ML_AB_SHADOW_ENABLED: "false"
+      AI_ML_AB_CHALLENGER_DIR: /ai-ml/inference_logs/challenger
     volumes:
       - ai_ml_logs:/ai-ml/inference_logs
     ports:
@@ -1458,6 +1444,10 @@ services:
       # (default false = local training, see ai-ml-platform/RAY.md).
       CT_RAY_ENABLED: "false"
       RAY_ADDRESS: ray://ray-head:10001
+      # 2026-11-30 (W2-E): A/B shadow comparison + promotion (real data
+      # required; staged weights served on next inference restart).
+      AI_ML_AB_MIN_SHADOW_N: "100"
+      AI_ML_AB_PROMOTE_TARGET_DIR: /ai-ml/inference_logs/promoted
     volumes:
       - ai_ml_logs:/ai-ml/inference_logs
     ports:

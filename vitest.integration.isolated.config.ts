@@ -79,7 +79,6 @@ export default defineConfig({
       PLATFORM_BASE_URL: "http://127.0.0.1:9",
       RUST_BRIDGE_URL: "http://127.0.0.1:9",
       GO_LEDGER_URL: "http://127.0.0.1:9",
-      PYTHON_ML_URL: "http://127.0.0.1:9",
       PLATFORM_API_KEY: "integration-platform-key-c41f9e2a",
       PLATFORM_SERVICE_TOKEN: "integration-service-token-b87d30f1",
       KEYCLOAK_URL: "https://auth.test.insureportal.io",

@@ -4,11 +4,12 @@
  * Validates:
  * 1. Rust sidecar bridge client (Kafka, cache, rate-limit, sanitize, audit, webhook)
  * 2. Go ledger bridge client (transfer, balance, settlement, reconcile, lifecycle)
- * 3. Python ML bridge client (anomaly, compliance, sentiment, fraud)
- * 4. Global sidecar middleware factory
- * 5. emitTransactionEvent convenience function
- * 6. auditAndCache helper
- * 7. runCompliancePipeline helper
+ * 3. Global sidecar middleware factory
+ * 4. emitTransactionEvent convenience function
+ * 5. auditAndCache helper
+ *
+ * 2026-11-30 (W2-E): python-ml-engine bridge decommissioned (mock tier) —
+ * see the dated note above the former "Python ML Bridge" block.
  */
 
 import { describe, it, expect, vi, beforeAll } from "vitest";
@@ -93,60 +94,13 @@ describe("Sprint 47 — Go Ledger Bridge", () => {
 });
 
 // ── 3. Python ML Bridge Client ───────────────────────────────────────────────
-
-describe("Sprint 47 — Python ML Bridge", () => {
-  it("should export all Python ML methods", async () => {
-    const { pythonML } = await import("./lib/sidecarBridge");
-    expect(typeof pythonML.detectAnomaly).toBe("function");
-    expect(typeof pythonML.batchAnomaly).toBe("function");
-    expect(typeof pythonML.complianceCheck).toBe("function");
-    expect(typeof pythonML.batchCompliance).toBe("function");
-    expect(typeof pythonML.analyzeSentiment).toBe("function");
-    expect(typeof pythonML.batchSentiment).toBe("function");
-    expect(typeof pythonML.scoreFraud).toBe("function");
-    expect(typeof pythonML.batchFraud).toBe("function");
-    expect(typeof pythonML.anomalyHistory).toBe("function");
-    expect(typeof pythonML.health).toBe("function");
-    expect(typeof pythonML.stats).toBe("function");
-  });
-
-  it("detectAnomaly should return fallback when sidecar is unreachable", async () => {
-    const { pythonML } = await import("./lib/sidecarBridge");
-    const result = await pythonML.detectAnomaly({
-      amount: 5000,
-      agent_id: "agent1",
-    });
-    expect(result).toBeDefined();
-    expect(typeof result.is_anomalous).toBe("boolean");
-  });
-
-  it("complianceCheck should return fallback when sidecar is unreachable", async () => {
-    const { pythonML } = await import("./lib/sidecarBridge");
-    const result = await pythonML.complianceCheck({
-      name: "Test Entity",
-      country: "NG",
-    });
-    expect(result).toBeDefined();
-    expect(typeof result.compliant).toBe("boolean");
-  });
-
-  it("analyzeSentiment should return fallback when sidecar is unreachable", async () => {
-    const { pythonML } = await import("./lib/sidecarBridge");
-    const result = await pythonML.analyzeSentiment("Great service!");
-    expect(result).toBeDefined();
-    expect(result.sentiment).toBeDefined();
-  });
-
-  it("scoreFraud should return fallback when sidecar is unreachable", async () => {
-    const { pythonML } = await import("./lib/sidecarBridge");
-    const result = await pythonML.scoreFraud({
-      amount: 100000,
-      agent_id: "agent1",
-    });
-    expect(result).toBeDefined();
-    expect(typeof result.fraud_score).toBe("number");
-  });
-});
+// 2026-11-30 (W2-E, mock-tier decommission): this describe block asserted
+// the contract of the pythonML bridge to python-ml-engine. That service was
+// mock-tier (hand-tuned weights, fabricated training provenance) and is
+// decommissioned; the bridge leg is removed from sidecarBridge.ts (see its
+// dated header). Block removed honestly rather than left asserting a
+// contract that no longer exists. Real claim-level fraud scoring:
+// ai-ml-platform inference/api_server.py /score/fraud.
 
 // ── 4. Sidecar Middleware Factory ────────────────────────────────────────────
 
@@ -176,8 +130,9 @@ describe("Sprint 47 — Convenience Functions", () => {
     expect(result).toBeDefined();
     expect(result.kafka).toBeDefined();
     expect(result.ledger).toBeDefined();
-    expect(result.anomaly).toBeDefined();
-    expect(result.fraud).toBeDefined();
+    // 2026-11-30 (W2-E): anomaly/fraud legs removed with python-ml-engine.
+    expect("anomaly" in result).toBe(false);
+    expect("fraud" in result).toBe(false);
   });
 
   it("auditAndCache should return audit and cache status", async () => {
@@ -188,17 +143,8 @@ describe("Sprint 47 — Convenience Functions", () => {
     expect(typeof result.auditLogged).toBe("boolean");
   });
 
-  it("runCompliancePipeline should return compliance and anomaly", async () => {
-    const { runCompliancePipeline } = await import("./lib/sidecarBridge");
-    expect(typeof runCompliancePipeline).toBe("function");
-    const result = await runCompliancePipeline({
-      name: "Test Agent",
-      type: "individual",
-      country: "NG",
-      amount: 100000,
-    });
-    expect(result).toBeDefined();
-  });
+  // 2026-11-30 (W2-E): runCompliancePipeline removed with the
+  // python-ml-engine bridge — it had zero production callers.
 });
 
 // ── 6. Router Count Verification ─────────────────────────────────────────────
@@ -212,13 +158,13 @@ describe("Sprint 47 — Router Middleware Coverage", () => {
     expect(routerKeys.length).toBeGreaterThan(100);
   }, 120000);
 
-  it("sidecar bridge should have 30+ methods across 3 clients", async () => {
-    const { rustBridge, goLedger, pythonML } = await import(
-      "./lib/sidecarBridge"
-    );
+  // 2026-11-30 (W2-E): pythonML client removed (mock-tier decommission) —
+  // now 2 clients; threshold honestly lowered 30 → 20 for the two remaining
+  // real bridges (measured at time of edit: rust 9, go 12 = 21).
+  it("sidecar bridge should have 20+ methods across 2 clients", async () => {
+    const { rustBridge, goLedger } = await import("./lib/sidecarBridge");
     const rustMethods = Object.keys(rustBridge).length;
     const goMethods = Object.keys(goLedger).length;
-    const pythonMethods = Object.keys(pythonML).length;
-    expect(rustMethods + goMethods + pythonMethods).toBeGreaterThanOrEqual(30);
+    expect(rustMethods + goMethods).toBeGreaterThanOrEqual(20);
   });
 });

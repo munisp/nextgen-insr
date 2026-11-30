@@ -18,11 +18,12 @@ import type { TrpcContext } from "../_core/context";
 import {
   rustBridge,
   goLedger,
-  pythonML,
   emitTransactionEvent,
   auditAndCache,
-  runCompliancePipeline,
 } from "../lib/sidecarBridge";
+// 2026-11-30 (W2-E): pythonML / runCompliancePipeline removed with the
+// mock-tier python-ml-engine (see sidecarBridge.ts header note). No router
+// ever consumed ctx.sidecars.python or ctx.sidecars.runCompliance.
 
 /**
  * Factory: creates the global sidecar integration middleware.
@@ -60,10 +61,8 @@ export function createSidecarMiddleware(t: any) {
           sidecars: {
             rust: rustBridge,
             go: goLedger,
-            python: pythonML,
             emitTransaction: emitTransactionEvent,
             auditAndCache,
-            runCompliance: runCompliancePipeline,
           },
         },
       });

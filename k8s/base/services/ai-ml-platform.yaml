@@ -54,6 +54,11 @@ spec:
           value: /ai-ml/inference_logs
         - name: AI_ML_DRIFT_STATUS_FILE
           value: /ai-ml/inference_logs/drift_status.json
+        # 2026-11-30 (W2-E): A/B champion/challenger SHADOW — opt-in.
+        - name: AI_ML_AB_SHADOW_ENABLED
+          value: "false"
+        - name: AI_ML_AB_CHALLENGER_DIR
+          value: /ai-ml/inference_logs/challenger
         volumeMounts:
         - name: ai-ml-logs
           mountPath: /ai-ml/inference_logs
@@ -181,6 +186,12 @@ spec:
           value: "false"
         - name: RAY_ADDRESS
           value: ray://ray-head:10001
+        # 2026-11-30 (W2-E): A/B shadow comparison + promotion (real shadow
+        # rows required; staged weights served on next inference restart).
+        - name: AI_ML_AB_MIN_SHADOW_N
+          value: "100"
+        - name: AI_ML_AB_PROMOTE_TARGET_DIR
+          value: /ai-ml/inference_logs/promoted
         volumeMounts:
         - name: ai-ml-logs
           mountPath: /ai-ml/inference_logs

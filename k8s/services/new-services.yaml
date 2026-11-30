@@ -1,13 +1,12 @@
-# Kubernetes Deployments for Core Insurance Services
-# Apply: kubectl apply -f k8s/services/new-services.yaml
----
+# 2026-11-30 (W2-E): fraud-detection-engine Deployment+Service removed
+# (mock-tier decommission — superseded by ai-ml-platform fraud_graph).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: claims-adjudication-engine
   labels:
     app: claims-adjudication-engine
     tier: core
+  name: claims-adjudication-engine
 spec:
   replicas: 2
   selector:
@@ -19,38 +18,46 @@ spec:
         app: claims-adjudication-engine
     spec:
       containers:
-      - name: claims-adjudication-engine
-        image: registry.insureportal.ng/claims-adjudication-engine:latest
+      - image: registry.insureportal.ng/claims-adjudication-engine:latest
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8091
+          initialDelaySeconds: 10
+        name: claims-adjudication-engine
         ports:
         - containerPort: 8091
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
-        livenessProbe:
-          httpGet: { path: /health, port: 8091 }
-          initialDelaySeconds: 10
         readinessProbe:
-          httpGet: { path: /health, port: 8091 }
+          httpGet:
+            path: /health
+            port: 8091
           initialDelaySeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: claims-adjudication-engine
 spec:
-  selector:
-    app: claims-adjudication-engine
   ports:
   - port: 8091
     targetPort: 8091
+  selector:
+    app: claims-adjudication-engine
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: batch-processing-engine
   labels:
     app: batch-processing-engine
     tier: core
+  name: batch-processing-engine
 spec:
   replicas: 2
   selector:
@@ -62,40 +69,48 @@ spec:
         app: batch-processing-engine
     spec:
       containers:
-      - name: batch-processing-engine
-        image: registry.insureportal.ng/batch-processing-engine:latest
-        ports:
-        - containerPort: 8092
-        resources:
-          requests: { cpu: "200m", memory: "256Mi" }
-          limits: { cpu: "1000m", memory: "1Gi" }
+      - image: registry.insureportal.ng/batch-processing-engine:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8092 }
+          httpGet:
+            path: /health
+            port: 8092
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: batch-processing-engine
+        ports:
+        - containerPort: 8092
         readinessProbe:
-          httpGet: { path: /health, port: 8092 }
+          httpGet:
+            path: /health
+            port: 8092
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+          requests:
+            cpu: 200m
+            memory: 256Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: batch-processing-engine
 spec:
-  selector:
-    app: batch-processing-engine
   ports:
   - port: 8092
     targetPort: 8092
+  selector:
+    app: batch-processing-engine
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: underwriting-engine
   labels:
     app: underwriting-engine
     tier: core
+  name: underwriting-engine
 spec:
   replicas: 2
   selector:
@@ -107,85 +122,48 @@ spec:
         app: underwriting-engine
     spec:
       containers:
-      - name: underwriting-engine
-        image: registry.insureportal.ng/underwriting-engine:latest
-        ports:
-        - containerPort: 8096
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/underwriting-engine:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8096 }
+          httpGet:
+            path: /health
+            port: 8096
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: underwriting-engine
+        ports:
+        - containerPort: 8096
         readinessProbe:
-          httpGet: { path: /health, port: 8096 }
+          httpGet:
+            path: /health
+            port: 8096
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: underwriting-engine
 spec:
-  selector:
-    app: underwriting-engine
   ports:
   - port: 8096
     targetPort: 8096
+  selector:
+    app: underwriting-engine
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: fraud-detection-engine
-  labels:
-    app: fraud-detection-engine
-    tier: security
-spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: fraud-detection-engine
-  template:
-    metadata:
-      labels:
-        app: fraud-detection-engine
-    spec:
-      containers:
-      - name: fraud-detection-engine
-        image: registry.insureportal.ng/fraud-detection-engine:latest
-        ports:
-        - containerPort: 8094
-        resources:
-          requests: { cpu: "200m", memory: "512Mi" }
-          limits: { cpu: "1000m", memory: "2Gi" }
-        livenessProbe:
-          httpGet: { path: /health, port: 8094 }
-          initialDelaySeconds: 10
-          periodSeconds: 15
-        readinessProbe:
-          httpGet: { path: /health, port: 8094 }
-          initialDelaySeconds: 5
-          periodSeconds: 5
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: fraud-detection-engine
-spec:
-  selector:
-    app: fraud-detection-engine
-  ports:
-  - port: 8094
-    targetPort: 8094
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: policy-lifecycle-service
   labels:
     app: policy-lifecycle-service
     tier: core
+  name: policy-lifecycle-service
 spec:
   replicas: 2
   selector:
@@ -197,40 +175,48 @@ spec:
         app: policy-lifecycle-service
     spec:
       containers:
-      - name: policy-lifecycle-service
-        image: registry.insureportal.ng/policy-lifecycle-service:latest
-        ports:
-        - containerPort: 8097
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/policy-lifecycle-service:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8097 }
+          httpGet:
+            path: /health
+            port: 8097
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: policy-lifecycle-service
+        ports:
+        - containerPort: 8097
         readinessProbe:
-          httpGet: { path: /health, port: 8097 }
+          httpGet:
+            path: /health
+            port: 8097
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: policy-lifecycle-service
 spec:
-  selector:
-    app: policy-lifecycle-service
   ports:
   - port: 8097
     targetPort: 8097
+  selector:
+    app: policy-lifecycle-service
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: actuarial-module
   labels:
     app: actuarial-module
     tier: analytics
+  name: actuarial-module
 spec:
   replicas: 1
   selector:
@@ -242,40 +228,48 @@ spec:
         app: actuarial-module
     spec:
       containers:
-      - name: actuarial-module
-        image: registry.insureportal.ng/actuarial-module:latest
-        ports:
-        - containerPort: 8100
-        resources:
-          requests: { cpu: "200m", memory: "512Mi" }
-          limits: { cpu: "1000m", memory: "2Gi" }
+      - image: registry.insureportal.ng/actuarial-module:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8100 }
+          httpGet:
+            path: /health
+            port: 8100
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: actuarial-module
+        ports:
+        - containerPort: 8100
         readinessProbe:
-          httpGet: { path: /health, port: 8100 }
+          httpGet:
+            path: /health
+            port: 8100
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+          requests:
+            cpu: 200m
+            memory: 512Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: actuarial-module
 spec:
-  selector:
-    app: actuarial-module
   ports:
   - port: 8100
     targetPort: 8100
+  selector:
+    app: actuarial-module
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: communication-service
   labels:
     app: communication-service
     tier: platform
+  name: communication-service
 spec:
   replicas: 2
   selector:
@@ -287,40 +281,48 @@ spec:
         app: communication-service
     spec:
       containers:
-      - name: communication-service
-        image: registry.insureportal.ng/communication-service:latest
-        ports:
-        - containerPort: 8093
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/communication-service:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8093 }
+          httpGet:
+            path: /health
+            port: 8093
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: communication-service
+        ports:
+        - containerPort: 8093
         readinessProbe:
-          httpGet: { path: /health, port: 8093 }
+          httpGet:
+            path: /health
+            port: 8093
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: communication-service
 spec:
-  selector:
-    app: communication-service
   ports:
   - port: 8093
     targetPort: 8093
+  selector:
+    app: communication-service
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: reinsurance-service
   labels:
     app: reinsurance-service
     tier: core
+  name: reinsurance-service
 spec:
   replicas: 1
   selector:
@@ -332,40 +334,48 @@ spec:
         app: reinsurance-service
     spec:
       containers:
-      - name: reinsurance-service
-        image: registry.insureportal.ng/reinsurance-service:latest
-        ports:
-        - containerPort: 8095
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/reinsurance-service:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8095 }
+          httpGet:
+            path: /health
+            port: 8095
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: reinsurance-service
+        ports:
+        - containerPort: 8095
         readinessProbe:
-          httpGet: { path: /health, port: 8095 }
+          httpGet:
+            path: /health
+            port: 8095
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: reinsurance-service
 spec:
-  selector:
-    app: reinsurance-service
   ports:
   - port: 8095
     targetPort: 8095
+  selector:
+    app: reinsurance-service
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: premium-collection-service
   labels:
     app: premium-collection-service
     tier: payments
+  name: premium-collection-service
 spec:
   replicas: 2
   selector:
@@ -377,40 +387,48 @@ spec:
         app: premium-collection-service
     spec:
       containers:
-      - name: premium-collection-service
-        image: registry.insureportal.ng/premium-collection-service:latest
-        ports:
-        - containerPort: 8098
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/premium-collection-service:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8098 }
+          httpGet:
+            path: /health
+            port: 8098
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: premium-collection-service
+        ports:
+        - containerPort: 8098
         readinessProbe:
-          httpGet: { path: /health, port: 8098 }
+          httpGet:
+            path: /health
+            port: 8098
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: premium-collection-service
 spec:
-  selector:
-    app: premium-collection-service
   ports:
   - port: 8098
     targetPort: 8098
+  selector:
+    app: premium-collection-service
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: agent-commission-management
   labels:
     app: agent-commission-management
     tier: agent
+  name: agent-commission-management
 spec:
   replicas: 1
   selector:
@@ -422,29 +440,37 @@ spec:
         app: agent-commission-management
     spec:
       containers:
-      - name: agent-commission-management
-        image: registry.insureportal.ng/agent-commission-management:latest
-        ports:
-        - containerPort: 8099
-        resources:
-          requests: { cpu: "100m", memory: "128Mi" }
-          limits: { cpu: "500m", memory: "512Mi" }
+      - image: registry.insureportal.ng/agent-commission-management:latest
         livenessProbe:
-          httpGet: { path: /health, port: 8099 }
+          httpGet:
+            path: /health
+            port: 8099
           initialDelaySeconds: 10
           periodSeconds: 15
+        name: agent-commission-management
+        ports:
+        - containerPort: 8099
         readinessProbe:
-          httpGet: { path: /health, port: 8099 }
+          httpGet:
+            path: /health
+            port: 8099
           initialDelaySeconds: 5
           periodSeconds: 5
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: agent-commission-management
 spec:
-  selector:
-    app: agent-commission-management
   ports:
   - port: 8099
     targetPort: 8099
+  selector:
+    app: agent-commission-management

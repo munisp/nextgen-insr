@@ -70,6 +70,8 @@ export interface FraudDetectionResult {
     throttle: boolean;
   };
   explanation: string[];
+  /** @deprecated 2026-11-30 (W2-E): python-ml-engine sidecar decommissioned;
+   *  retained optional for shape compatibility; never populated. */
   mlSidecarResult?: Record<string, unknown>;
   timestamp: Date;
 }
@@ -247,51 +249,15 @@ function detectLocationAnomalies(features: TransactionFeatures): FraudSignal[] {
   return signals;
 }
 
-// ── ML Sidecar Integration ──────────────────────────────────────────────────
-
-const ML_SIDECAR_URL = process.env.PYTHON_ML_URL ?? "http://localhost:9300";
-
-async function predictWithML(features: TransactionFeatures): Promise<Record<string, unknown> | null> {
-  try {
-    const response = await fetch(`${ML_SIDECAR_URL}/api/v1/fraud/predict`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        amount: features.amount,
-        accountId: features.accountId,
-        agentId: features.agentId,
-        customerId: features.customerId,
-        channel: features.channel,
-        ipAddress: features.ipAddress,
-        deviceId: features.deviceId,
-        country: features.geoLocation?.country,
-        city: features.geoLocation?.city,
-        previousCount: features.previousTransactions.count,
-        previousTotal: features.previousTransactions.totalAmount,
-        previousAvg: features.previousTransactions.averageAmount,
-        accountAge: features.accountAge,
-      }),
-      signal: AbortSignal.timeout(3000),
-    });
-
-    if (!response.ok) {
-      logger.warn(
-        { status: response.status },
-        "[FraudDetection] ML sidecar prediction failed"
-      );
-      return null;
-    }
-
-    return await response.json() as Record<string, unknown>;
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    logger.debug(
-      { error: message },
-      "[FraudDetection] ML sidecar unavailable, using rule-based detection"
-    );
-    return null;
-  }
-}
+// 2026-11-30 (W2-E, mock-tier decommission): the python-ml-engine sidecar
+// call (predictWithML → PYTHON_ML_URL /api/v1/fraud/predict) is REMOVED.
+// python-ml-engine was mock-tier (hand-tuned weights, fabricated training
+// provenance) and its transaction-level contract is NOT compatible with the
+// real claim-level fraud model in ai-ml-platform
+// (inference/api_server.py /score/fraud — 22-feature contract, served via
+// server/routers/mlScoringService.ts). The rule-based ensemble below is the
+// platform's own detection and is unchanged; it already ran standalone
+// whenever the sidecar was unreachable (its designed fallback).
 
 // ── Ensemble Scoring ────────────────────────────────────────────────────────
 
@@ -396,16 +362,11 @@ export async function detectFraud(
     signals.push(...detectLocationAnomalies(features));
   }
 
-  // Run ML prediction
-  let mlScore: number | undefined;
-  let mlSidecarResult: Record<string, unknown> | undefined;
-
-  if (enableML) {
-    mlSidecarResult = (await predictWithML(features)) ?? undefined;
-    if (mlSidecarResult && mlSidecarResult["risk_score"]) {
-      mlScore = Number(mlSidecarResult["risk_score"]);
-    }
-  }
+  // 2026-11-30 (W2-E): no ML sidecar remains (see note above). `enableML`
+  // is retained in the signature for caller compatibility but is now
+  // honestly inert — the ensemble below is purely rule-based.
+  const mlScore: number | undefined = undefined;
+  void enableML;
 
   // Calculate ensemble score
   const riskScore = calculateEnsembleScore(signals, mlScore);
@@ -422,7 +383,9 @@ export async function detectFraud(
     signals,
     decisions,
     explanation,
-    mlSidecarResult,
+    // 2026-11-30 (W2-E cifix1): mlSidecarResult shorthand removed with the
+    // decommissioned sidecar — the field stays optional-deprecated on the
+    // type (zero consumers repo-wide) and is never populated.
     timestamp: new Date(),
   };
 

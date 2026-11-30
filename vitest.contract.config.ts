@@ -78,7 +78,6 @@ export default defineConfig({
       TB_SIDECAR_URL: "http://127.0.0.1:9",
       RUST_BRIDGE_URL: "http://127.0.0.1:9",
       GO_LEDGER_URL: "http://127.0.0.1:9",
-      PYTHON_ML_URL: "http://127.0.0.1:9",
       SECURITY_FAIL_OPEN: "true",
       PLATFORM_API_KEY: "contract-platform-key-c41f9e2a",
       PLATFORM_SERVICE_TOKEN: "contract-service-token-b87d30f1",
