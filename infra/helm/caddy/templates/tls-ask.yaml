@@ -1,0 +1,86 @@
+{{- if .Values.tlsAsk.enabled }}
+# ─── On-Demand-TLS ask endpoint (2026-11-30, W6) ─────────────────────────────
+# Fail-closed authorization of broker hostnames against the tenant registry.
+# Source: infra/caddy/tls-ask/app.py (contract in the file header).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "insureportal-caddy.fullname" . }}-tls-ask
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "insureportal-caddy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tls-ask
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "insureportal-caddy.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: tls-ask
+  template:
+    metadata:
+      labels:
+        {{- include "insureportal-caddy.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: tls-ask
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: tls-ask
+          image: "{{ .Values.tlsAsk.image.repository }}:{{ .Values.tlsAsk.image.tag }}"
+          imagePullPolicy: {{ .Values.tlsAsk.image.pullPolicy }}
+          ports:
+            - name: ask
+              containerPort: {{ .Values.tlsAsk.port }}
+              protocol: TCP
+          env:
+            - name: BASE_DOMAIN
+              value: {{ .Values.domain.primary | quote }}
+            - name: ASK_PORT
+              value: {{ .Values.tlsAsk.port | quote }}
+            - name: ASK_RATE_PER_SOURCE_PER_MIN
+              value: {{ .Values.tlsAsk.ratePerSourcePerMin | quote }}
+            - name: ASK_RATE_GLOBAL_PER_MIN
+              value: {{ .Values.tlsAsk.rateGlobalPerMin | quote }}
+            - name: ASK_POSITIVE_CACHE_TTL_SECONDS
+              value: {{ .Values.tlsAsk.positiveCacheTtlSeconds | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tlsAsk.databaseSecret.name }}
+                  key: {{ .Values.tlsAsk.databaseSecret.key }}
+          resources:
+            {{- toYaml .Values.tlsAsk.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ask
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: ask
+            initialDelaySeconds: 3
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "insureportal-caddy.fullname" . }}-tls-ask
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "insureportal-caddy.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tls-ask
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.tlsAsk.port }}
+      targetPort: ask
+      protocol: TCP
+      name: ask
+  selector:
+    {{- include "insureportal-caddy.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: tls-ask
+{{- end }}

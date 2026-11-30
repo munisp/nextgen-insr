@@ -1,0 +1,18 @@
+{{- if .Values.persistence.data.enabled }}
+# 2026-11-30 (W6): this PVC template did not exist before, although
+# deployment.yaml already referenced the claim — helm install would have
+# failed. /data holds ACME accounts + issued certificates.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "insureportal-caddy.fullname" . }}-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "insureportal-caddy.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: {{ .Values.persistence.data.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.data.size | quote }}
+{{- end }}

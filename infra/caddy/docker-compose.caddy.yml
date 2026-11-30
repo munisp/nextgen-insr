@@ -1,82 +1,76 @@
-# ─── InsurePortal Caddy Edge Proxy - Docker Compose Extension ────────────────
-# Include this file alongside the main docker-compose.yml (run from repo root):
-#   docker compose -f docker-compose.yml -f infra/caddy/docker-compose.caddy.yml up
-# 2026-11-29 (W1-I): usage line fixed (old path ./caddy/... did not exist).
+# ─── InsurePortal Caddy Edge — Docker Compose override ───────────────────────
+# 2026-11-30 (W6): this override targets the PRODUCTION compose (its services,
+# network names and ports), from the repo root:
+#   docker compose -f docker-compose.production.yml -f infra/caddy/docker-compose.caddy.yml up -d
+# The previous header pointed at docker-compose.yml with network
+# "insureportal-net" — that network exists in NEITHER compose file
+# (docker-compose.yml: "insureportal"; production: insureportal-infra/-app/-obs),
+# so the override could never have joined the stack. Now uses the production
+# "insureportal-infra" network (apisix, keycloak, postgres, grafana all live on
+# it — docker-compose.production.yml).
 #
-# This adds Caddy as the TLS-terminating edge in front of APISIX.
+# Topology A (caddy-integration.md §5): Caddy = thin TLS/edge layer in front of
+# APISIX. Caddy does NOT do WAF; open-appsec stays attached to APISIX.
 # ─────────────────────────────────────────────────────────────────────────────
-
-version: "3.9"
 
 services:
 
-  # ── Caddy Edge Proxy ────────────────────────────────────────────────────────
+  # ── Caddy edge proxy (stock image) ─────────────────────────────────────────
   caddy:
-    build:
-      # 2026-11-29 (W1-I): was ./caddy — nonexistent from the repo root where
-      # this override is documented to be used (-f docker-compose.yml -f
-      # infra/caddy/docker-compose.caddy.yml); paths resolve from the first
-      # -f file's directory.
-      context: ./infra/caddy
-      dockerfile: Dockerfile
+    # 2026-11-30 (W6): STOCK image. The old custom 6-plugin build duplicated
+    # APISIX/WAF features and broke `caddy validate` honesty (see
+    # infra/caddy/Dockerfile header; that file is now an OPTIONAL build only
+    # for DNS-01 wildcard certs or brotli).
+    image: caddy:2.9.1-alpine
     container_name: insureportal-caddy
     restart: unless-stopped
+    profiles: [edge, all]
     ports:
-      - "80:80"       # HTTP (redirects to HTTPS)
-      - "443:443"     # HTTPS
-      - "443:443/udp" # HTTP/3 (QUIC)
-      - "2019:2019"   # Caddy admin API (internal only)
+      # 2026-11-30 (W6): port ownership note for the merge — the legacy
+      # nginx+certbot "gateway" profile in docker-compose.production.yml
+      # still binds 80/443. Do NOT run both profiles at once; retire the
+      # gateway profile when this edge profile is adopted (runbook §Rollback).
+      - "80:80"         # HTTP (ACME HTTP-01 + automatic HTTPS redirect)
+      - "443:443"       # HTTPS
+      - "443:443/udp"   # HTTP/3 (QUIC)
+      # Admin API on loopback only — never expose to the LAN.
+      - "127.0.0.1:2019:2019"
     volumes:
-      - caddy_data:/data
+      - caddy_data:/data       # ACME account + certificates (survives restarts)
       - caddy_config:/config
-      # 2026-11-29 (W1-I): paths fixed to repo-root-relative (this file is
-      # included from the repo root, so ./caddy/... resolved nowhere); the
-      # ./caddy/certs mount was dropped — it only existed for the pinned
-      # zerossl-root.pem that was never shipped (Caddyfile no longer needs it).
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./infra/caddy/config:/etc/caddy/config:ro
-      - caddy_logs:/var/log/caddy
     environment:
-      # Domain configuration
       INSUREPORTAL_DOMAIN: ${INSUREPORTAL_DOMAIN:-insureportal.ng}
       CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:-ops@insureportal.ng}
-
-      # Upstream services
       APISIX_UPSTREAM: apisix:9080
-      # 2026-11-29 (W1-I): on-demand TLS ask endpoint (DoS guard — without an
-      # ask URL, anyone can burn the ACME rate limit with fake broker hosts).
-      # App-side handler GET /internal/caddy/tls-ask?domain=... is ticketed
-      # T-W1-3 (server/** owned by another wave); until it exists the ask call
-      # fails closed and NO on-demand cert is issued — safe default.
-      CADDY_TLS_ASK_URL: ${CADDY_TLS_ASK_URL:-http://app:3000/internal/caddy/tls-ask}
       KEYCLOAK_UPSTREAM: keycloak:8080
-      KEYCLOAK_FORWARD_AUTH_URL: http://keycloak-auth-proxy:4181
+      OAUTH2_PROXY_UPSTREAM: keycloak-auth-proxy:4181
       GRAFANA_UPSTREAM: grafana:3000
-      JAEGER_UPSTREAM: jaeger:16686
-      ANALYTICS_UPSTREAM: python-analytics:8001
-      USSD_GATEWAY_UPSTREAM: ussd-gateway:8090
-
-      # Keycloak OIDC (caddy-security)
-      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CADDY_CLIENT_ID:-caddy-edge}
-      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CADDY_CLIENT_SECRET}
-      KEYCLOAK_ISSUER_URL: https://auth.${INSUREPORTAL_DOMAIN:-insureportal.ng}/realms/insureportal
-      CADDY_JWT_SECRET: ${CADDY_JWT_SECRET}
-
-      # Telco IP ranges for USSD callbacks
+      ANALYTICS_UPSTREAM: python-analytics:8092
+      USSD_GATEWAY_UPSTREAM: ussd-service:8092
       TELCO_IP_RANGES: ${TELCO_IP_RANGES:-197.255.0.0/16 41.0.0.0/8 105.112.0.0/13}
-
-      # 2026-11-29 (W1-I): OPENAPPSEC_* env removed — Caddy does not talk to
-      # open-appsec; the WAF attachment lives on APISIX (see note below).
+      # 2026-11-30 (W6): ask endpoint implemented — the caddy-tls-ask sidecar
+      # below (real tenant-registry authorization, fail-closed, rate-limited).
+      # Without it (or with it down) NO on-demand cert is issued: safe.
+      CADDY_TLS_ASK_URL: http://caddy-tls-ask:8077/ask
+      # 2026-11-30 (W6): KEYCLOAK_CLIENT_SECRET / CADDY_JWT_SECRET envs REMOVED
+      # — they only fed the dropped caddy-security plugin. OIDC secrets live on
+      # the oauth2-proxy sidecar below.
     networks:
-      - insureportal-net
+      - insureportal-infra
+      # 2026-11-30 (W6): grafana lives on insureportal-obs
+      # (docker-compose.production.yml) — caddy must join it to proxy the
+      # console. JAEGER_UPSTREAM was removed: no jaeger service exists in the
+      # stack (the Caddyfile jaeger.* site was dropped with it).
+      - insureportal-obs
     depends_on:
       - apisix
       - keycloak
+      - caddy-tls-ask
+      - keycloak-auth-proxy
     healthcheck:
-      # 2026-11-29 (W1-I): was `caddy validate --config` — that only re-parses
-      # the file and passes even when the server never came up. Real liveness
-      # probe: read the admin API's live config (stock caddy image is
-      # alpine-based, busybox wget is present).
+      # Real liveness probe: the admin API answers only when the server is up
+      # (stock image is alpine-based; busybox wget is present).
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2019/config/ >/dev/null 2>&1 || exit 1"]
       interval: 30s
       timeout: 10s
@@ -86,55 +80,79 @@ services:
       com.insureportal.service: "caddy-edge-proxy"
       com.insureportal.tier: "edge"
 
-  # 2026-11-29 (W1-I): FABRICATED INTEGRATION DELETED. The `openappsec-standalone`
-  # service previously here set OPENAPPSEC_MODE=standalone-http-check and served
-  # Caddy forward_auth on :8090 — but NO such mode or HTTP-check endpoint exists
-  # in the open-appsec agent (supported attachments: NGINX/Kong/KongLua/APISIX/
-  # Envoy only; verified against openappsec docs + package registry). The agent
-  # would have started and silently provided NO WAF while fail-closed
-  # forward_auth blocked traffic. Honest posture: open-appsec stays attached to
-  # APISIX (OPENAPPSEC_UPSTREAM=apisix:9080 in docker-compose.production.yml);
-  # Caddy does NOT do WAF. See caddy-integration.md §2.2/§3.2.
+  # ── On-Demand-TLS ask endpoint (fail-closed tenant-registry check) ────────
+  # 2026-11-30 (W6): authorizes broker hostnames against the tenant registry
+  # (Postgres, read-only). Unknown/inactive domain → deny → no cert. See
+  # infra/caddy/tls-ask/app.py for the contract and docs/caddy-edge-runbook.md.
+  caddy-tls-ask:
+    build:
+      context: ./infra/caddy/tls-ask
+    container_name: insureportal-caddy-tls-ask
+    restart: unless-stopped
+    profiles: [edge, all]
+    # No host ports: only Caddy calls this, over the internal network.
+    environment:
+      BASE_DOMAIN: ${INSUREPORTAL_DOMAIN:-insureportal.ng}
+      ASK_PORT: "8077"
+      # 2026-11-30 (W6): dedicated DSN. STRONGLY recommended: a read-only DB
+      # role granted SELECT on tenants + tenant_branding only. Never commit a
+      # real DSN — REPLACE_ME sentinel below is intentional.
+      DATABASE_URL: ${CADDY_TLS_ASK_DATABASE_URL:-postgres://REPLACE_ME_TLS_ASK_DB_USER:REPLACE_ME_TLS_ASK_DB_PASSWORD@postgres:5432/insureportal}
+      ASK_RATE_PER_SOURCE_PER_MIN: ${ASK_RATE_PER_SOURCE_PER_MIN:-30}
+      ASK_RATE_GLOBAL_PER_MIN: ${ASK_RATE_GLOBAL_PER_MIN:-120}
+      ASK_POSITIVE_CACHE_TTL_SECONDS: ${ASK_POSITIVE_CACHE_TTL_SECONDS:-60}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    networks:
+      - insureportal-infra
+    depends_on:
+      - postgres
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8077/healthz', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      com.insureportal.service: "caddy-tls-ask"
+      com.insureportal.tier: "edge"
 
-  # ── Keycloak Forward Auth Proxy ─────────────────────────────────────────────
-  # oauth2-proxy configured as a Keycloak OIDC forward-auth endpoint.
-  # Caddy's forward_auth directive calls this to validate tokens.
-  # Returns 200 with X-Auth-* headers on success, 302 to Keycloak login on failure.
+  # ── oauth2-proxy (browser SSO for admin consoles, via Keycloak) ───────────
+  # Caddy forward_auth calls /oauth2/auth here; login/callback under /oauth2/*
+  # are proxied through the grafana.<domain> site in the Caddyfile.
   keycloak-auth-proxy:
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
     container_name: insureportal-keycloak-auth-proxy
     restart: unless-stopped
+    profiles: [edge, all]
+    # No host ports: internal network only.
     command:
       - --provider=keycloak-oidc
       - --client-id=${KEYCLOAK_CADDY_CLIENT_ID:-caddy-edge}
-      - --client-secret=${KEYCLOAK_CADDY_CLIENT_SECRET}
+      - --client-secret=${KEYCLOAK_CADDY_CLIENT_SECRET:?REPLACE_ME_KEYCLOAK_CADDY_CLIENT_SECRET}
       - --oidc-issuer-url=${KEYCLOAK_ISSUER_URL:-https://auth.insureportal.ng/realms/insureportal}
-      - --redirect-url=https://${INSUREPORTAL_DOMAIN:-insureportal.ng}/oauth2/callback
-      - --upstream=static://200
+      # 2026-11-30 (W6): redirect URL must be the console host that serves
+      # /oauth2/* (grafana), not the apex — otherwise the callback 404s.
+      - --redirect-url=https://grafana.${INSUREPORTAL_DOMAIN:-insureportal.ng}/oauth2/callback
+      - --upstream=static://202
       - --http-address=0.0.0.0:4181
-      - --cookie-secret=${OAUTH2_PROXY_COOKIE_SECRET}
+      - --cookie-secret=${OAUTH2_PROXY_COOKIE_SECRET:?REPLACE_ME_OAUTH2_PROXY_COOKIE_SECRET}
       - --cookie-secure=true
       - --cookie-domain=.${INSUREPORTAL_DOMAIN:-insureportal.ng}
       - --cookie-samesite=lax
+      - --whitelist-domain=.${INSUREPORTAL_DOMAIN:-insureportal.ng}
       - --email-domain=*
       - --scope=openid profile email roles
       - --pass-access-token=true
-      - --pass-authorization-header=true
       - --set-xauthrequest=true
-      - --set-authorization-header=true
       - --skip-provider-button=false
-      - --skip-auth-regex=^/api/health$
-      - --skip-auth-regex=^/api/oauth/.*
-      - --skip-auth-regex=^/.well-known/.*
+      # 2026-11-30 (W6): /api/* skip-auth-regexes removed — API paths are no
+      # longer routed through this proxy (Bearer auth stays on APISIX).
       - --session-store-type=redis
       - --redis-connection-url=redis://redis:6379/3
       - --request-logging=true
       - --auth-logging=true
-    environment:
-      OAUTH2_PROXY_CLIENT_SECRET: ${KEYCLOAK_CADDY_CLIENT_SECRET}
-      OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET}
     networks:
-      - insureportal-net
+      - insureportal-infra
     depends_on:
       - keycloak
       - redis
@@ -152,9 +170,12 @@ volumes:
     driver: local
   caddy_config:
     driver: local
-  caddy_logs:
-    driver: local
 
 networks:
-  insureportal-net:
-    external: true
+  # Defined in docker-compose.production.yml; merged when included with -f.
+  insureportal-infra:
+    name: insureportal-infra
+    driver: bridge
+  insureportal-obs:
+    name: insureportal-obs
+    driver: bridge

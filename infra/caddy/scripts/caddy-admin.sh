@@ -1,22 +1,29 @@
 #!/usr/bin/env bash
-# ─── InsurePortal Caddy Admin API Integration Script ─────────────────────────
-# Manages Caddy configuration dynamically via the Admin API (port 2019).
-# Used by the platform's GitOps pipeline to apply config changes without restart.
+# ─── InsurePortal Caddy Admin API helper ─────────────────────────────────────
+# Manages the running Caddy edge via the Admin API (default :2019, loopback).
 #
 # Usage:
-#   ./caddy-admin.sh status              - Check Caddy status
-#   ./caddy-admin.sh reload              - Reload Caddyfile without downtime
-#   ./caddy-admin.sh add-broker <slug>   - Add a new broker sub-domain
-#   ./caddy-admin.sh remove-broker <slug>- Remove a broker sub-domain
-#   ./caddy-admin.sh list-certs          - List all managed TLS certificates
-#   ./caddy-admin.sh renew-cert <domain> - Force certificate renewal
-#   ./caddy-admin.sh metrics             - Fetch Prometheus metrics
+#   ./caddy-admin.sh status              - servers, CAs, upstream health
+#   ./caddy-admin.sh reload [Caddyfile]  - validate + zero-downtime reload
+#   ./caddy-admin.sh list-certs          - internal CA + upstream health
+#   ./caddy-admin.sh metrics             - Prometheus metrics sample
+#
+# 2026-11-30 (W6): add-broker/remove-broker REMOVED. They POSTed routes to
+# /config/apps/http/servers/insureportal/... but no server with that ID exists
+# (Caddyfile-adapted servers are srv0, srv1, ...) so both commands failed with
+# 404 as written. They are also unnecessary: broker onboarding is a TENANT
+# REGISTRY operation (tenants.status=active) — the *.brokers.<domain> site +
+# on-demand TLS ask endpoint (infra/caddy/tls-ask) covers new brokers with no
+# Caddy change at all.
+# renew-cert REMOVED: it POSTed to /pki/ca/local/certificates, which is not a
+# renewal endpoint. Caddy auto-renews ACME certs at ~2/3 lifetime; to force
+# re-issuance, delete the cert from storage (/data/.../certificates/) and
+# reload — there is no admin "renew now" call. Don't fake one.
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -euo pipefail
 
 CADDY_ADMIN_URL="${CADDY_ADMIN_URL:-http://localhost:2019}"
-CADDY_DOMAIN="${INSUREPORTAL_DOMAIN:-insureportal.ng}"
 
 # Colours
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -48,109 +55,56 @@ print(f'  HTTP servers: {len(servers)}')
 tls=apps.get('tls',{})
 certs=tls.get('certificates',{})
 print(f'  TLS certificate configs: {len(certs)}')
-pki=apps.get('pki',{})
-cas=pki.get('certificate_authorities',{})
-print(f'  Internal CAs: {len(cas)}')
 " 2>/dev/null || echo "  (Could not parse config)"
     echo ""
-    log_info "Caddy version:"
+    log_info "Upstream health:"
     caddy_api GET /reverse_proxy/upstreams 2>/dev/null | \
         python3 -c "import json,sys; ups=json.load(sys.stdin); [print(f'  Upstream: {u[\"dial\"]} healthy={u.get(\"healthy\",\"?\")}') for u in ups]" \
-        2>/dev/null || true
+        2>/dev/null || echo "  (No upstream data)"
 }
 
 cmd_reload() {
     log_info "Reloading Caddy configuration..."
-    CADDYFILE="${1:-/etc/caddy/Caddyfile}"
-    if [[ ! -f "$CADDYFILE" ]]; then
-        log_error "Caddyfile not found: $CADDYFILE"
+    local caddyfile="${1:-/etc/caddy/Caddyfile}"
+    if [[ ! -f "$caddyfile" ]]; then
+        log_error "Caddyfile not found: $caddyfile"
         exit 1
     fi
-    # Validate first
-    caddy validate --config "$CADDYFILE" --adapter caddyfile 2>&1 && \
-        log_info "Caddyfile is valid" || { log_error "Caddyfile validation failed"; exit 1; }
-    # Reload via admin API
-    caddy_api POST /load "$(caddy adapt --config "$CADDYFILE" --adapter caddyfile 2>/dev/null)" && \
-        log_info "Caddy reloaded successfully (zero downtime)" || \
-        log_error "Reload failed"
-}
-
-cmd_add_broker() {
-    local slug="${1:-}"
-    if [[ -z "$slug" ]]; then
-        log_error "Usage: $0 add-broker <slug>"
+    # Validate first — requires the caddy binary locally; if this host only
+    # has the container, run: docker exec insureportal-caddy caddy validate ...
+    if command -v caddy >/dev/null 2>&1; then
+        if ! caddy validate --config "$caddyfile" --adapter caddyfile 2>&1; then
+            log_error "Caddyfile validation failed"
+            exit 1
+        fi
+        log_info "Caddyfile is valid"
+        if caddy_api POST /load "$(caddy adapt --config "$caddyfile" --adapter caddyfile 2>/dev/null)"; then
+            log_info "Caddy reloaded successfully (zero downtime)"
+        else
+            log_error "Reload failed"
+            exit 1
+        fi
+    else
+        log_error "caddy binary not found on this host; validate+adapt skipped."
+        log_error "Use: docker exec insureportal-caddy caddy validate --config /etc/caddy/Caddyfile"
         exit 1
     fi
-    local domain="${slug}.brokers.${CADDY_DOMAIN}"
-    log_info "Adding broker sub-domain: $domain"
-    # Add a new route via the Admin API
-    caddy_api POST /config/apps/http/servers/insureportal/routes \
-        "{
-            \"@id\": \"broker-${slug}\",
-            \"match\": [{\"host\": [\"${domain}\"]}],
-            \"handle\": [
-                {
-                    \"handler\": \"headers\",
-                    \"request\": {\"set\": {\"X-Broker-Slug\": [\"${slug}\"]}}
-                },
-                {
-                    \"handler\": \"reverse_proxy\",
-                    \"upstreams\": [{\"dial\": \"${APISIX_UPSTREAM:-apisix:9080}\"}],
-                    \"headers\": {
-                        \"request\": {\"set\": {\"X-Broker-Slug\": [\"${slug}\"]}}
-                    }
-                }
-            ],
-            \"terminal\": true
-        }" && log_info "Broker $slug added: https://$domain" || \
-        log_error "Failed to add broker $slug"
-}
-
-cmd_remove_broker() {
-    local slug="${1:-}"
-    if [[ -z "$slug" ]]; then
-        log_error "Usage: $0 remove-broker <slug>"
-        exit 1
-    fi
-    log_info "Removing broker sub-domain: ${slug}.brokers.${CADDY_DOMAIN}"
-    caddy_api DELETE "/config/apps/http/servers/insureportal/routes/broker-${slug}" && \
-        log_info "Broker $slug removed" || \
-        log_error "Failed to remove broker $slug (may not exist)"
 }
 
 cmd_list_certs() {
-    log_info "Managed TLS certificates:"
-    caddy_api GET /pki/ca/insureportal-internal 2>/dev/null | \
-        python3 -c "
-import json,sys
-ca=json.load(sys.stdin)
-print(f'  Internal CA: {ca.get(\"name\",\"?\")}')
-print(f'  Root CN: {ca.get(\"root\",{}).get(\"subject\",{}).get(\"common_name\",\"?\")}')
-" 2>/dev/null || true
-    echo ""
     log_info "Upstream health (proxy targets):"
     caddy_api GET /reverse_proxy/upstreams 2>/dev/null | \
         python3 -c "
 import json,sys
 ups=json.load(sys.stdin)
 for u in ups:
-    healthy = '✅' if u.get('healthy') else '❌'
-    print(f'  {healthy} {u[\"dial\"]} (fails={u.get(\"num_requests\",0)} reqs)')
+    healthy = 'ok' if u.get('healthy') else 'DOWN'
+    print(f'  [{healthy}] {u[\"dial\"]} (requests={u.get(\"num_requests\",0)})')
 " 2>/dev/null || echo "  (No upstream data)"
-}
-
-cmd_renew_cert() {
-    local domain="${1:-}"
-    if [[ -z "$domain" ]]; then
-        log_error "Usage: $0 renew-cert <domain>"
-        exit 1
-    fi
-    log_info "Forcing certificate renewal for: $domain"
-    # Caddy handles renewals automatically, but we can force via the API
-    caddy_api POST /pki/ca/local/certificates \
-        "{\"subjects\": [\"${domain}\"]}" && \
-        log_info "Certificate renewal triggered for $domain" || \
-        log_warn "Manual renewal not supported for ACME certs (Caddy auto-renews at 2/3 lifetime)"
+    echo ""
+    # 2026-11-30 (W6): the internal-CA printout was removed with the pki block
+    # (no internal CA is provisioned anymore — see Caddyfile header).
+    log_info "Managed certs on disk (container): docker exec insureportal-caddy ls /data/caddy/certificates/"
 }
 
 cmd_metrics() {
@@ -165,13 +119,10 @@ shift || true
 case "$CMD" in
     status)         cmd_status ;;
     reload)         cmd_reload "$@" ;;
-    add-broker)     cmd_add_broker "$@" ;;
-    remove-broker)  cmd_remove_broker "$@" ;;
     list-certs)     cmd_list_certs ;;
-    renew-cert)     cmd_renew_cert "$@" ;;
     metrics)        cmd_metrics ;;
     *)
-        echo "Usage: $0 {status|reload|add-broker|remove-broker|list-certs|renew-cert|metrics}"
+        echo "Usage: $0 {status|reload|list-certs|metrics}"
         exit 1
         ;;
 esac
