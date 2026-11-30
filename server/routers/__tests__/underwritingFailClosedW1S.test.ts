@@ -166,6 +166,57 @@ async function createTablesAndSeed() {
     INSERT INTO customers (id, status) VALUES
       (${CUSTOMER_ACTIVE}, 'active'),
       (${CUSTOMER_KYC_PENDING}, 'pending_kyc')`);
+
+  // 2026-11-30 (W3-B, premium-calculator consolidation — dated contract
+  // change): runUnderwritingCheck no longer computes a hardcoded 2% rate;
+  // it prices via the canonical server/lib/ratingEngine.ts against filed
+  // rating tables and REFERS when none exist. These projection tables +
+  // seeds supply the REAL filed-rate path (a 2% base rate is seeded so the
+  // happy-path premium stays numerically comparable — now computed by the
+  // engine, not the formula).
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS insurance_products (
+      id serial PRIMARY KEY,
+      coverage_type varchar(32) NOT NULL
+    )`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS rating_tables (
+      id serial PRIMARY KEY,
+      "productCode" text,
+      "coverageClass" varchar(64),
+      "effectiveFrom" timestamp NOT NULL,
+      "effectiveTo" timestamp,
+      status varchar(16) NOT NULL DEFAULT 'draft',
+      draft boolean NOT NULL DEFAULT false,
+      version integer NOT NULL DEFAULT 1,
+      "filedBy" integer,
+      "approvedBy" integer,
+      "naicomFilingRef" varchar(128),
+      "tenantId" varchar(64),
+      "createdAt" timestamp NOT NULL DEFAULT now(),
+      "updatedAt" timestamp NOT NULL DEFAULT now()
+    )`);
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS rating_factors (
+      id serial PRIMARY KEY,
+      "tableId" integer NOT NULL,
+      "factorType" varchar(32) NOT NULL,
+      "factorKey" text NOT NULL,
+      value numeric(18,6) NOT NULL,
+      "minClamp" numeric(18,6),
+      "maxClamp" numeric(18,6),
+      "sortOrder" integer NOT NULL DEFAULT 0,
+      "tenantId" varchar(64),
+      "createdAt" timestamp NOT NULL DEFAULT now()
+    )`);
+  await db.execute(sql`
+    INSERT INTO insurance_products (id, coverage_type) VALUES (11, 'motor')`);
+  await db.execute(sql`
+    INSERT INTO rating_tables (id, "productCode", "coverageClass", "effectiveFrom", status)
+    VALUES (1, 'MOTOR-STD', 'motor', '2020-01-01', 'active')`);
+  await db.execute(sql`
+    INSERT INTO rating_factors ("tableId", "factorType", "factorKey", value, "sortOrder")
+    VALUES (1, 'base', 'rate', '0.02', 0)`);
 }
 
 async function uwRows(customerId: number): Promise<any[]> {
@@ -253,6 +304,24 @@ describe("runUnderwritingCheck fail-closed LLM fallback (2026-11-29, W1-S)", () 
     expect(rows).toHaveLength(3);
     expect(rows[2].status).toBe("approved");
     expect(Number(rows[2].riskScore)).toBe(12);
+  });
+
+  it("NO FILED RATE for the product's class → honest referral, never a 2% fallback (W3-B)", async () => {
+    // productId 12 has no insurance_products row → no coverage class → no
+    // rating table → RatingUnavailableError → referred (fail-closed).
+    const r = await runUnderwritingCheck({
+      customerId: CUSTOMER_ACTIVE,
+      productId: 12,
+      sumInsured: SUM_VALID,
+    });
+    expect(r.approved).toBe(false);
+    expect(r.referred).toBe(true);
+    expect(r.suggestedPremium).toBeNull();
+    expect(String(r.declineReason)).toMatch(/rating|filed/i);
+
+    const rows = await uwRows(CUSTOMER_ACTIVE);
+    expect(rows).toHaveLength(4);
+    expect(rows[3].status).toBe("referred");
   });
 
   it("KYC INACTIVE with the scorer down → hard declined (identity rule needs no LLM), NULL score persisted", async () => {

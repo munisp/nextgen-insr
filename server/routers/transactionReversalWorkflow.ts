@@ -5,7 +5,7 @@ import { reversalRequests, transactions } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
-import { tbCreateTransfer } from "../tbClient";
+import { tbCreateTransfer, withTbCompensation } from "../tbClient";
 
 /**
  * Transaction Reversal Workflow Router
@@ -199,8 +199,16 @@ export const transactionReversalWorkflowRouter = router({
       // Call TigerBeetle to create the counter-entry (reversal transfer)
       // The reversal swaps debit/credit accounts from the original transaction
       const amountKobo = Math.round(parseFloat(reversal.amount) * 100);
-      const tbResult = await tbCreateTransfer({
-        id: `rev-${reversal.id}-${Date.now()}`,
+      // 2026-11-30 (W3-B, TB compensation sweep): DETERMINISTIC transfer id
+      // (was `rev-${id}-${Date.now()}` — a retry after an orphaned post
+      // would have hit the ref registry with a DIFFERENT payload and died
+      // on TBIdempotencyConflictError), the dead "tbResult null → PG-only"
+      // fallback removed (tbCreateTransfer THROWS on outage — fail-closed;
+      // the fallback and the `tbResult ? "completed" : "completed"` ternary
+      // were stale fail-open assumptions), and the completion flip is
+      // wrapped so a DB failure compensates the committed reversal.
+      const tbReq = {
+        id: `rev-${reversal.id}`,
         debitAccountId: `agent-${reversal.agentId}-receivable`,
         creditAccountId: `agent-${reversal.agentId}-float`,
         amount: amountKobo,
@@ -209,19 +217,19 @@ export const transactionReversalWorkflowRouter = router({
         ref: `REV-${reversal.id}`,
         txType: "reversal",
         agentId: String(reversal.agentId),
-      });
+      };
+      const tbResult = await tbCreateTransfer({ ...tbReq });
 
-      // tbResult is null if sidecar is down — fall back to PG-only completion
-      const tbReversalId = tbResult?.id ?? `TB-REV-${Date.now().toString(36).toUpperCase()}`;
-      const syncStatus = tbResult?.syncStatus ?? "pending";
+      const tbReversalId = tbResult.id;
+      const syncStatus = tbResult.syncStatus ?? "pending";
 
-      await database
+      await withTbCompensation("transactionReversalWorkflow.execute", tbReq, () => database
         .update(reversalRequests)
         .set({
-          status: tbResult ? "completed" : "completed",
+          status: "completed",
           tbReversalId,
         })
-        .where(eq(reversalRequests.id, input.id));
+        .where(eq(reversalRequests.id, input.id)));
 
       return { idempotent: false, tbReversalId, syncStatus, status: "completed" };
       } finally {

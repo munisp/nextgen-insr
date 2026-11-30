@@ -25,7 +25,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import { acquireLock, releaseLock } from "../lib/redisClient";
-import { tbCreateTransfer, tbEnsureAgentAccount } from "../tbClient";
+import { tbCreateTransfer, tbEnsureAgentAccount, withTbCompensationMany } from "../tbClient";
 
 const MIN_SPLIT_AMOUNT = 100;
 const MAX_PARTIES = 10;
@@ -167,6 +167,7 @@ export const splitPaymentsRouter = router({
         ]);
 
         // Execute each split leg via TigerBeetle
+        const legReqs: Parameters<typeof tbCreateTransfer>[0][] = [];
         for (let i = 0; i < resolvedParties.length; i++) {
           const rp = resolvedParties[i];
           const partyAmountNGN = Math.round((rp.percentage / 100) * input.totalAmountNGN * 100) / 100;
@@ -176,7 +177,7 @@ export const splitPaymentsRouter = router({
             rp.kind === "agent"
               ? `float-${rp.agent.agentId}`
               : `merchant-${rp.merchant.merchantCode}`;
-          const tbResult = await tbCreateTransfer({
+          const legReq = {
             debitAccountId: `float-${sourceAgent.agentId}`,
             creditAccountId,
             amount: Math.round(partyAmountNGN * 100),
@@ -185,7 +186,11 @@ export const splitPaymentsRouter = router({
             ref: legRef,
             txType: "Split Payment",
             agentId: sourceAgent.agentId,
-          });
+          };
+          const tbResult = await tbCreateTransfer({ ...legReq });
+          // 2026-11-30 (W3-B): posted legs tracked for multi-leg
+          // compensation if the F4 PG multi-write below fails.
+          legReqs.push(legReq);
 
           legs.push({
             agentId: rp.kind === "agent" ? rp.agent.id : null,
@@ -203,7 +208,12 @@ export const splitPaymentsRouter = router({
         // stale-read blind writes; the source debit carries a floor guard).
         let parentTx: typeof transactions.$inferSelect;
         try {
-          parentTx = await db.transaction(async tx => {
+          // 2026-11-30 (W3-B, TB compensation sweep): the committed TB legs
+          // above are compensated (reversed in reverse order, per-leg
+          // outcomes annotated) if this multi-write fails — previously a PG
+          // failure orphaned every posted leg (money moved, no platform
+          // record).
+          parentTx = await withTbCompensationMany("splitPayments.execute", legReqs, () => db.transaction(async tx => {
           const debited = await tx.update(agents)
             .set({ premiumReserve: sql`${agents.premiumReserve} - ${input.totalAmountNGN}`, updatedAt: new Date() })
             .where(and(
@@ -302,7 +312,7 @@ export const splitPaymentsRouter = router({
             metadata: { totalAmountNGN: input.totalAmountNGN, parties: legs.length, tbTransferIds },
           });
           return parent;
-          });
+          }));
         } catch (err) {
           // Unique violation on transactions.ref: a same-reference twin
           // committed between the in-lock re-check and our insert. The whole

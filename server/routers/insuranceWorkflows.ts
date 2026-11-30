@@ -586,36 +586,44 @@ export const insuranceWorkflowsRouter = router({
         });
       }
 
-      // Submit to TigerBeetle for atomic ledger entry
-      const tbResult = await tbCreateTransfer({
+      // 2026-11-30 (W3-B, TB compensation sweep): TB leg first (committed),
+      // then the payment row + activation inside withTbCompensation (PAY-1
+      // pattern) — a PG failure posts the reversal, no orphan premium
+      // credit. Exact kobo (was float *100); the dead `tbResult ? ... :
+      // "pending"` branch is gone (tbCreateTransfer throws, never null).
+      const tbReq = {
         debitAccountId: `customer-${input.policyId}`,
         creditAccountId: "insurer-premium-pool",
-        amount: Math.round(input.amount * 100), // kobo
+        amount: nairaToKobo(input.amount),
         ref: paymentRef,
         txType: "premium_payment",
+      };
+      const tbResult = await tbCreateTransfer({ ...tbReq });
+
+      const payment = await withTbCompensation("insuranceWorkflows.payPremium", tbReq, async () => {
+        const [row] = await db.insert(premiumPayments).values({
+          policyId: input.policyId,
+          paymentReference: paymentRef,
+          amount: String(input.amount),
+          currency: "NGN",
+          paymentDate: new Date(),
+          paymentMethod: input.paymentMethod,
+          channel: input.channel ?? "web",
+          status: isPartial ? "partial" : "completed",
+          tigerBeetleRef: tbResult?.id ?? null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }).returning();
+
+        // Activate policy only when the premium is fully covered (INS-10:
+        // underpayment stays on the partial-payment ledger, no activation).
+        if (!isPartial) {
+          await db.update(policies)
+            .set({ status: "active", updatedAt: new Date() })
+            .where(and(eq(policies.id, input.policyId), eq(policies.status, "bound")));
+        }
+        return row;
       });
-
-      const [payment] = await db.insert(premiumPayments).values({
-        policyId: input.policyId,
-        paymentReference: paymentRef,
-        amount: String(input.amount),
-        currency: "NGN",
-        paymentDate: new Date(),
-        paymentMethod: input.paymentMethod,
-        channel: input.channel ?? "web",
-        status: tbResult ? (isPartial ? "partial" : "completed") : "pending",
-        tigerBeetleRef: tbResult?.id ?? null,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }).returning();
-
-      // Activate policy only when the premium is fully covered (INS-10:
-      // underpayment stays on the partial-payment ledger, no activation).
-      if (!isPartial) {
-        await db.update(policies)
-          .set({ status: "active", updatedAt: new Date() })
-          .where(and(eq(policies.id, input.policyId), eq(policies.status, "bound")));
-      }
 
       await emitFluvioEvent(db, "payment-events", {
         eventType: isPartial ? "payment.premium_partial" : "payment.premium_paid",
@@ -841,20 +849,24 @@ export const insuranceWorkflowsRouter = router({
       }
 
       const paymentRef = `PAY-RENEWAL-${input.renewalId}`;
-      const tbResult = await tbCreateTransfer({
+      // 2026-11-30 (W3-B, TB compensation sweep): same PAY-1 wrapping as
+      // payPremium/settleClaimPayment — the term-roll transaction below is
+      // compensated if it fails after the committed TB leg. Exact kobo.
+      const tbReq = {
         debitAccountId: `customer-${policy.customerId}`,
         creditAccountId: "insurer-premium-pool",
-        amount: Math.round(input.amount * 100),
+        amount: nairaToKobo(input.amount),
         ref: paymentRef,
         txType: "premium_payment",
-      });
+      };
+      const tbResult = await tbCreateTransfer({ ...tbReq });
 
       // Atomic term roll: new start = old endDate (no coverage gap/overlap),
       // one idempotent payment row, and the renewal completed — all-or-nothing.
       const oldEnd = policy.endDate ?? new Date();
       const newEnd = new Date(oldEnd);
       newEnd.setFullYear(newEnd.getFullYear() + 1);
-      await db.transaction(async (tx) => {
+      await withTbCompensation("insuranceWorkflows.payRenewal", tbReq, () => db.transaction(async (tx) => {
         await tx.insert(premiumPayments).values({
           policyId: policy.id,
           paymentReference: paymentRef,
@@ -863,7 +875,7 @@ export const insuranceWorkflowsRouter = router({
           paymentDate: new Date(),
           paymentMethod: input.paymentMethod,
           channel: "web",
-          status: tbResult ? "completed" : "pending",
+          status: "completed", // tbCreateTransfer threw otherwise — never pending
           tigerBeetleRef: tbResult?.id ?? null,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -892,7 +904,7 @@ export const insuranceWorkflowsRouter = router({
             target: policyLifecycleStates.policyId,
             set: { lapsedAt: null, expiredAt: null, arrearsAmount: "0", updatedAt: new Date() },
           });
-      });
+      }));
 
       await emitFluvioEvent(db, "policy-events", {
         eventType: "policy.renewed", policyId: policy.id, renewalId: input.renewalId,
@@ -2002,16 +2014,25 @@ export const insuranceWorkflowsRouter = router({
       if (error) throw new TRPCError({ code: "PRECONDITION_FAILED", message: error });
 
       const paymentRef = `PAY-REINSTATE-${input.policyId}`;
-      const tbResult = await tbCreateTransfer({
+      // 2026-11-30 (W3-B, bizrules-audit — reinstatePolicy ordering): the TB
+      // leg posts FIRST and is committed; the PG transaction below now runs
+      // inside withTbCompensation (the settleClaimPayment PAY-1 pattern) so
+      // a PG failure after TB commit posts a compensating reversal instead
+      // of orphaning the credit. Also: amount via exact kobo (was float
+      // *100), and the dead `tbResult ? "completed" : "pending"` branch is
+      // removed — tbCreateTransfer never returns null (it throws), so the
+      // pending branch was a stale fail-open assumption.
+      const tbReq = {
         debitAccountId: `customer-${policy.customerId}`,
         creditAccountId: "insurer-premium-pool",
-        amount: Math.round(input.amount * 100),
+        amount: nairaToKobo(input.amount),
         ref: paymentRef,
         txType: "premium_payment",
-      });
+      };
+      const tbResult = await tbCreateTransfer({ ...tbReq });
 
       const now = new Date();
-      await db.transaction(async (tx) => {
+      await withTbCompensation("insuranceWorkflows.reinstatePolicy", tbReq, () => db.transaction(async (tx) => {
         await tx.insert(premiumPayments).values({
           policyId: input.policyId,
           paymentReference: paymentRef,
@@ -2020,7 +2041,7 @@ export const insuranceWorkflowsRouter = router({
           paymentDate: now,
           paymentMethod: input.paymentMethod,
           channel: "web",
-          status: tbResult ? "completed" : "pending",
+          status: "completed", // tbCreateTransfer threw otherwise — never pending
           tigerBeetleRef: tbResult?.id ?? null,
           createdAt: now,
           updatedAt: now,
@@ -2042,7 +2063,7 @@ export const insuranceWorkflowsRouter = router({
           waitingPeriodResetAt: now,
           updatedAt: now,
         }).where(eq(policyLifecycleStates.policyId, input.policyId));
-      });
+      }));
 
       await db.insert(policyWorkflowEvents).values({
         policyId: input.policyId,
@@ -2304,10 +2325,15 @@ export const insuranceWorkflowsRouter = router({
     .input(z.object({
       reinsurerName: z.string(),
       type: z.enum(["proportional", "non_proportional", "quota_share", "surplus", "excess_of_loss", "stop_loss", "catastrophe"]),
-      retentionLimit: z.number(),
-      cessionLimit: z.number(),
-      cessionPercentage: z.number(),
-      premiumRate: z.number(),
+      retentionLimit: z.number().positive(),
+      cessionLimit: z.number().positive(),
+      // 2026-11-30 (W3-B, bizrules-audit — unsafe cession): unit convention
+      // BOUNDED. The schema stores PERCENT (0–100, e.g. 40.0000 = 40%) per
+      // the column comment on reinsuranceTreaties.cessionPercentage; the
+      // input was unbounded, so 0.40 (fraction-thinking) silently ceded
+      // 0.4% and 400 ceded 4× the gross. Now hard-validated 0 < p ≤ 100.
+      cessionPercentage: z.number().gt(0).max(100),
+      premiumRate: z.number().gt(0).max(1), // fraction (0.05 = 5%)
       startDate: z.string(),
       endDate: z.string().optional(),
     }))
@@ -2350,19 +2376,40 @@ export const insuranceWorkflowsRouter = router({
       const [policy] = await db.select().from(policies)
         .where(eq(policies.id, input.policyId)).limit(1);
 
-      if (!treaty || !policy) throw new TRPCError({ code: "NOT_FOUND", message: "Treaty or policy not found" });
+      if (!treaty || policy === undefined) throw new TRPCError({ code: "NOT_FOUND", message: "Treaty or policy not found" });
+      // 2026-11-30 (W3-B): fail-closed on inactive treaties (was unchecked).
+      if (!treaty.isActive) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Treaty ${input.treatyId} is inactive — cannot cede (fail-closed)` });
+      }
 
-      const cessionPct = Number(treaty.cessionPercentage ?? 0);
-      const cededPremium = Number(policy.annualPremium) * cessionPct;
-      const cededSumInsured = Number(policy.sumInsured) * cessionPct;
+      // 2026-11-30 (W3-B, bizrules-audit — unsafe TS cession): the float
+      // multiply `premium * cessionPct` is REPLACED with exact integer-kobo
+      // math (server/lib/moneyKobo.ts). Unit convention: the stored
+      // cessionPercentage is PERCENT (0–100, 4dp). Exact conversion:
+      // pct10k = percent × 10^4 (exact at numeric(7,4)); fraction =
+      // pct10k / 1_000_000. The ceded leg FLOORS (insurer never over-cedes)
+      // and retained = gross − ceded EXACTLY — ceded + retained === gross
+      // penny-for-penny, by construction (documented allocation method:
+      // floor-ceded / exact-complement-retained). The ceded SUM INSURED is
+      // capped at the treaty's cessionLimit when one is filed.
+      const pct10k = Math.round(Number(treaty.cessionPercentage ?? "0") * 10_000);
+      if (pct10k <= 0 || pct10k > 1_000_000) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: `Treaty ${input.treatyId} cessionPercentage '${treaty.cessionPercentage}' outside the 0–100 percent convention (fail-closed)` });
+      }
+      const grossPremiumKobo = nairaToKobo(policy.annualPremium ?? "0");
+      const grossSiKobo = nairaToKobo(policy.sumInsured ?? "0");
+      const cessionLimitKobo = treaty.cessionLimit != null ? nairaToKobo(treaty.cessionLimit) : null;
+      const cededPremiumKobo = proRataKobo(grossPremiumKobo, pct10k, 1_000_000);
+      let cededSiKobo = proRataKobo(grossSiKobo, pct10k, 1_000_000);
+      if (cessionLimitKobo != null && cededSiKobo > cessionLimitKobo) cededSiKobo = cessionLimitKobo;
 
       const [cession] = await db.insert(reinsuranceCessions).values({
         treatyId: input.treatyId,
         policyId: input.policyId,
-        cededPremium: String(cededPremium),
-        cededSumInsured: String(cededSumInsured),
-        retainedPremium: String(Number(policy.annualPremium) - cededPremium),
-        retainedSumInsured: String(Number(policy.sumInsured) - cededSumInsured),
+        cededPremium: koboToNaira(cededPremiumKobo),
+        cededSumInsured: koboToNaira(cededSiKobo),
+        retainedPremium: koboToNaira(grossPremiumKobo - cededPremiumKobo),
+        retainedSumInsured: koboToNaira(grossSiKobo - cededSiKobo),
         cessionDate: new Date(),
         status: "pending",
         createdAt: new Date(),
@@ -2753,6 +2800,41 @@ export const insuranceWorkflowsRouter = router({
           code: "CONFLICT",
           message: `Recovery ${input.recoveryId}: transition '${rec.status}' → '${input.status}' is not allowed`,
         });
+      }
+      // 2026-11-30 (W3-B, W3-A handoff ticket — recovery TB auto-posting):
+      // marking a recovery 'recovered' now posts the REAL money movement —
+      // funds arrive from the third-party/salvage suspense into the claims
+      // reserve, replenishing the payout outflow. The status flip is
+      // wrapped in withTbCompensation (a DB failure reverses the committed
+      // receipt). Idempotent on re-play: the state machine above rejects a
+      // second 'recovered' transition, and the deterministic ref
+      // RECOVERY-<id> dedupes any retried post via the ref registry.
+      // Fail-closed: a sidecar outage throws — no recovery is ever marked
+      // recovered without its ledger receipt.
+      let postedTbRef: string | null = null;
+      if (input.status === "recovered") {
+        const tbReq = {
+          debitAccountId: "recovery-suspense",
+          creditAccountId: "insurer-claims-reserve",
+          amount: nairaToKobo(rec.amount),
+          ref: `RECOVERY-${rec.id}`,
+          txType: "claim_recovery_receipt",
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
+        postedTbRef = tbResult?.id ?? null;
+        const [updated] = await withTbCompensation(
+          "insuranceWorkflows.updateClaimRecoveryStatus",
+          tbReq,
+          () => db.update(claimRecoveries).set({
+            status: input.status,
+            tbRef: postedTbRef ?? input.tbRef ?? rec.tbRef,
+            updatedAt: new Date(),
+          }).where(eq(claimRecoveries.id, input.recoveryId)).returning()
+        );
+        await emitAuditLog(db, "CLAIM_RECOVERY_STATUS", "claim_recovery", input.recoveryId, ctx.user?.id, {
+          from: rec.status, to: input.status, tbRef: postedTbRef ?? input.tbRef ?? null,
+        });
+        return { recovery: updated };
       }
       const [updated] = await db.update(claimRecoveries).set({
         status: input.status,

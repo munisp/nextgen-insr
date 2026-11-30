@@ -452,6 +452,40 @@ export async function withTbCompensation<T>(
 }
 
 /**
+ * Multi-leg saga helper (2026-11-30, W3-B — splitPayments and other
+ * multi-transfer flows): identical semantics to withTbCompensation but for
+ * a SET of already-committed transfers. On pgEffect failure the posted
+ * legs are reversed in REVERSE order (last leg first — mirror-image
+ * unwinding); each leg's compensation outcome is recorded and the error
+ * annotation lists every leg ref with posted/failed so reconciliation can
+ * see partial compensation honestly. Compensation of one leg failing does
+ * NOT stop the remaining legs' reversals — every leg is attempted.
+ */
+export async function withTbCompensationMany<T>(
+  context: string,
+  originals: TBTransferRequest[],
+  pgEffect: () => Promise<T>
+): Promise<T> {
+  try {
+    return await pgEffect();
+  } catch (err) {
+    const outcomes: string[] = [];
+    for (const original of [...originals].reverse()) {
+      try {
+        await tbReverseTransfer(original, context);
+        outcomes.push(`${original.ref}:posted`);
+      } catch {
+        outcomes.push(`${original.ref}:FAILED`);
+      }
+    }
+    if (err instanceof Error) {
+      err.message = `${err.message} [TB compensation (${outcomes.length}/${originals.length} legs): ${outcomes.join(", ")}]`;
+    }
+    throw err;
+  }
+}
+
+/**
  * Ensure an agent float account exists in the sidecar ledger.
  * Called once on agent login / first transaction.
  *

@@ -90,6 +90,17 @@ type QuoteResponse struct {
 	Reason      string  `json:"reason,omitempty"`
 }
 
+// TOMBSTONE (2026-11-30, W3-B, bizrules-audit #12 — premium-calculator
+// consolidation): this hardcoded rate card (motor 3%, health 5%, travel
+// 8%, ...) is NOT the canonical pricing engine. The canonical engine is
+// the TS server/lib/ratingEngine.ts (filed rating_tables + factor
+// loadings, fail-closed) — it is the ONLY engine on the tRPC serving path
+// (memberQuotes / insurancePolicyQuoteManager / insuranceProductCatalog /
+// memberPolicies / J19 runUnderwritingCheck). This Go service has no
+// in-repo TS callers (verified by grep 2026-11-30); its rates are retained
+// for the standalone service contract only and MUST NOT be re-linked into
+// the policy-binding path. Any serving-path pricing change belongs in
+// ratingEngine + rating tables, not here.
 func calculatePremium(req QuoteRequest) QuoteResponse {
 	baseRates := map[string]float64{
 		"motor": 0.03, "health": 0.05, "home": 0.015,

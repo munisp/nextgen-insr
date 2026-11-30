@@ -9,8 +9,9 @@ import { logger } from "../_core/logger";
 import { protectedProcedure, router } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb, writeAuditLog } from "../db";
+import { nairaToKobo } from "../lib/moneyKobo";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
-import { tbCreateTransfer, TBLedgerUnavailableError } from "../tbClient";
+import { tbCreateTransfer, TBLedgerUnavailableError, withTbCompensation } from "../tbClient";
 import { deriveRefundTerms } from "../lib/refundTerms";
 
 /**
@@ -612,10 +613,11 @@ export const disputeRefundRouter = router({
         throw new TRPCError({ code: "CONFLICT", message: `Refund ${refund.ref} is being processed concurrently` });
       }
 
-      const amountKobo = Math.round(Number(refund.refundAmount) * 100);
+      // 2026-11-30 (W3-B): exact kobo (was float Math.round(*100)).
+      const amountKobo = nairaToKobo(refund.refundAmount);
       const payoutRef = `${refund.ref}-PAYOUT`;
       try {
-        const tbResult = await tbCreateTransfer({
+        const tbReq = {
           debitAccountId: "insurer-refund-pool",
           creditAccountId: `customer-${refund.customerId}`,
           amount: amountKobo,
@@ -624,9 +626,13 @@ export const disputeRefundRouter = router({
           ref: payoutRef,
           txType: "refund_payout",
           agentId: refund.agentId ? String(refund.agentId) : undefined,
-        });
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
 
-        await database
+        // 2026-11-30 (W3-B, TB compensation sweep): the refund status flip
+        // below is a DB-record-after-TB-transfer — wrapped so a DB failure
+        // posts the compensating reversal instead of orphaning the payout.
+        await withTbCompensation("disputeRefund.processPayout", tbReq, () => database
           .update(refunds)
           .set({
             status: "processed",
@@ -634,7 +640,7 @@ export const disputeRefundRouter = router({
             updatedAt: new Date(),
             metadata: JSON.stringify({ tbTransferId: tbResult?.id ?? null, payoutRef }),
           })
-          .where(eq(refunds.ref, refund.ref));
+          .where(eq(refunds.ref, refund.ref)));
 
         // 2026-09-19 (L-wave, L-S-4): durable audit of the payout with the
         // processing principal — refunds are funds movement and must be
