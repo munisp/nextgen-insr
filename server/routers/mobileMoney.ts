@@ -29,7 +29,7 @@ import {
 import { resolveProviderTx } from "../lib/providerResolution";
 import { acquireLock, releaseLock } from "../lib/redisClient";
 import { cacheSet } from "../redisClient";
-import { tbCreateTransfer, tbEnsureAgentAccount } from "../tbClient";
+import { tbCreateTransfer, tbEnsureAgentAccount, withTbCompensation } from "../tbClient";
 
 const PROVIDERS = ["MTN MoMo", "Airtel Money", "Glo Xtra", "9PSB"] as const;
 const MIN_AMOUNT = 100, MAX_AMOUNT = 300_000, DAILY_LIMIT = 1_000_000;
@@ -153,12 +153,16 @@ export const mobileMoneyRouter = router({
         // Commission is only earned once the provider confirms settlement;
         // it is not credited at initiation time.
         const commission = 0;
-        const tbResult = await tbCreateTransfer({
+        const tbReq = {
           debitAccountId: "sys-bank-reserve", creditAccountId: `float-${agent.agentId}`,
           amount: Math.round(input.amountNGN * 100), ledger: 2000, code: 100,
           ref: input.reference, txType: "Mobile Money Cash-In", agentId: agent.agentId,
-        });
-        const [tx] = await db.insert(transactions).values({
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
+        // 2026-11-30 (W3-B, TB compensation sweep): the pending transaction
+        // row is a DB-record-after-TB-transfer — wrapped (was: orphan on
+        // insert failure).
+        const [tx] = await withTbCompensation("mobileMoney.cashIn", tbReq, () => db.insert(transactions).values({
           ref: input.reference, agentId: input.agentId, type: "Cash In",
           amount: String(input.amountNGN), fee: "0", commission: String(commission),
           customerPhone: input.customerPhone, customerName: input.customerName ?? null,
@@ -166,7 +170,7 @@ export const mobileMoneyRouter = router({
           // by the mobile-money provider.
           channel: "App", status: "pending", fraudScore: "0.00",
           metadata: { provider: input.provider, providerStatus: "pending_provider", tbTransferId: tbResult?.id ?? null, tbSyncStatus: tbResult ? "synced" : "pending" },
-        }).returning();
+        }).returning());
         // Sprint 44 wiring (F-12): event fan-out + status cache, best-effort
         // AFTER the pending transaction row is durable.
         try {
@@ -259,12 +263,15 @@ export const mobileMoneyRouter = router({
         // Commission is only earned once the provider confirms settlement;
         // it is not credited at initiation time.
         const commission = 0;
-        const tbResult = await tbCreateTransfer({
+        const tbReq = {
           debitAccountId: `float-${agent.agentId}`, creditAccountId: "sys-bank-reserve",
           amount: Math.round(input.amountNGN * 100), ledger: 2000, code: 200,
           ref: input.reference, txType: "Mobile Money Cash-Out", agentId: agent.agentId,
-        });
-        const [tx] = await db.insert(transactions).values({
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
+        // 2026-11-30 (W3-B, TB compensation sweep): wrapped (was: orphan on
+        // insert failure).
+        const [tx] = await withTbCompensation("mobileMoney.cashOut", tbReq, () => db.insert(transactions).values({
           ref: input.reference, agentId: input.agentId, type: "Cash Out",
           amount: String(input.amountNGN), fee: "0", commission: String(commission),
           customerPhone: input.customerPhone, customerName: input.customerName ?? null,
@@ -272,7 +279,7 @@ export const mobileMoneyRouter = router({
           // by the mobile-money provider.
           channel: "App", status: "pending", fraudScore: "0.00",
           metadata: { provider: input.provider, providerStatus: "pending_provider", tbTransferId: tbResult?.id ?? null, tbSyncStatus: tbResult ? "synced" : "pending" },
-        }).returning();
+        }).returning());
         // Sprint 44 wiring (F-12): event fan-out + status cache, best-effort
         // AFTER the pending transaction row is durable.
         try {

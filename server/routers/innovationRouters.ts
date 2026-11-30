@@ -58,7 +58,7 @@ import {
   scoreTrip, rollingScore, ratingFactorFromScore, TELEMATICS_WINDOW_DAYS_DEFAULT,
   RATING_FACTOR_DEFAULT,
 } from "../lib/telematicsScoring";
-import { tbCreateTransfer, TB_SYSTEM_ACCOUNTS } from "../tbClient";
+import { tbCreateTransfer, TB_SYSTEM_ACCOUNTS, withTbCompensation } from "../tbClient";
 
 // 2026-09-26: canonical drizzle handle type from the repo's getDb() accessor
 // (type-only usage — getDb is already imported). Removes the `any` params in
@@ -2058,17 +2058,21 @@ export const parametricRouter = router({
             }).returning();
 
             // TigerBeetle payout transfer
-            const tbResult = await tbCreateTransfer({
+            // 2026-11-30 (W3-B, TB compensation sweep): the parametricPayouts
+            // flip below is a DB-record-after-TB-transfer — wrapped so a DB
+            // failure compensates the committed payout (was: orphan).
+            const tbReq = {
               debitAccountId: String(TB_SYSTEM_ACCOUNTS.CLAIMS_RESERVE),
               creditAccountId: String(policy.customerId),
               amount: Math.round(parseFloat(trigger.payoutAmount) * 100),
               ledger: 1,
               code: 9, // parametric payout
-            });
+            };
+            const tbResult = await tbCreateTransfer({ ...tbReq });
 
-            await db.update(parametricPayouts)
+            await withTbCompensation("innovationRouters.parametricPayout", tbReq, () => db.update(parametricPayouts)
               .set({ tbTransferId: tbResult?.id?.toString(), paidAt: new Date() })
-              .where(eq(parametricPayouts.id, payout.id));
+              .where(eq(parametricPayouts.id, payout.id)));
 
             await fluvioProduce("parametric.payout.triggered", {
               value: JSON.stringify({ triggerId: trigger.id, payoutId: payout.id, amount: trigger.payoutAmount }),

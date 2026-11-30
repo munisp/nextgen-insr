@@ -29,9 +29,11 @@ import { getDb } from "./db";
 import { fluvioProduce } from "./fluvio";
 // M-wave (2026-09-19): import group re-ordered to satisfy import/order.
 import { J03_AUTO_ADJUDICATION_CAP_NGN } from "./lib/claimsJourneyPolicy";
+import { nairaToKobo, koboToNaira } from "./lib/moneyKobo";
 import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
 import { validateIncidentWindow, validateWaitingPeriod } from "./lib/policyLifecycle";
+import { resolveRating, RatingUnavailableError } from "./lib/ratingEngine";
 import { acquireLock, releaseLock, getRedisClient } from "./lib/redisClient";
 import { tbCreateTransfer, tbEnsureAgentAccount, tbGetAgentBalance } from "./tbClient";
 import {
@@ -492,12 +494,77 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
   }
 
   const approved = riskCategory !== "declined";
-  // Suggested premium: 2% of sum insured with risk loading (NAICOM floor rates)
-  // 2026-11-29 (W1-S): NULL when no real score exists (KYC-decline while the
-  // scorer is down) — never priced on a fabricated score.
-  const suggestedPremium = riskScore !== null
-    ? Math.round(input.sumInsured * 0.02 * (1 + riskScore / 100) * 100) / 100
-    : null;
+  // 2026-11-30 (W3-B, bizrules-audit #12 — premium-calculator consolidation):
+  // the hardcoded `sumInsured * 0.02 * (1 + riskScore/100)` rate card is
+  // REMOVED from the serving path (the A1 policy already banned such
+  // hardcoded rates from the TS rating path). The suggested premium now
+  // comes from the ONE canonical engine — server/lib/ratingEngine.ts
+  // (filed rating tables + factor loadings, fail-closed). The LLM risk
+  // score still drives approve/decline thresholds; the claim-history
+  // loading flows through the engine's filed claims_loading factor.
+  // Coverage class: the product's coverageType when productId is given,
+  // else the journey's policyType string (same enum domain). No filed rate
+  // → honest REFERRAL (manual pricing), never a silent 2% fallback and
+  // never a ₦0 binding (downstream binds premiumAmount = suggested ?? 0).
+  let suggestedPremium: number | null = null;
+  if (approved && riskScore !== null) {
+    let coverageClass: string | null = null;
+    if (input.productId) {
+      const [prod] = await d.select({ coverageType: insuranceProducts.coverageType })
+        .from(insuranceProducts).where(eq(insuranceProducts.id, input.productId)).limit(1);
+      coverageClass = prod?.coverageType ?? null;
+    }
+    coverageClass ??= input.policyType ?? null;
+    try {
+      if (!coverageClass) {
+        throw new RatingUnavailableError(
+          "no productId/policyType on the application — cannot resolve a rating class (fail-closed)"
+        );
+      }
+      const rating = await resolveRating(d, {
+        coverageClass,
+        sumInsured: input.sumInsured,
+        claimsCount: claimCount,
+      });
+      // Boundary rounding: the engine computes in JS numbers; the result is
+      // snapped to exact kobo (2dp) here — deterministic, never float-drift.
+      suggestedPremium = Number(koboToNaira(nairaToKobo(rating.premiumAfterFloor.toFixed(2))));
+    } catch (e) {
+      if (e instanceof RatingUnavailableError) {
+        const referralReason = `No filed rating for class '${coverageClass}' — referred to manual pricing (W3-B consolidation, fail-closed)`;
+        const referralConditions = [referralReason, ...conditions];
+        await d.insert(underwritingApps).values({
+          applicationRef,
+          // 2026-11-30 (W3-B fix1, verifier R3): was `input.productId ?? 0`
+          // — stored the PRODUCT id in the CUSTOMER column (data-integrity
+          // bug + the TS2769; the event emit below always used customerId).
+          customerId: input.customerId,
+          agentId: input.agentId ?? null,
+          // productId is NOT NULL on underwriting_applications — same
+          // `?? 0` unknown-placeholder convention as the happy path above.
+          productId: input.productId ?? 0,
+          sumInsured: String(input.sumInsured),
+          riskScore: String(riskScore),
+          riskCategory,
+          status: "referred",
+          conditions: referralConditions,
+          decisionAt: new Date(),
+        });
+        await emit("underwriting-events", { eventType: "underwriting.referred", customerId: input.customerId, applicationRef, reason: referralReason });
+        return {
+          approved: false,
+          riskScore,
+          riskCategory,
+          conditions: referralConditions,
+          suggestedPremium: null,
+          declineReason: referralReason,
+          scoreSource,
+          referred: true,
+        };
+      }
+      throw e;
+    }
+  }
   const declineReason = approved ? null : (conditions[0] ?? "Underwriting declined");
 
   // Record underwriting application.

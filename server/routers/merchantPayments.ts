@@ -23,7 +23,7 @@ import { fluvioProduce } from "../fluvio";
 import { publishEvent, type KafkaTopic } from "../kafkaClient";
 import { acquireLock, releaseLock } from "../lib/redisClient";
 import { cacheSet } from "../redisClient";
-import { tbCreateTransfer, tbEnsureAgentAccount } from "../tbClient";
+import { tbCreateTransfer, tbEnsureAgentAccount, withTbCompensation } from "../tbClient";
 
 const MIN_AMOUNT = 100, MAX_AMOUNT = 1_000_000, DAILY_LIMIT = 5_000_000;
 const MDR = 0.015; // Merchant Discount Rate
@@ -107,11 +107,12 @@ export const merchantPaymentsRouter = router({
         await tbEnsureAgentAccount(agent.agentId);
         const mdrFee = Math.round(input.amountNGN * mdrRate * 100) / 100;
         const merchantAmount = input.amountNGN - mdrFee;
-        const tbResult = await tbCreateTransfer({
+        const tbReq = {
           debitAccountId: `float-${agent.agentId}`, creditAccountId: `merchant-${input.merchantId}`,
           amount: Math.round(merchantAmount * 100), ledger: 2000, code: 300,
           ref: input.reference, txType: "Merchant Payment", agentId: agent.agentId,
-        });
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
         const txType = input.paymentMethod === "card" ? "Card Payment" as const
           : input.paymentMethod === "qr" ? "QR Payment" as const : "Transfer" as const;
         // Atomic multi-write (F4): guarded balance debit + transaction row +
@@ -121,7 +122,9 @@ export const merchantPaymentsRouter = router({
         // concurrent balance change fails closed instead of losing updates.
         let committed: { row: typeof transactions.$inferSelect; newBalance: number };
         try {
-          committed = await db.transaction(async tx => {
+          // 2026-11-30 (W3-B, TB compensation sweep): the committed TB leg
+          // above is compensated if this multi-write fails (was: orphan).
+          committed = await withTbCompensation("merchantPayments.pay", tbReq, () => db.transaction(async tx => {
             const debited = await tx.update(agents)
               .set({ premiumReserve: sql`${agents.premiumReserve} - ${input.amountNGN}`, updatedAt: new Date() })
               .where(and(eq(agents.id, input.agentId), sql`${agents.premiumReserve} >= ${input.amountNGN}`))
@@ -137,7 +140,7 @@ export const merchantPaymentsRouter = router({
             }).returning();
             await tx.insert(auditLog).values({ action: "MERCHANT_PAYMENT", resource: "merchant_payment", resourceId: input.reference, status: "success", metadata: { merchantId: input.merchantId, amountNGN: input.amountNGN } });
             return { row, newBalance: Number(debited[0].premiumReserve) };
-          });
+          }))
         } catch (err) {
           // Unique violation on transactions.ref: a same-reference twin
           // committed between the in-lock re-check and our insert. The

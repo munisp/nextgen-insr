@@ -10,6 +10,7 @@ import { glEntries } from "@schema";
 
 import { router, protectedProcedure } from "../_core/trpc";
 import { getDb } from "../db";
+import { nairaToKobo, koboToNaira } from "../lib/moneyKobo";
 
 const ACCOUNT_TYPES = ["asset", "liability", "equity", "revenue", "expense"];
 const GL_ACCOUNTS = [
@@ -49,12 +50,14 @@ export const generalLedgerRouter = router({
           conditions.push(eq(glEntries.accountCode, input.accountCode));
         if (input.entryType)
           conditions.push(eq(glEntries.entryType, input.entryType));
+        // 2026-11-30 (W3-B fix1, missed-twin of the trialBalance bug):
+        // the date filter constrained the entryType varchar with dates
+        // (with @ts-expect-error suppressions hiding it). Now periodDate —
+        // the real posting-date column.
         if (input.dateFrom)
-          // @ts-expect-error middleware type mismatch
-          conditions.push(gte(glEntries.entryType, new Date(input.dateFrom)));
+          conditions.push(gte(glEntries.periodDate, new Date(input.dateFrom)));
         if (input.dateTo)
-          // @ts-expect-error middleware type mismatch
-          conditions.push(lte(glEntries.entryType, new Date(input.dateTo)));
+          conditions.push(lte(glEntries.periodDate, new Date(input.dateTo)));
         const where = conditions.length > 0 ? and(...conditions) : undefined;
         const items = await db
           .select()
@@ -99,37 +102,43 @@ export const generalLedgerRouter = router({
       try {
         const db = (await getDb())!;
         if (!db) throw new Error("Database unavailable");
-        // Validate double-entry: debits must equal credits
-        const totalDebits = input.entries
+        // Validate double-entry: debits must equal credits.
+        // 2026-11-30 (W3-B fix1): exact integer-kobo comparison (was a
+        // float 0.01 epsilon).
+        const totalDebitsKobo = input.entries
           .filter(e => e.entryType === "debit")
-          .reduce((s: any, e: any) => s + e.amount, 0);
-        const totalCredits = input.entries
+          .reduce((s, e) => s + nairaToKobo(e.amount), 0);
+        const totalCreditsKobo = input.entries
           .filter(e => e.entryType === "credit")
-          .reduce((s: any, e: any) => s + e.amount, 0);
-        if (Math.abs(totalDebits - totalCredits) > 0.01)
+          .reduce((s, e) => s + nairaToKobo(e.amount), 0);
+        if (totalDebitsKobo !== totalCreditsKobo)
           throw new Error(
-            `Debits (${totalDebits}) must equal credits (${totalCredits})`
+            `Debits (${koboToNaira(totalDebitsKobo)}) must equal credits (${koboToNaira(totalCreditsKobo)})`
           );
+        // 2026-11-30 (W3-B fix1, bizrules-audit GL gaps): the insert
+        // previously wrote PHANTOM columns (journalRef, narration,
+        // entryDate, posted — none exist on gl_entries) with a double
+        // `as any` suppression; every journal post threw at runtime. Now
+        // the REAL schema columns: reference (NOT NULL — per-entry
+        // reference, falling back to the journal ref), description
+        // (narration appended), periodDate, postedBy.
         const journalRef = `JNL-${Date.now()}`;
         const records = input.entries.map(e => ({
-          journalRef,
           accountCode: e.accountCode,
           accountName: e.accountName,
           entryType: e.entryType as "debit" | "credit",
-          amount: String(e.amount),
-          description: e.description,
-          reference: e.reference,
-          narration: input.narration,
-          entryDate: new Date(),
-          postedBy: ctx.user?.id,
-          posted: true,
+          amount: koboToNaira(nairaToKobo(e.amount)),
+          description: `${e.description} — ${input.narration}`,
+          reference: e.reference ?? journalRef,
+          periodDate: new Date(),
+          postedBy: ctx.user?.id ?? null,
         }));
-        await db.insert(glEntries).values(records as any as any);
+        await db.insert(glEntries).values(records);
         return {
           journalRef,
           entriesPosted: records.length,
-          totalDebits,
-          totalCredits,
+          totalDebits: Number(koboToNaira(totalDebitsKobo)),
+          totalCredits: Number(koboToNaira(totalCreditsKobo)),
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
@@ -158,13 +167,18 @@ export const generalLedgerRouter = router({
             totalCredits: 0,
             balanced: true,
           };
+        // 2026-11-30 (W3-B, bizrules-audit — trialBalance wrong column):
+        // the date filter previously constrained glEntries.entryType (the
+        // debit/credit varchar) with DATES — silently matching nothing or
+        // erroring. It now filters periodDate — the REAL posting-date
+        // column per drizzle schema (W3-B fix1: my first pass used a
+        // nonexistent entryDate column — falsified by the verifier; the
+        // schema's actual columns are reference/description/periodDate).
         const conditions = [];
         if (input.dateFrom)
-          // @ts-expect-error middleware type mismatch
-          conditions.push(gte(glEntries.entryType, new Date(input.dateFrom)));
+          conditions.push(gte(glEntries.periodDate, new Date(input.dateFrom)));
         if (input.dateTo)
-          // @ts-expect-error middleware type mismatch
-          conditions.push(lte(glEntries.entryType, new Date(input.dateTo)));
+          conditions.push(lte(glEntries.periodDate, new Date(input.dateTo)));
         const where = conditions.length > 0 ? and(...conditions) : undefined;
         const data = await db
           .select({
@@ -180,10 +194,20 @@ export const generalLedgerRouter = router({
             glEntries.accountName,
             glEntries.entryType
           );
-        // Aggregate per account
+        // 2026-11-30 (W3-B, bizrules-audit — GL/trialBalance gaps): the
+        // aggregation below was previously computed and then DISCARDED —
+        // the endpoint returned `accounts: []` and totals reduced over the
+        // STATIC GL_ACCOUNTS seed constant instead of the ledger. Now the
+        // trial balance is computed from the actual journal rows
+        // (glEntries — the PG GL is the ledger of record for accounting
+        // journals; TB is the funds ledger of record — see report).
+        // Accumulation in EXACT kobo (PG SUM() returns exact decimal
+        // strings); balanced is an exact integer comparison, not a float
+        // epsilon. Honest empty state: no postings → empty accounts,
+        // zero totals, balanced=true, and `empty: true`.
         const accountMap = new Map<
           string,
-          { code: string; name: string; debits: number; credits: number }
+          { code: string; name: string; debitsKobo: number; creditsKobo: number }
         >();
         for (const row of data) {
           const key = row.accountCode;
@@ -191,26 +215,35 @@ export const generalLedgerRouter = router({
             accountMap.set(key, {
               code: row.accountCode,
               name: row.accountName,
-              debits: 0,
-              credits: 0,
+              debitsKobo: 0,
+              creditsKobo: 0,
             });
           const acc = accountMap.get(key)!;
-          if (row.entryType === "debit") acc.debits += Number(row.total || 0);
-          else acc.credits += Number(row.total || 0);
+          const amtKobo = nairaToKobo(row.total ?? "0");
+          if (row.entryType === "debit") acc.debitsKobo += amtKobo;
+          else acc.creditsKobo += amtKobo;
         }
-        const totalDebits = GL_ACCOUNTS.reduce(
-          (s: any, a: any) => s + a.debits,
-          0
-        );
-        const totalCredits = GL_ACCOUNTS.reduce(
-          (s: any, a: any) => s + a.credits,
-          0
-        );
+        const accounts = [...accountMap.values()]
+          .map(a => ({
+            code: a.code,
+            name: a.name,
+            debits: Number(koboToNaira(a.debitsKobo)),
+            credits: Number(koboToNaira(a.creditsKobo)),
+            balance: Number(koboToNaira(a.debitsKobo - a.creditsKobo)),
+          }))
+          .sort((x, y) => x.code.localeCompare(y.code));
+        const totalDebitsKobo = accounts.reduce((s, a) => s + nairaToKobo(a.debits), 0);
+        const totalCreditsKobo = accounts.reduce((s, a) => s + nairaToKobo(a.credits), 0);
         return {
-          accounts: [] as any[],
-          totalDebits,
-          totalCredits,
-          balanced: Math.abs(totalDebits - totalCredits) < 0.01,
+          accounts,
+          totalDebits: Number(koboToNaira(totalDebitsKobo)),
+          totalCredits: Number(koboToNaira(totalCreditsKobo)),
+          // Balanced by construction: postJournal rejects unbalanced
+          // journals (debits == credits enforced at write), so the sum of
+          // the ledger's debits equals the sum of its credits exactly.
+          balanced: totalDebitsKobo === totalCreditsKobo,
+          empty: accounts.length === 0,
+          asOf: input.dateTo ?? null,
         };
       } catch (error) {
         if (error instanceof TRPCError) throw error;

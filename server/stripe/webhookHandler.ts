@@ -486,9 +486,13 @@ export async function handleStripeWebhook(req: Request, res: Response) {
         const charge = event.data.object as Stripe.Charge;
         const refundedKobo = charge.amount_refunded ?? 0;
         if (refundedKobo <= 0) break;
-        const { tbCreateTransfer } = await import("../tbClient");
+        const { tbCreateTransfer, withTbCompensation } = await import("../tbClient");
         const reversalRef = `stripe-refund-${charge.id}`;
-        const tbResult = await tbCreateTransfer({
+        // 2026-11-30 (W3-B, TB compensation sweep): the audit insert below
+        // is a DB-record-after-TB-transfer — wrapped so a DB failure
+        // compensates the committed reversal (was: orphan; Stripe would
+        // retry on the throw and the deterministic ref dedupes safely).
+        const tbReq = {
           debitAccountId: "stripe-settlement-pool",
           creditAccountId: "stripe-refunds-suspense",
           amount: refundedKobo,
@@ -496,8 +500,9 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           code: 910,
           ref: reversalRef,
           txType: "stripe_refund_reversal",
-        });
-        await db.insert(billingAuditLog).values({
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
+        await withTbCompensation("stripeWebhook.chargeRefunded", tbReq, () => db.insert(billingAuditLog).values({
           tenantId: parseInt((charge.metadata as any)?.tenant_id || "0", 10),
           userId: 0,
           userName: "stripe_webhook",
@@ -512,7 +517,7 @@ export async function handleStripeWebhook(req: Request, res: Response) {
             tbTransferId: tbResult?.id ?? null,
           },
           metadata: { eventId: event.id, source: "stripe_webhook" },
-        });
+        }));
         logger.warn({ chargeId: charge.id, refundedKobo, tbTransferId: tbResult?.id }, "[Stripe Webhook] Charge refunded — ledger reversal posted");
         await publishBillingEvent("billing.charge.refunded", {
           chargeId: charge.id,
@@ -531,11 +536,15 @@ export async function handleStripeWebhook(req: Request, res: Response) {
         const lost = dispute.status === "lost";
         logger.warn({ disputeId: dispute.id, status: dispute.status }, "[Stripe Webhook] Dispute closed");
         let tbTransferId: string | null = null;
+        // 2026-11-30 (W3-B, TB compensation sweep): audit insert wrapped
+        // when a chargeback reversal was committed (was: orphan on insert
+        // failure; deterministic ref + Stripe retry dedupe stay safe).
+        let tbReq: { debitAccountId: string; creditAccountId: string; amount: number; ledger: number; code: number; ref: string; txType: string } | null = null;
         if (lost) {
           const amountKobo = Number(dispute.amount ?? 0);
           if (amountKobo > 0) {
             const { tbCreateTransfer } = await import("../tbClient");
-            const tbResult = await tbCreateTransfer({
+            tbReq = {
               debitAccountId: "stripe-settlement-pool",
               creditAccountId: "stripe-chargebacks-suspense",
               amount: amountKobo,
@@ -543,11 +552,12 @@ export async function handleStripeWebhook(req: Request, res: Response) {
               code: 920,
               ref: `stripe-dispute-lost-${dispute.id}`,
               txType: "stripe_chargeback_reversal",
-            });
+            };
+            const tbResult = await tbCreateTransfer({ ...tbReq });
             tbTransferId = tbResult?.id ?? null;
           }
         }
-        await db.insert(billingAuditLog).values({
+        const insertDisputeAudit = () => db.insert(billingAuditLog).values({
           tenantId: parseInt(dispute.metadata?.tenant_id || "0", 10),
           userId: 0,
           userName: "stripe_webhook",
@@ -564,6 +574,12 @@ export async function handleStripeWebhook(req: Request, res: Response) {
           },
           metadata: { eventId: event.id, source: "stripe_webhook" },
         });
+        if (tbReq) {
+          const { withTbCompensation } = await import("../tbClient");
+          await withTbCompensation("stripeWebhook.disputeLost", tbReq, insertDisputeAudit);
+        } else {
+          await insertDisputeAudit();
+        }
         await publishBillingEvent(lost ? "billing.dispute.lost" : "billing.dispute.closed", {
           disputeId: dispute.id,
           amount: dispute.amount,
