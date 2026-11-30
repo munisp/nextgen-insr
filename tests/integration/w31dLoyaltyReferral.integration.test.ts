@@ -381,9 +381,12 @@ async function seed() {
   await exec(`INSERT INTO "agents" ("id", "agentId", "name", "phone", "pinHash") VALUES
     (1, 'AG-W31D-1', 'Adaeze Wizard', '08030000001', 'x'),
     (2, 'AG-W31D-2', 'Babatunde Wizard', '08030000002', 'x')`);
+  // 2026-12-01 (W7-A, fix1): canonical kyc_sessions status (was
+  // 'completed') — the agentOnboardingWizard KYC gate now requires
+  // 'verified' (server/lib/kycSessionStatus.ts + drizzle/0105_w7a_kyb.sql).
   await exec(`INSERT INTO "kyc_sessions" ("agentId", "status") VALUES
-    (1, 'completed'),
-    (2, 'completed')`);
+    (1, 'verified'),
+    (2, 'verified')`);
   await exec(`INSERT INTO "float_topup_requests" ("agentId") VALUES (1), (2)`);
   await exec(`INSERT INTO "pos_terminals" ("tenantId", "agentId", "terminalId") VALUES
     (1, 1, 'TERM-W31D-1')`);

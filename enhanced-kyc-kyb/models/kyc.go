@@ -89,14 +89,21 @@ type IndividualKYC struct {
 
 // BusinessKYC stores verified information for a corporate entity.
 type BusinessKYC struct {
-	ID                string             `json:"id" gorm:"primaryKey"`
-	CustomerID        string             `json:"customer_id" gorm:"uniqueIndex;not null"`
-	RCNumber          string             `json:"rc_number" gorm:"size:50"`
-	CompanyName       string             `json:"company_name" gorm:"not null"`
-	Industry          string             `json:"industry"`
-	Address           string             `json:"address"`
-	Directors         []DirectorInfo     `json:"directors" gorm:"type:text"`
-	Financials        BusinessFinancials `json:"financials" gorm:"type:text"`
+	ID          string `json:"id" gorm:"primaryKey"`
+	CustomerID  string `json:"customer_id" gorm:"uniqueIndex;not null"`
+	RCNumber    string `json:"rc_number" gorm:"size:50"`
+	CompanyName string `json:"company_name" gorm:"not null"`
+	Industry    string `json:"industry"`
+	Address     string `json:"address"`
+	// 2026-12-01 (W7-A, fix2 / B3): these two fields mapped struct values
+	// onto text columns with NO serializer — every Create bound the raw
+	// struct (including zero values) and EVERY POST /api/v1/kyc/business
+	// failed 500 on any real database ("unsupported type ... a struct").
+	// serializer:json makes GORM JSON-encode on write and JSON-decode on
+	// scan, so both the create path and the read round-trip work. The
+	// column type stays text — no DDL change required for existing tables.
+	Directors         []DirectorInfo     `json:"directors" gorm:"type:text;serializer:json"`
+	Financials        BusinessFinancials `json:"financials" gorm:"type:text;serializer:json"`
 	Status            KYCStatus          `json:"status"`
 	VerificationDate  time.Time          `json:"verification_date"`
 	ExpiresAt         time.Time          `json:"expires_at"`

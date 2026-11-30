@@ -74,7 +74,8 @@ export const healthCheckRouter = router({
     // Go microservice health checks
     const goServices = [
       { name: "api-gateway", port: 8080 },
-      { name: "kyb-engine", port: 8130 },
+      // 2026-12-01 (W7-A, fix1): real service (was phantom kyb-engine :8130).
+      { name: "enhanced-kyc-kyb", port: 8121 },
       { name: "auth-service", port: 8081 },
       { name: "config-service", port: 8082 },
       { name: "health-service", port: 8083 },
@@ -162,7 +163,8 @@ export const healthCheckRouter = router({
     }> = [];
     const allServices = [
       { name: "api-gateway", type: "go", port: 8080 },
-      { name: "kyb-engine", type: "go", port: 8130 },
+      // 2026-12-01 (W7-A, fix1): real service (was phantom kyb-engine :8130).
+      { name: "enhanced-kyc-kyb", type: "go", port: 8121 },
       { name: "auth-service", type: "go", port: 8081 },
       { name: "deepface", type: "python", port: 8133 },
       { name: "paddleocr", type: "python", port: 8134 },

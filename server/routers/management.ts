@@ -512,7 +512,13 @@ export const managementRouter = router({
       .input(
         z.object({
           id: z.number(),
-          status: z.enum(["completed", "rejected"]),
+          // 2026-12-01 (W7-A): canonical KYC terminal success is "verified"
+          // (server/lib/kycSessionStatus.ts). The legacy literal "completed"
+          // remains ACCEPTED at this boundary and is mapped to "verified"
+          // below — client/src/pages/ManagementPortal.tsx still sends it
+          // (client/ is W8 territory; remove the alias when the client is
+          // updated). Stored values are always canonical.
+          status: z.enum(["verified", "completed", "rejected"]),
           note: z.string().optional(),
         })
       )
@@ -523,7 +529,8 @@ export const managementRouter = router({
           const [session] = await db
             .update(kycSessions)
             .set({
-              status: input.status,
+              // 2026-12-01 (W7-A): legacy "completed" → canonical "verified".
+              status: input.status === "completed" ? "verified" : input.status,
               rejectionReason: input.note,
               updatedAt: new Date(),
             })

@@ -203,7 +203,8 @@ export const agentOnboardingRouter = router({
           .where(
             and(
               eq(kycSessions.agentId, agent.id),
-              eq(kycSessions.status, "approved")
+              // 2026-12-01 (W7-A): canonical status (was "approved") — see server/lib/kycSessionStatus.ts
+              eq(kycSessions.status, "verified")
             )
           )
           .limit(1);

@@ -1,0 +1,19 @@
+-- 2026-12-01 (W7-A): KYC session status machine unification.
+--
+-- Before this migration kyc_sessions.status had three writers producing
+-- three different "success" values:
+--   - server/routers/kyc.ts            wrote "completed" (agent liveness+doc path)
+--   - server/routers/agentKyc.ts       wrote "approved"  (admin approval path)
+--   - server/routers/memberIdentity.ts wrote "verified"  (provider adjudication)
+-- while readers gated on only one of them (agentOnboarding on "approved",
+-- agentOnboardingWizard + customerOnboardingPipeline on "completed"), so a
+-- legitimately-approved session silently failed the other gates.
+--
+-- Canonical enum (server/lib/kycSessionStatus.ts):
+--   pending | liveness_passed | liveness_failed | document_passed |
+--   document_failed | verified | rejected | manual_review | expired
+-- "verified" is the ONLY terminal success status. All writers and readers
+-- were switched in the same wave; this statement rewrites existing rows so
+-- historical sessions satisfy the unified gates. Legacy values not matched
+-- here stay as-is and are treated as UNKNOWN — gates fail closed on them.
+UPDATE "kyc_sessions" SET "status" = 'verified' WHERE "status" IN ('completed', 'approved');

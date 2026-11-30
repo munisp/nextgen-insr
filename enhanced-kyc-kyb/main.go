@@ -462,6 +462,115 @@ func (h *Handler) submitBusinessKYC(w http.ResponseWriter, r *http.Request) {
 }
 
 // =====================================================================
+// POST /api/v1/kyc/business/{customerId}/approve — KYB approval (2026-12-01, W7-A)
+// POST /api/v1/kyc/business/{customerId}/reject  — KYB rejection
+//
+// These endpoints were MISSING: submitBusinessKYC hard-set every record to
+// under_review and nothing could ever transition it (permanent limbo).
+// Authorization is enforced at the caller (the tRPC kyb router gates
+// approve/reject behind admin/compliance role + Permify); this service
+// enforces the STATE MACHINE fail-closed: only an under_review record can
+// transition, pending/submitted/draft is NEVER approvable, and a decided
+// record (verified/rejected/expired) cannot be re-decided (409).
+// =====================================================================
+
+type kybReviewRequest struct {
+	ActorID string `json:"actor_id"`
+	Reason  string `json:"reason"`
+}
+
+func (h *Handler) reviewBusinessKYC(w http.ResponseWriter, r *http.Request, approve bool) {
+	customerID := chi.URLParam(r, "customerId")
+	if customerID == "" {
+		errorResponse(w, http.StatusBadRequest, "missing customer_id")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		errorResponse(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	defer func() { _ = r.Body.Close() }()
+
+	var req kybReviewRequest
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			errorResponse(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+	}
+	if req.ActorID == "" {
+		// An approval decision MUST be attributable — fail closed.
+		errorResponse(w, http.StatusBadRequest, "actor_id is required")
+		return
+	}
+	if !approve && len(strings.TrimSpace(req.Reason)) < 5 {
+		errorResponse(w, http.StatusBadRequest, "a rejection reason of at least 5 characters is required")
+		return
+	}
+
+	// Existence check first so the caller gets an honest 404 (the guarded
+	// update below alone cannot distinguish missing from already-decided).
+	existing, err := h.store.GetBusinessKYC(customerID)
+	if err != nil {
+		errorResponse(w, http.StatusNotFound, fmt.Sprintf("no KYB record found for customer: %s", customerID))
+		return
+	}
+	if existing.Status != models.UnderReview {
+		errorResponse(w, http.StatusConflict, fmt.Sprintf("KYB record is %q — only under_review records can be approved or rejected (fail-closed)", existing.Status))
+		return
+	}
+
+	newStatus := models.Rejected
+	verificationDate := existing.VerificationDate
+	expiresAt := existing.ExpiresAt
+	action := "kyb_rejected"
+	if approve {
+		newStatus = models.Verified
+		verificationDate = time.Now().UTC()
+		// The 1-year KYB TTL runs from the APPROVAL date, not the submission
+		// date (config.go KYBTTT), matching the individual-KYC convention.
+		expiresAt = verificationDate.Add(h.cfg.KYBTTT)
+		action = "kyb_approved"
+	}
+
+	ok, err := h.store.ReviewBusinessKYC(customerID, newStatus, verificationDate, expiresAt)
+	if err != nil {
+		h.log.Error("failed to record KYB review decision", zap.String("customerID", customerID), zap.Error(err))
+		errorResponse(w, http.StatusInternalServerError, "failed to record KYB decision")
+		return
+	}
+	if !ok {
+		// Lost a race with another reviewer — honest conflict, no clobber.
+		errorResponse(w, http.StatusConflict, "KYB record changed concurrently — refresh and retry")
+		return
+	}
+
+	details := fmt.Sprintf("actor=%s", req.ActorID)
+	if req.Reason != "" {
+		details += fmt.Sprintf(" reason=%q", req.Reason)
+	}
+	h.store.WriteAudit(action, "business", customerID, req.ActorID, r.RemoteAddr, details)
+
+	jsonResponse(w, http.StatusOK, map[string]interface{}{
+		"customer_id":       customerID,
+		"status":            newStatus,
+		"actor_id":          req.ActorID,
+		"verification_date": verificationDate.Format(time.RFC3339),
+		"expires_at":        expiresAt.Format(time.RFC3339),
+	})
+}
+
+func (h *Handler) approveBusinessKYC(w http.ResponseWriter, r *http.Request) {
+	h.reviewBusinessKYC(w, r, true)
+}
+
+func (h *Handler) rejectBusinessKYC(w http.ResponseWriter, r *http.Request) {
+	h.reviewBusinessKYC(w, r, false)
+}
+
+// =====================================================================
 // GET /api/v1/kyc/{customerId} — Get KYC/KYB status
 // =====================================================================
 
@@ -1525,6 +1634,11 @@ func main() {
 	r.Get("/api/v1/kyc/stats", handler.getKYCStats)
 	r.Post("/api/v1/kyc/individual", handler.submitIndividualKYC)
 	r.Post("/api/v1/kyc/business", handler.submitBusinessKYC)
+	// 2026-12-01 (W7-A): KYB approval transition (was MISSING — records sat in
+	// under_review forever). Callers must be role-gated (tRPC kyb router:
+	// admin/compliance); the state machine here fails closed regardless.
+	r.Post("/api/v1/kyc/business/{customerId}/approve", handler.approveBusinessKYC)
+	r.Post("/api/v1/kyc/business/{customerId}/reject", handler.rejectBusinessKYC)
 	r.Get("/api/v1/kyc/{customerId}", handler.getKYCStatus)
 	r.Post("/api/v1/kyc/verify-nin", handler.verifyNIN)
 	r.Post("/api/v1/kyc/verify-bvn", handler.verifyBVN)

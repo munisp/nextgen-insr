@@ -16,12 +16,16 @@ import {
 import { z } from "zod";
 
 import { tenants, auditLog } from "../../drizzle/schema";
-import { router, protectedProcedure } from "../_core/trpc";
+import { router, adminProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 
 
+// 2026-12-01 (W7-A): every procedure in this router was `protectedProcedure`
+// — ANY authenticated user could activate/suspend a white-label tenant
+// (privilege defect, audit P0 #3). Tenant lifecycle is a staff decision:
+// all procedures are now adminProcedure (role=admin + Permify admin_access).
 export const whiteLabelApprovalRouter = router({
-  getStats: protectedProcedure.query(async () => {
+  getStats: adminProcedure.query(async () => {
     const db = await getDb();
     if (!db)
       return {
@@ -50,7 +54,7 @@ export const whiteLabelApprovalRouter = router({
       rejected: byStatus["suspended"] ?? 0,
     };
   }),
-  listPending: protectedProcedure
+  listPending: adminProcedure
     .input(z.object({ limit: z.number().default(20) }).optional())
     .query(async ({ input }) => {
       try {
@@ -72,9 +76,9 @@ export const whiteLabelApprovalRouter = router({
         });
       }
     }),
-  approve: protectedProcedure
+  approve: adminProcedure
     .input(z.object({ tenantId: z.number(), notes: z.string().optional() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();
         if (!db) throw new Error("DB not available");
@@ -88,7 +92,12 @@ export const whiteLabelApprovalRouter = router({
           resource: "tenants",
           resourceId: String(input.tenantId),
           status: "success",
-          metadata: { notes: input.notes },
+          // 2026-12-01 (W7-A): record the approving staff identity.
+          metadata: {
+            notes: input.notes,
+            approvedByUserId: ctx.user.id,
+            approvedByEmail: ctx.user.email ?? null,
+          },
         });
         return { success: true, tenant: updated };
       } catch (error) {
@@ -100,9 +109,9 @@ export const whiteLabelApprovalRouter = router({
         });
       }
     }),
-  reject: protectedProcedure
+  reject: adminProcedure
     .input(z.object({ tenantId: z.number(), reason: z.string() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();
         if (!db) throw new Error("DB not available");
@@ -116,7 +125,12 @@ export const whiteLabelApprovalRouter = router({
           resource: "tenants",
           resourceId: String(input.tenantId),
           status: "success",
-          metadata: { reason: input.reason },
+          // 2026-12-01 (W7-A): record the rejecting staff identity.
+          metadata: {
+            reason: input.reason,
+            rejectedByUserId: ctx.user.id,
+            rejectedByEmail: ctx.user.email ?? null,
+          },
         });
         return { success: true, tenant: updated };
       } catch (error) {

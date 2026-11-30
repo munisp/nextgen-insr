@@ -15,7 +15,7 @@ import {
 import { z } from "zod";
 
 import { tenants, auditLog } from "../../drizzle/schema";
-import { router, protectedProcedure } from "../_core/trpc";
+import { router, protectedProcedure, adminProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 
 
@@ -145,9 +145,12 @@ export const whiteLabelOnboardingRouter = router({
         });
       }
     }),
-  approveApplication: protectedProcedure
+  // 2026-12-01 (W7-A): was `protectedProcedure` — ANY authenticated user
+  // could activate a white-label tenant (twin of the whiteLabelApproval.ts:75
+  // privilege defect, audit P0 #3). Now staff-gated (admin + Permify).
+  approveApplication: adminProcedure
     .input(z.object({ tenantId: z.number(), notes: z.string().optional() }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();
         if (!db) throw new Error("DB not available");
@@ -161,7 +164,12 @@ export const whiteLabelOnboardingRouter = router({
           resource: "tenants",
           resourceId: String(input.tenantId),
           status: "success",
-          metadata: { notes: input.notes },
+          // 2026-12-01 (W7-A): record the approving staff identity.
+          metadata: {
+            notes: input.notes,
+            approvedByUserId: ctx.user.id,
+            approvedByEmail: ctx.user.email ?? null,
+          },
         });
         return { success: true, tenant: updated };
       } catch (error) {

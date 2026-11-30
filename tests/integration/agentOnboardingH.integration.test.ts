@@ -223,7 +223,9 @@ describe("H #2: KYC self-approval SoD fails closed on NULL email", () => {
     const res = await callerFor(adminUser).agentKyc.approveSession({
       sessionId: s.id,
     });
-    expect(res.session.status).toBe("approved");
+    // 2026-12-01 (W7-A, fix1): canonical kyc_sessions status (was
+    // "approved") — server/lib/kycSessionStatus.ts + drizzle/0105_w7a_kyb.sql.
+    expect(res.session.status).toBe("verified");
     expect(res.session.reviewedBy).toBe(String(adminUser.id));
   });
 });

@@ -10,8 +10,15 @@
  *   server/lib/distributedState) + REAL local HTTP wire servers speaking the
  *   enhanced-kyc-kyb, video-kyc liveness and DeepFace response shapes
  *   (ENHANCED_KYC_URL / KYC_SERVICE_URL / DEEPFACE_SERVICE_URL overrides).
- *   The ONLY doubles are the three external HTTP boundaries — nothing on
+ *   The ONLY doubles are the external HTTP boundaries — nothing on
  *   the production path is mocked.
+ *
+ * 2026-12-01 (W7-A): submitKyc now runs sanctions/PEP screening
+ * (screenIndividualStrict) after a positive adjudication. A fourth wire
+ * boundary doubles the compliance API (COMPLIANCE_API_URL) and the OFAC
+ * SDN list URL (OFAC_SDN_URL): default = clean pass; a listed person →
+ * session goes to manual_review (never verified); screening source down →
+ * session honestly stays pending (never a silent pass).
  *
  * Covers: anonymous → UNAUTHORIZED; no-profile → PRECONDITION_FAILED;
  * service-unconfigured fail-closed with ZERO rows written; duplicate
@@ -100,6 +107,16 @@ let livenessWireHandler: WireHandler = () => {
 let deepfaceWireHandler: WireHandler = () => {
   throw new Error("deepface wire handler not set");
 };
+// 2026-12-01 (W7-A): compliance screening boundary. Path-routed:
+//   /v1/screen → external compliance API; anything else → OFAC SDN CSV.
+// Default is a CLEAN pass so the pre-W7-A happy paths exercise the real
+// screening call; individual tests override for hit/unavailable cases.
+let complianceWireHandler: WireHandler = (_body, path) => {
+  if (path.startsWith("/v1/screen")) {
+    return { status: 200, json: { match_found: false, match_type: "none", score: 0, reference_id: "wire-clean" } };
+  }
+  return { status: 500, json: { error: "OFAC list unavailable" } };
+};
 
 const kycWireRequests: { path: string; body: any }[] = [];
 const livenessWireRequests: { path: string; body: any }[] = [];
@@ -133,6 +150,7 @@ function startWireServer(handler: () => WireHandler): Promise<{
 let kycWire: Server;
 let livenessWire: Server;
 let deepfaceWire: Server;
+let complianceWire: Server;
 
 // ─── DB helpers ─────────────────────────────────────────────────────────────
 
@@ -285,6 +303,8 @@ beforeAll(async () => {
   livenessWire = l.server;
   const df = await startWireServer(() => deepfaceWireHandler);
   deepfaceWire = df.server;
+  const cs = await startWireServer(() => complianceWireHandler);
+  complianceWire = cs.server;
 
   process.env.ENHANCED_KYC_URL = `http://127.0.0.1:${k.port}`;
   process.env.ENHANCED_KYC_API_KEY = "test-api-key-0123456789";
@@ -293,6 +313,11 @@ beforeAll(async () => {
   // fail-closed embedding test runs first; the happy-path test sets it.
   delete process.env.DEEPFACE_SERVICE_URL;
   process.env.__DEEPFACE_PORT = String(df.port);
+  // W7-A: sanctions/PEP screening boundary — set BEFORE the router import
+  // (complianceScreening reads its env config at module load).
+  process.env.COMPLIANCE_API_URL = `http://127.0.0.1:${cs.port}`;
+  process.env.COMPLIANCE_API_KEY = "test-compliance-key-0123456789";
+  process.env.OFAC_SDN_URL = `http://127.0.0.1:${cs.port}/sdn.csv`;
 
   // Redis (6399) persists attempt-lockout state across runs — reset the
   // cooldown keys for the test users so each run starts from a clean slate.
@@ -322,6 +347,7 @@ afterAll(async () => {
   kycWire?.close();
   livenessWire?.close();
   deepfaceWire?.close();
+  complianceWire?.close();
   const { redisClient } = (await import("../../lib/redisClient").catch(
     () => ({}) as any
   )) as any;
@@ -481,6 +507,77 @@ describe("memberIdentity W10-B3 mutations (2026-10-04)", () => {
       expect(JSON.stringify(own)).not.toContain("11111111111");
     } finally {
       process.env.ENHANCED_KYC_URL = saved;
+    }
+  });
+
+  // ── sanctions/PEP screening in the onboarding path (2026-12-01, W7-A) ────
+
+  it("submitKyc verified + sanctions HIT → manual_review, NEVER verified", async () => {
+    kycWireHandler = body => ({
+      status: 200,
+      json: { nin: body.nin, verified: true, status: "verified" },
+    });
+    const savedHandler = complianceWireHandler;
+    complianceWireHandler = (_body, path) => {
+      if (path.startsWith("/v1/screen")) {
+        return {
+          status: 200,
+          json: {
+            match_found: true,
+            match_type: "sanctions",
+            score: 98,
+            matched_entity: { name: "Member C", list_source: "OFAC SDN" },
+            reference_id: "wire-hit-1",
+          },
+        };
+      }
+      return { status: 500, json: { error: "OFAC list unavailable" } };
+    };
+    try {
+      const res = await callerC.submitKyc({
+        docType: "nin",
+        docNumber: "22222222222",
+      });
+      expect(res.verified).toBe(false);
+      expect(res.status).toBe("manual_review");
+      const rows = await q(
+        sqlTag`SELECT status, "rejectionReason" FROM kyc_sessions WHERE id = ${res.sessionId}`
+      );
+      expect(rows[0].status).toBe("manual_review");
+      expect(rows[0].rejectionReason).toContain("Sanctions/PEP screening hit");
+      expect(rows[0].rejectionReason).toContain("wire-hit-1");
+    } finally {
+      complianceWireHandler = savedHandler;
+    }
+  });
+
+  it("submitKyc verified + screening source DOWN → honest PENDING (never a silent pass)", async () => {
+    kycWireHandler = body => ({
+      status: 200,
+      json: { nin: body.nin, verified: true, status: "verified" },
+    });
+    const savedHandler = complianceWireHandler;
+    // External API 500s AND the OFAC fallback list cannot be fetched →
+    // screenIndividualStrict reports "unavailable".
+    complianceWireHandler = () => ({ status: 500, json: { error: "down" } });
+    try {
+      const res = await callerC.submitKyc({
+        docType: "nin",
+        docNumber: "33333333333",
+      });
+      expect(res.verified).toBe(false);
+      expect(res.status).toBe("pending");
+      expect(res.serviceOutcome).toBe("unavailable");
+      const rows = await q(
+        sqlTag`SELECT status FROM kyc_sessions WHERE id = ${res.sessionId}`
+      );
+      expect(rows[0].status).toBe("pending");
+      // Leave no open session behind for later tests.
+      await q(
+        sqlTag`UPDATE kyc_sessions SET status = 'rejected' WHERE id = ${res.sessionId}`
+      );
+    } finally {
+      complianceWireHandler = savedHandler;
     }
   });
 

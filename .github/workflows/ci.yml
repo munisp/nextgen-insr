@@ -292,9 +292,15 @@ jobs:
           # the lint list — module deleted (non-insurance vertical).
           # 2026-11-29 (DECON fix1, lead): comment hoisted out of the line-continuation
           # chain — inline '#' after '\' broke bash parsing (CI Python Lint exit 2).
-          for svc in kyc-kyb-system/liveness-service \
-                     kyc-kyb-system/monitoring-service \
-                     kyc-kyb-system/document-verification-service \
+          # 2026-12-01 (W7-A): kyc-kyb-system/{liveness-service,
+          # monitoring-service, document-verification-service} were PHANTOM —
+          # those directories do not exist (phantom green via the [ -d ] guard).
+          # Repointed to the REAL, in-repo kyc-kyb-system Python engines
+          # (ruff-clean, verified locally 2026-12-01, ruff 0.17.6 E,W -E501).
+          for svc in kyc-kyb-system/document-ocr-engine \
+                     kyc-kyb-system/deepface-liveness-engine \
+                     kyc-kyb-system/kyc-analytics-service \
+                     kyc-kyb-system/kyc-stream-processor \
                      geospatial-service/python-service; do
             if [ -d "$svc" ]; then
               echo "=== Linting $svc ==="
@@ -332,11 +338,16 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
+        # 2026-12-01 (W7-A): kyc-kyb-system/{liveness-service,
+        # aml-screening-service} were PHANTOM (directories do not exist —
+        # phantom green via the [ -f Dockerfile ] guard; no kyc-kyb-system
+        # engine ships a Dockerfile yet). Repointed to the real KYC/KYB Go
+        # services, which do have Dockerfiles.
         service:
-          - path: kyc-kyb-system/liveness-service
-            name: liveness-service
-          - path: kyc-kyb-system/aml-screening-service
-            name: aml-screening-service
+          - path: enhanced-kyc-kyb
+            name: enhanced-kyc-kyb
+          - path: server/kyc-enforcement-go
+            name: kyc-enforcement-go
       fail-fast: false
     steps:
       - uses: actions/checkout@v4

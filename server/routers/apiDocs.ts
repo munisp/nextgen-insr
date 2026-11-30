@@ -183,19 +183,22 @@ export const apiDocsRouter = router({
       },
       microservices: [
         {
-          name: "KYB Engine",
-          port: 8130,
-          endpoints: ["/verify", "/status/:id", "/health"],
-        },
-        {
-          name: "KYB Risk Engine",
-          port: 8131,
-          endpoints: ["/screen", "/risk-score", "/health"],
-        },
-        {
-          name: "KYB Analytics",
-          port: 8132,
-          endpoints: ["/predict", "/report", "/health"],
+          // 2026-12-01 (W7-A, fix1): documented the REAL service (was
+          // phantom KYB Engine :8130 / KYB Risk Engine :8131 / KYB
+          // Analytics :8132 — none exist; risk/analytics entries removed).
+          name: "Enhanced KYC/KYB",
+          port: 8121,
+          endpoints: [
+            "/api/v1/kyc/individual",
+            "/api/v1/kyc/business",
+            "/api/v1/kyc/{customerId}",
+            "/api/v1/kyc/business/{customerId}/approve",
+            "/api/v1/kyc/business/{customerId}/reject",
+            "/api/v1/kyc/verify-nin",
+            "/api/v1/kyc/verify-bvn",
+            "/api/v1/kyc/stats",
+            "/health",
+          ],
         },
         {
           name: "DeepFace",

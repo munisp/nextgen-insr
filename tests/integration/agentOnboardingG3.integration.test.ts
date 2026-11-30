@@ -14,6 +14,14 @@
  *  #4/#5/#6/#7/#25  onboarding step gates: order enforced, advanceStep
  *      cannot forge verified steps, completeKyc accepts the REAL approval
  *      signal ("approved"), completeTerminal is admin + serial-unique.
+ *
+ * 2026-12-01 (W7-A, fix1): CONTRACT UPDATE — the kyc_sessions status machine
+ * was unified (server/lib/kycSessionStatus.ts): the canonical terminal
+ * success status is now "verified" (was writer-dependent "approved"/
+ * "completed"; existing rows rewritten by drizzle/0105_w7a_kyb.sql). Seeds
+ * and assertions below use the new contract; this is NOT a weakening —
+ * approveSession still requires the same admin+SoD path, it just persists
+ * the canonical status now.
  *  #14 deactivation cascade: bulkSuspend flips isActive/floatLocked/
  *      terminalEnabled AND bumps the per-agent token-revocation key in
  *      Redis; agentSuspensionWorkflow.suspend/lift work for real.
@@ -247,7 +255,8 @@ describe("G3 #2: KYC approval is admin-only with SoD + approver identity", () =>
       sessionId,
       reviewNotes: "docs sighted",
     });
-    expect(res.session.status).toBe("approved");
+    // 2026-12-01 (W7-A, fix1): canonical status (was "approved").
+    expect(res.session.status).toBe("verified");
     expect(res.session.reviewedBy).toBe(String(adminUser.id));
   });
 });
@@ -338,9 +347,11 @@ describe("G3 #4/#5/#6/#7/#25: onboarding step gates", () => {
     );
     const [approved] = await db
       .insert(kycSessions)
-      .values({ agentId: wizPk, type: "standard", status: "approved" })
+      // 2026-12-01 (W7-A, fix1): the completeKyc gate now requires the
+      // canonical "verified" status (was "approved").
+      .values({ agentId: wizPk, type: "standard", status: "verified" })
       .returning();
-    expect(approved.status).toBe("approved");
+    expect(approved.status).toBe("verified");
     const prog = await callerFor(regularUser).agentOnboarding.completeKyc({
       agentId: CODE_W,
     });

@@ -36,10 +36,10 @@ type Config struct {
 	// APIKey is the shared service-to-service credential required on all
 	// protected endpoints (G2 audit 2026-02: replaces per-request bcrypt of
 	// the JWT secret — that was both a CPU-exhaustion DoS and secret reuse).
-	APIKey           string
-	RateLimitNIN     int
-	RateLimitBVN     int
-	RateLimitWindow  time.Duration
+	APIKey          string
+	RateLimitNIN    int
+	RateLimitBVN    int
+	RateLimitWindow time.Duration
 	// PEPAPIURL: sanctions/PEP screening provider. When directors are
 	// submitted and this is unset, KYB fails LOUD (no mock screening).
 	PEPAPIURL string
