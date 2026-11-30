@@ -449,7 +449,10 @@ describe("Sprint 46: Data Integrity", () => {
     // schema (the assertion below first failed "expected 298 to be 296" —
     // the measurement precedes the bump, not the reverse).
     // 296 + 2 = 298.
-    expect(stats.totalTables).toBe(298);
+    // 2026-12-01 (W5-C): 298 + 5 = 303 — migration 0103 adds 5 underwriting
+    // tables (referral decisions, authority matrix, tier grants, guideline
+    // packs, cession queue); measured in CI postgres+redis job (303).
+    expect(stats.totalTables).toBe(303);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

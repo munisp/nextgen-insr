@@ -559,6 +559,9 @@ import { ussdAnalyticsRouter } from "./routers/ussdAnalytics";
 import { ussdGatewayRouter } from "./routers/ussdGateway";
 import { ussdIntegrationRouter } from "./routers/ussdIntegration";
 import { ussdLocalizationRouter } from "./routers/ussdLocalization";
+// 2026-12-01 (W5-C, merge-lead registration per w5c-report §ROUTER REGISTRATION):
+import { underwritingReferralsRouter } from "./routers/underwritingReferrals";
+import { underwritingAdminRouter } from "./routers/underwritingAdmin";
 import { ussdReceiptRouter } from "./routers/ussdReceipt";
 import { ussdSessionReplayRouter } from "./routers/ussdSessionReplay";
 import { vaultSecretsRouter } from "./routers/vaultSecrets";
@@ -1213,6 +1216,9 @@ export const appRouter = router({
   j20Scheduler: j20SchedulerRouter,
   telematics: telematicsRouter,
   usageCover: usageCoverRouter,
+  // 2026-12-01 (W5-C): underwriting referrals + admin (decide/authority/packs/cession)
+  underwritingReferrals: underwritingReferralsRouter,
+  underwritingAdmin: underwritingAdminRouter,
   cvClaims: cvClaimsRouter,
   fraudNetwork: fraudNetworkRouter,
   healthWearables: healthWearablesRouter,
