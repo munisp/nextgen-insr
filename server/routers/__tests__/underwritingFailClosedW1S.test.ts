@@ -118,19 +118,31 @@ async function createTablesAndSeed() {
   const db = await getDb();
   if (!db) throw new Error("PGlite DB not reachable");
 
+  // 2026-11-30 (W3-B fix2, verifier CI finding): EVERY projection below is
+  // now column-for-column the REAL drizzle schema (types included) — a
+  // varchar stand-in for a real enum/camelCase column is mockware that
+  // passes locally and throws 42703 in CI. Enum types created from the
+  // real pgEnum declarations.
   // runUnderwritingCheck projects customers {id, status} only (2026-11-29,
   // W1-S — see the procedure), so the projection is exactly those columns.
+  // status type = real customerStatusEnum (schema.ts customerStatusEnum).
+  await db.execute(sql`
+    DO $$ BEGIN CREATE TYPE customer_status AS ENUM ('pending_kyc', 'active', 'suspended', 'blacklisted'); EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS customers (
       id serial PRIMARY KEY,
-      status varchar(32) NOT NULL DEFAULT 'pending_kyc'
+      status customer_status NOT NULL DEFAULT 'pending_kyc'
     )`);
 
+  // claims projection: claimantId/status are the columns the claims-count
+  // query touches; types = real schema (integer NOT NULL, claimStatusEnum).
+  await db.execute(sql`
+    DO $$ BEGIN CREATE TYPE claim_status AS ENUM ('submitted', 'under_review', 'investigation', 'approved', 'partially_approved', 'rejected', 'paid', 'closed', 'appealed', 'escalated', 'pending_adjudication'); EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS claims (
       id serial PRIMARY KEY,
-      "claimantId" integer,
-      status varchar(32) NOT NULL DEFAULT 'submitted'
+      "claimantId" integer NOT NULL,
+      status claim_status NOT NULL DEFAULT 'submitted'
     )`);
 
   // Faithful projection of underwriting_applications columns the activity
@@ -174,28 +186,37 @@ async function createTablesAndSeed() {
   // seeds supply the REAL filed-rate path (a 2% base rate is seeded so the
   // happy-path premium stays numerically comparable — now computed by the
   // engine, not the formula).
+  // Real insurance_products (schema.ts:4809): the activity selects
+  // "coverageType" — a coverage_type pgEnum, camelCase-quoted. The fix0
+  // projection (coverage_type varchar) threw 42703 in CI.
+  await db.execute(sql`
+    DO $$ BEGIN CREATE TYPE coverage_type AS ENUM ('life', 'health', 'motor', 'property', 'liability', 'marine', 'aviation', 'agriculture', 'credit', 'travel', 'micro', 'group_life', 'annuity', 'pension'); EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS insurance_products (
       id serial PRIMARY KEY,
-      coverage_type varchar(32) NOT NULL
+      "coverageType" coverage_type NOT NULL
     )`);
+  // Real rating_tables (schema.ts:6433): coverageClass/naicomFilingRef are
+  // TEXT, tenantId is INTEGER, version has NO default (supplied on insert),
+  // and there is NO `draft` boolean (fix0 hallucinated it).
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS rating_tables (
       id serial PRIMARY KEY,
       "productCode" text,
-      "coverageClass" varchar(64),
+      "coverageClass" text,
       "effectiveFrom" timestamp NOT NULL,
       "effectiveTo" timestamp,
       status varchar(16) NOT NULL DEFAULT 'draft',
-      draft boolean NOT NULL DEFAULT false,
-      version integer NOT NULL DEFAULT 1,
+      version integer NOT NULL,
       "filedBy" integer,
       "approvedBy" integer,
-      "naicomFilingRef" varchar(128),
-      "tenantId" varchar(64),
+      "naicomFilingRef" text,
+      "tenantId" integer,
       "createdAt" timestamp NOT NULL DEFAULT now(),
       "updatedAt" timestamp NOT NULL DEFAULT now()
     )`);
+  // Real rating_factors (schema.ts:6456): tenantId INTEGER, sortOrder has
+  // NO default (supplied on insert).
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS rating_factors (
       id serial PRIMARY KEY,
@@ -205,15 +226,15 @@ async function createTablesAndSeed() {
       value numeric(18,6) NOT NULL,
       "minClamp" numeric(18,6),
       "maxClamp" numeric(18,6),
-      "sortOrder" integer NOT NULL DEFAULT 0,
-      "tenantId" varchar(64),
+      "sortOrder" integer NOT NULL,
+      "tenantId" integer,
       "createdAt" timestamp NOT NULL DEFAULT now()
     )`);
   await db.execute(sql`
-    INSERT INTO insurance_products (id, coverage_type) VALUES (11, 'motor')`);
+    INSERT INTO insurance_products (id, "coverageType") VALUES (11, 'motor')`);
   await db.execute(sql`
-    INSERT INTO rating_tables (id, "productCode", "coverageClass", "effectiveFrom", status)
-    VALUES (1, 'MOTOR-STD', 'motor', '2020-01-01', 'active')`);
+    INSERT INTO rating_tables (id, "productCode", "coverageClass", "effectiveFrom", status, version)
+    VALUES (1, 'MOTOR-STD', 'motor', '2020-01-01', 'active', 1)`);
   await db.execute(sql`
     INSERT INTO rating_factors ("tableId", "factorType", "factorKey", value, "sortOrder")
     VALUES (1, 'base', 'rate', '0.02', 0)`);
