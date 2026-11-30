@@ -1,0 +1,80 @@
+{
+ "tableCode": "WHO-NGA-MORBIDITY-ANCHORS",
+ "country": "Nigeria",
+ "kind": "population disease-incidence anchors (NOT insured morbidity tables)",
+ "provenance": {
+  "publisher": "World Health Organization, Global Health Observatory",
+  "retrievedOn": "2026-11-30",
+  "retrievedBy": "W5-D actuary depth wave",
+  "notes": "Whole-population incidence estimates, all ages combined. There is NO published age-graded Nigerian morbidity (insured or population) table known to this project; these anchors are calibration context only, never a pricing table."
+ },
+ "anchors": [
+  {
+   "indicatorCode": "MDG_0000000020",
+   "name": "Incidence of tuberculosis (per 100 000 population per year)",
+   "unit": "per_100k_per_year",
+   "api": "https://ghoapi.azureedge.net/api/MDG_0000000020?$filter=SpatialDim eq 'NGA'",
+   "valuesByYear": {
+    "2000": 219.0,
+    "2001": 219.0,
+    "2002": 219.0,
+    "2003": 219.0,
+    "2004": 219.0,
+    "2005": 219.0,
+    "2006": 219.0,
+    "2007": 219.0,
+    "2008": 219.0,
+    "2009": 219.0,
+    "2010": 219.0,
+    "2011": 219.0,
+    "2012": 219.0,
+    "2013": 219.0,
+    "2014": 219.0,
+    "2015": 219.0,
+    "2016": 219.0,
+    "2017": 219.0,
+    "2018": 219.0,
+    "2019": 219.0,
+    "2020": 219.0,
+    "2021": 219.0,
+    "2022": 219.0,
+    "2023": 219.0,
+    "2024": 219.0,
+    "2025": 219.0
+   }
+  },
+  {
+   "indicatorCode": "MALARIA_EST_INCIDENCE",
+   "name": "Estimated malaria incidence (per 1000 population at risk)",
+   "unit": "per_1000_per_year",
+   "api": "https://ghoapi.azureedge.net/api/MALARIA_EST_INCIDENCE?$filter=SpatialDim eq 'NGA'",
+   "valuesByYear": {
+    "2000": 401.7884,
+    "2001": 394.491681,
+    "2002": 381.746633,
+    "2003": 382.087987,
+    "2004": 390.11697,
+    "2005": 395.897142,
+    "2006": 398.574222,
+    "2007": 400.609554,
+    "2008": 402.014863,
+    "2009": 389.96037,
+    "2010": 363.358184,
+    "2011": 339.506627,
+    "2012": 316.220418,
+    "2013": 297.826495,
+    "2014": 287.704925,
+    "2015": 283.812818,
+    "2016": 284.82542,
+    "2017": 288.979826,
+    "2018": 291.073537,
+    "2019": 292.999953,
+    "2020": 304.368791,
+    "2021": 299.271105,
+    "2022": 298.997601,
+    "2023": 298.9976,
+    "2024": 294.251794
+   }
+  }
+ ]
+}

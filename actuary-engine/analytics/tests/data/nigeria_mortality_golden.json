@@ -1,0 +1,53 @@
+{
+ "receipt": "Generated 2026-11-30 by running actuary_analytics.nigeria on the vendored WHO GHO extracts (LIFE_0000000030, retrieved 2026-11-30). WHO-published e0 cross-check values come from GHO indicator WHOSIS_000001 (same retrieval). Graduated e0 reproduces the WHO-published e0 (WHOSIS_000001) to within 0.2y for all six year/sex combos; the test tolerance of 0.5y is deliberate headroom for the documented constant-force/Gompertz approximations.",
+ "who_published_e0": {
+  "2019_both": 62.6,
+  "2019_male": 61.4,
+  "2019_female": 63.8,
+  "2023_both": 62.9,
+  "2023_male": 61.4,
+  "2023_female": 64.5
+ },
+ "e0_tolerance_years": 0.5,
+ "qx_2023_both_samples": {
+  "0": 0.069803834,
+  "1": 0.0127566283,
+  "4": 0.0127566283,
+  "5": 0.0027267529,
+  "20": 0.0014260804,
+  "30": 0.0020135787,
+  "40": 0.0034653109,
+  "50": 0.0074988711,
+  "60": 0.0182553911,
+  "70": 0.0479247276,
+  "80": 0.1226909135,
+  "85": 0.1500273465,
+  "90": 0.2297090933,
+  "95": 0.3423173312,
+  "100": 1.0
+ },
+ "survival_from_30_2023_both": {
+  "5": 0.9899725699334408,
+  "10": 0.9768806490052839,
+  "20": 0.9362373140439867,
+  "40": 0.6722697671561232
+ },
+ "proxy_085_qx_samples": {
+  "30": 0.0017115419,
+  "60": 0.0155170824,
+  "85": 0.1275232445
+ },
+ "band_anchor_check": {
+  "note": "graduated single-year q within a band equals 1-(1-nqx)**(1/n) at the WHO-published band anchors",
+  "age30_band_nqx": 0.01002743,
+  "band_width": 5
+ },
+ "e0_graduated": {
+  "2019_both": 62.740996570945505,
+  "2019_male": 61.54269152813208,
+  "2019_female": 63.97343715434927,
+  "2023_both": 62.974926868277365,
+  "2023_male": 61.442024690425356,
+  "2023_female": 64.57527392200574
+ }
+}

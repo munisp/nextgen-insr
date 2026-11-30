@@ -1,0 +1,64 @@
+{
+ "receipt": "Simulator golden (2026-11-30): kernel outputs are FIXED at the documented HTTP boundary (httpx.MockTransport body below - the wire-double convention; kernel numerics are golden-pinned Rust-side). This golden pins the simulator's deterministic derivations from those outputs.",
+ "kernel_body": {
+  "var_995": 42000000.0,
+  "tvar_99": 46000000.0,
+  "mean": 29000000.0,
+  "per_line_tvar": {
+   "motor": 46000000.0
+  }
+ },
+ "spec": {
+  "line": "motor",
+  "annual_premium_kobo": 5000000000,
+  "expense_ratio": 0.22,
+  "commission_ratio": 0.1,
+  "target_loss_ratio": 0.65,
+  "paid_development_pattern": [
+   0.45,
+   0.75,
+   0.92,
+   1.0
+  ],
+  "n_paths": 100000,
+  "seed": 20261130
+ },
+ "expected": {
+  "expected_loss_ratio": 0.58,
+  "combined_ratio": 0.9,
+  "verdict": "adequate_on_modelled_mean",
+  "expense_kobo": 1100000000,
+  "commission_kobo": 500000000,
+  "tvar_99_minus_mean_naira": 17000000.0,
+  "tvar_99_to_premium": 0.92,
+  "reserve_trajectory": {
+   "basis": "modelled mean aggregate loss x caller-supplied paid-development pattern (deterministic)",
+   "years": [
+    {
+     "dev_year": 1,
+     "cumulative_paid": 0.45,
+     "paid_in_year_naira": 13050000.0,
+     "outstanding_reserve_naira": 15950000.0
+    },
+    {
+     "dev_year": 2,
+     "cumulative_paid": 0.75,
+     "paid_in_year_naira": 8700000.0,
+     "outstanding_reserve_naira": 7250000.0
+    },
+    {
+     "dev_year": 3,
+     "cumulative_paid": 0.92,
+     "paid_in_year_naira": 4930000.0,
+     "outstanding_reserve_naira": 2320000.0
+    },
+    {
+     "dev_year": 4,
+     "cumulative_paid": 1.0,
+     "paid_in_year_naira": 2320000.0,
+     "outstanding_reserve_naira": 0.0
+    }
+   ]
+  }
+ }
+}
