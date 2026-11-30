@@ -15,10 +15,13 @@ import { TRPCError } from "@trpc/server";
 import { eq, desc, and, sql, like, gte, lte } from "drizzle-orm";
 import { z } from "zod";
 
-import { customers, policies, auditLog } from "../../drizzle/schema";
+import { customers, policies, auditLog, stakeholderProfiles, insuranceProducts } from "../../drizzle/schema";
 import { journeyExecutions, journeyStepEvents, journeySchedules } from "../../drizzle/schema.journeys";
 import { protectedProcedure, adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+// 2026-12-01 (W5-C item 3): approveStep hardening — authority matrix
+// resolution for maker-checker thresholds + fail-closed SoD identity.
+import { resolveGoverningTier, callerKeycloakSub } from "../lib/underwritingAuthority";
 import { sanitizeGenericJourneyInput, stripForgedTrustedFields } from "../lib/journeyTriggerPolicy";
 import { assertClaimIncidentValid } from "../lib/policyLifecycle";
 import { getTemporalClient } from "../temporal";
@@ -322,14 +325,148 @@ export const insuranceJourneyOrchestratorV2Router = router({
     }),
 
   // ── Signal (approve a step) ──────────────────────────────────────────────────
+  // 2026-12-01 (W5-C item 3, underwriting-audit §1.2.8 + §4): was a BARE
+  // protectedProcedure — ANY authenticated user could approve any workflow's
+  // manual-review step. Now fail-closed:
+  //   1. ROLE GATE: platform staff (admin/supervisor) or an ACTIVE
+  //      stakeholder_profiles underwriter record (same convention as
+  //      insuranceWorkflows.assessRisk);
+  //   2. MAKER-CHECKER: when the journey input carries a sumInsured whose
+  //      governing authority-matrix band requires maker-checker, the first
+  //      approver is recorded as maker (audit row) and the signal is only
+  //      sent when a SECOND, distinct underwriter (fail-closed Keycloak
+  //      identity, AB-8) calls again;
+  //   3. AUDIT: every approval (maker, checker, single) writes an auditLog
+  //      row with the approver identity, workflow and step.
   approveStep: protectedProcedure
     .input(z.object({ workflowId: z.string(), stepId: z.string() }))
     .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      // (1) Role gate — fail-closed.
+      const userId = ctx.user?.id;
+      if (userId == null) {
+        throw new TRPCError({ code: "UNAUTHORIZED", message: "Authentication required" });
+      }
+      if (!isStaffCaller(ctx)) {
+        const [uw] = await d
+          .select({ id: stakeholderProfiles.id })
+          .from(stakeholderProfiles)
+          .where(
+            and(
+              eq(stakeholderProfiles.userId, userId),
+              eq(stakeholderProfiles.isActive, true),
+              eq(stakeholderProfiles.role, "underwriter")
+            )
+          )
+          .limit(1);
+        if (!uw) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "approveStep is restricted to insurer staff (admin/supervisor) or an active underwriter stakeholder profile",
+          });
+        }
+      }
+      const callerSub = callerKeycloakSub(ctx, "approveStep");
+
+      // Journey context for audit + maker-checker threshold resolution.
+      const [execution] = await d
+        .select()
+        .from(journeyExecutions)
+        .where(eq(journeyExecutions.workflowId, input.workflowId))
+        .limit(1);
+
+      // (2) Maker-checker: only when the journey input carries a usable
+      // sumInsured (UW journeys); other journeys stay single-approval. The
+      // threshold is the data-driven authority matrix, not a literal.
+      let requiresMakerChecker = false;
+      const snapshot = (execution?.inputSnapshot ?? null) as Record<string, unknown> | null;
+      const snapshotSi = Number(snapshot?.sumInsured ?? snapshot?.sumInsuredAmount ?? NaN);
+      if (Number.isFinite(snapshotSi) && snapshotSi > 0) {
+        let coverageType: string | null = null;
+        const snapshotProductId = Number(snapshot?.productId ?? NaN);
+        if (Number.isFinite(snapshotProductId) && snapshotProductId > 0) {
+          const [product] = await d
+            .select({ coverageType: insuranceProducts.coverageType })
+            .from(insuranceProducts)
+            .where(eq(insuranceProducts.id, snapshotProductId))
+            .limit(1);
+          coverageType = product?.coverageType ?? null;
+        }
+        const governing = await resolveGoverningTier(d, coverageType, snapshotSi);
+        requiresMakerChecker = governing?.requiresMakerChecker ?? false;
+      }
+
+      if (requiresMakerChecker) {
+        const makerRows = await d
+          .select()
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.action, "uw.journey_approval_maker"),
+              eq(auditLog.resource, "journey_execution"),
+              eq(auditLog.resourceId, input.workflowId)
+            )
+          );
+        const maker = makerRows.find(
+          (r) => (r.metadata as Record<string, unknown> | null)?.stepId === input.stepId
+        );
+        if (!maker) {
+          // First approver: record the maker sign-off, DO NOT signal yet.
+          await d.insert(auditLog).values({
+            action: "uw.journey_approval_maker",
+            resource: "journey_execution",
+            resourceId: input.workflowId,
+            agentId: userId,
+            metadata: {
+              stepId: input.stepId,
+              journeyId: execution?.journeyId ?? null,
+              approvedBy: userId,
+              approvedBySub: callerSub,
+              sumInsured: snapshotSi,
+            },
+            createdAt: new Date(),
+          });
+          return {
+            success: false as const,
+            makerRecorded: true as const,
+            message:
+              "This approval band requires maker-checker — your maker sign-off is recorded; " +
+              "a second, distinct underwriter must approve before the workflow is signalled",
+          };
+        }
+        // SoD: checker must be a different verifiable identity than the maker.
+        const makerSub = (maker.metadata as Record<string, unknown> | null)?.approvedBySub;
+        if (makerSub === callerSub) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "MAKER_CHECKER_VIOLATION: maker and checker must be distinct underwriters",
+          });
+        }
+      }
+
       const temporal = await getTemporalClient();
       if (!temporal) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Temporal client unavailable" });
       const handle = temporal.workflow.getHandle(input.workflowId);
-      await handle.signal("approveStep", { stepId: input.stepId, approvedBy: ctx.user.id });
-      return { success: true };
+      await handle.signal("approveStep", { stepId: input.stepId, approvedBy: userId });
+
+      // (3) Audit the approval that actually signalled the workflow.
+      await d.insert(auditLog).values({
+        action: requiresMakerChecker ? "uw.journey_step_approved_checker" : "uw.journey_step_approved",
+        resource: "journey_execution",
+        resourceId: input.workflowId,
+        agentId: userId,
+        metadata: {
+          stepId: input.stepId,
+          journeyId: execution?.journeyId ?? null,
+          approvedBy: userId,
+          approvedBySub: callerSub,
+        },
+        createdAt: new Date(),
+      });
+      return { success: true as const, makerRecorded: false as const };
     }),
 
   // ── Schedules ───────────────────────────────────────────────────────────────

@@ -158,8 +158,11 @@ describe("Sprint 95: Router Implementation", () => {
   // taxCollection — decon-audit REMOVE class; user directive 2026-11-27).
   // Measured: `ls server/routers/*.ts | grep -v .test. | wc -l` = 493 on
   // 2026-11-29 (509 − 16).
-  it("should have 493 router files", () => {
-    expect(routerFiles.length).toBe(493);
+  it("should have 495 router files (493 + 2 W5-C uw routers)", () => {
+    // 2026-12-01 (W5-C): 493 + 2 = 495 — new routers
+      // underwritingReferrals.ts + underwritingAdmin.ts (measured:
+      // ls server/routers/*.ts | grep -v .test. | wc -l on this branch).
+      expect(routerFiles.length).toBe(495);
   });
 
   it("should have zero empty routers (router({}))", () => {
