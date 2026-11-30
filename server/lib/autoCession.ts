@@ -21,7 +21,6 @@ import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 
 import {
   auditLog,
-  coverageTypeEnum,
   fluvioEventLog,
   reinsuranceTreaties,
   type ReinsuranceTreaty,
@@ -56,11 +55,13 @@ async function findActiveTreaty(db: Db, coverageType: string | null): Promise<Re
         eq(reinsuranceTreaties.isActive, true),
         coverageType
           ? or(
-              // 2026-12-01 (W5-C fix1, F2a): cast to the NON-NULL enum value
-              // union (typeof coverageTypeEnum.enumValues)[number] — the
-              // previous ReinsuranceTreaty["coverageType"] cast included null
-              // and failed eq()'s overload (TS2769).
-              eq(reinsuranceTreaties.coverageType, coverageType as (typeof coverageTypeEnum.enumValues)[number]),
+              // 2026-12-01 (W5-C fix1, F2a; lead lint fix 2026-12-01): cast to
+              // the NON-NULL column type — the previous
+              // ReinsuranceTreaty["coverageType"] cast included null and failed
+              // eq()'s overload (TS2769). NonNullable<> replaces the
+              // typeof-enumValues form, whose import tripped
+              // consistent-type-imports (type-position-only usage).
+              eq(reinsuranceTreaties.coverageType, coverageType as NonNullable<ReinsuranceTreaty["coverageType"]>),
               isNull(reinsuranceTreaties.coverageType)
             )
           : isNull(reinsuranceTreaties.coverageType),
