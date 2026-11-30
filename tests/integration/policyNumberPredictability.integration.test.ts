@@ -12,7 +12,7 @@ import { describe, it, beforeAll, afterAll } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { getDb } from "../../server/db";
 import { policies, insuranceProducts } from "../../drizzle/schema";
-import { policyQuotes } from "../../drizzle/schema.additions";
+import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
 import {
   callerFor,
   adminUser,
@@ -37,6 +37,27 @@ describe("AB-22a: policy numbers are non-predictable (integration, real DB)", ()
         isActive: true,
       })
       .onConflictDoNothing();
+
+    // 2026-11-30 (W5-A honest-contract update, item 1c): bindPolicy now
+    // requires an approved underwriting_applications row for (customer,
+    // product) before consuming a quote. Seed that approval for the
+    // fixture customer — every assertion below (CSPRNG body, uniqueness,
+    // prefix) is unchanged; the binds now also pass the real UW gate.
+    const [prod] = await db
+      .select({ id: insuranceProducts.id })
+      .from(insuranceProducts)
+      .where(eq(insuranceProducts.productCode, PRODUCT_CODE))
+      .limit(1);
+    await db.insert(underwritingApplications).values({
+      applicationRef: "UW-IWAVE-APPROVED-1",
+      customerId: 881100,
+      productId: prod!.id,
+      sumInsured: "1000000.00",
+      riskScore: "15.00",
+      riskCategory: "low",
+      status: "approved",
+      decisionAt: new Date(),
+    });
   });
 
   afterAll(async () => {

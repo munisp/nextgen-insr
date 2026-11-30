@@ -27,8 +27,11 @@ import {
   claims,
   insuranceProducts,
   policies,
+  ratingFactors,
+  ratingTables,
   stakeholderProfiles,
 } from "../../drizzle/schema";
+import { underwritingApplications } from "../../drizzle/schema.additions";
 import { getDb } from "../../server/db";
 import {
   callerFor,
@@ -127,6 +130,42 @@ beforeAll(async () => {
     isActive: true,
   } as typeof insuranceProducts.$inferInsert).returning();
   productId = prod!.id;
+
+  // 2026-11-30 (W5-A honest-contract update, items 1/2): getQuote no longer
+  // fabricates premiums from minPremium — it resolves through the FILED
+  // rating tables (or refers). L-P-4's fixture therefore files a real
+  // active rating table for L-CORE-1 (base rate 0.20), and seeds one
+  // approved underwriting_applications row for (CUSTOMER, productId) —
+  // bindPolicy now requires a real UW approval before consuming a quote.
+  // Equal-or-stronger: every prior assertion (ownership, consume-once,
+  // terms-derived) is unchanged; the legs now additionally exercise the
+  // canonical pricing + UW-gate path.
+  const [rt] = await db.insert(ratingTables).values({
+    productCode: "L-CORE-1",
+    effectiveFrom: new Date(NOW - DAY),
+    status: "active",
+    version: 1,
+    filedBy: adminUser.id,
+    approvedBy: adminUser.id,
+    naicomFilingRef: "NAICOM/L-CORE/2026-001",
+  }).returning();
+  await db.insert(ratingFactors).values({
+    tableId: rt!.id,
+    factorType: "base",
+    factorKey: "rate",
+    value: "0.20",
+    sortOrder: 0,
+  });
+  await db.insert(underwritingApplications).values({
+    applicationRef: "UW-L-CORE-APPROVED-1",
+    customerId: CUSTOMER,
+    productId,
+    sumInsured: "500000.00",
+    riskScore: "20.00",
+    riskCategory: "low",
+    status: "approved",
+    decisionAt: new Date(),
+  });
 
   const p = await seedPolicy({ policyNumber: "L-CORE-ACTIVE-1" });
   activePolicyId = p.id;

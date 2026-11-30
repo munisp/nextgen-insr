@@ -113,7 +113,9 @@ class TestSuccessPaths:
         persisted = store.get_run(result.run_id)
         assert persisted["method"] == "chainladder"
         assert persisted["ibnr"] == result.ibnr
-        assert persisted["status"] == "computed"
+        # 2026-11-30 (W5-A item 3): the PG-persistable status is "completed"
+        # (act_run_status enum) — "computed" never fit the shipped DDL.
+        assert persisted["status"] == "completed"
         # approval flow
         store.approve_run(result.run_id, "actuary@nextgen-insr")
         assert store.get_run(result.run_id)["status"] == "approved"

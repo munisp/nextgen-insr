@@ -64,6 +64,7 @@ import {
   policies,
   policyQuotes,
 } from "../../drizzle/schema";
+import { underwritingApplications } from "../../drizzle/schema.additions";
 import { logger } from "../_core/logger";
 import {
   adminProcedure,
@@ -595,6 +596,36 @@ export const embeddedPartnerFactoryRouter = router({
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: `Quote '${input.quoteRef}' has no recorded sumInsured/premium — refusing to bind (fail-closed for funds)`,
+        });
+      }
+
+      // 2026-11-30 (W5-A fix1, verifier recommendation b): the same auto-
+      // bind AUTHORITY CAP as insuranceWorkflows.bindPolicy. embeddedBind
+      // is a UW-exempt parallel bind path by design (delegated authority:
+      // the partner underwrites under its own licence and the product's
+      // fail-closed SI caps bound the exposure — capped at quote time,
+      // embeddedQuote above) — but above the platform's high-SI threshold
+      // that delegation ends: the bind REFERS to an underwriter instead of
+      // binding. Fail-closed, durable referral row, no silent cap bypass.
+      const EMBEDDED_BIND_AUTHORITY_CAP_NGN = 50_000_000;
+      if (quoteSumInsured > EMBEDDED_BIND_AUTHORITY_CAP_NGN) {
+        await db.insert(underwritingApplications).values({
+          applicationRef: `UW-REF-EMBED-${input.quoteRef}`,
+          customerId: quote.customerId!,
+          productId: quote.productId ?? partnerProduct.productId,
+          sumInsured: String(quoteSumInsured),
+          status: "referred",
+          riskCategory: "referred",
+          conditions: [
+            `embeddedBind authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${EMBEDDED_BIND_AUTHORITY_CAP_NGN.toLocaleString()} delegated-authority cap (partner ${partnerProduct.partnerCode}) — underwriter review required`,
+          ],
+          decisionAt: new Date(),
+        });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            `UNDERWRITING_AUTHORITY: sum insured exceeds the ₦${EMBEDDED_BIND_AUTHORITY_CAP_NGN.toLocaleString()} ` +
+            `delegated-authority cap for embedded binds. This application is referred to an underwriter.`,
         });
       }
 

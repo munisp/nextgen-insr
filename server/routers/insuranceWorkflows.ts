@@ -53,17 +53,20 @@ import {
   claimAppeals,
   commissionClawbacks,
 } from "../../drizzle/schema";
-import { policyQuotes } from "../../drizzle/schema.additions";
+import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
+import { publishInsuranceEvent } from "../daprClient";
+import { getDb, withClientTransaction } from "../db";
+// 2026-11-30 (W5-A): canonical pricing + underwriting gate for getQuote/
+// bindPolicy (items 1-2) — import/order-sorted (W5-A fix1, R3).
+import { runUnderwritingCheck } from "../journey-activities";
 import { enqueueGlPosting, enqueueGlPostingRaw } from "../lib/glBridge";
 import { nairaToKobo, koboToNaira, proRataKobo, wholeDaysBetween } from "../lib/moneyKobo";
 import {
   PRODUCT_CODE_REGEX,
   naicomClassFor,
 } from "../lib/niiraTaxonomy";
-import { publishInsuranceEvent } from "../daprClient";
-import { getDb, withClientTransaction } from "../db";
 import {
   APPEAL_SLA_DAYS,
   COOLING_OFF_DAYS,
@@ -74,6 +77,8 @@ import {
   validateReinstatement,
   validateWaitingPeriod,
 } from "../lib/policyLifecycle";
+import { priceViaActuaryIfManaged, actuaryLineForCoverageType } from "../lib/pricingRouter";
+import { resolveRating, RatingUnavailableError } from "../lib/ratingEngine";
 import { computeUnderwritingRiskScore } from "../lib/riskScoring";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
@@ -271,18 +276,69 @@ export const insuranceWorkflowsRouter = router({
       if (!product.length) throw new TRPCError({ code: "NOT_FOUND", message: "Product not found" });
 
       const p = product[0];
-      const basePremium = Number(p.minPremium ?? 0);
-      // Actuarial risk factor: coverage loading + age loading
-      const maxCoverage = Number(p.maxCoverageAmount ?? input.coverageAmount);
-      const coverageRatio = maxCoverage > 0 ? Math.min(input.coverageAmount / maxCoverage, 1.0) : 1.0;
-      const coverageLoading = coverageRatio * 0.15; // up to 15% for max coverage
-      const ageLoading = (input.additionalData?.age && typeof input.additionalData.age === 'number')
-        ? Math.max(0, (Number(input.additionalData.age) - 30) * 0.005)
-        : 0.05; // 5% default when age not provided
-      const riskFactor = 1.0 + coverageLoading + ageLoading;
-      const annualPremium = Math.round(basePremium * riskFactor * 100) / 100;
 
+      // 2026-11-30 (W5-A item 1): REMOVED the hardcoded
+      // minPremium × (1 + coverageRatio×0.15 + ageLoading) formula — it was
+      // never a filed rate (underwriting-audit §1.2.2; the same anti-
+      // pattern W3-B removed from runUnderwritingCheck). Pricing is now
+      // canonical (W5-A item 2 routing rule, server/lib/pricingRouter.ts):
+      //   1. actuary-managed line → actuary engine ONLY (a refusal/refers
+      //      becomes a referral — NEVER a legacy fallback for a managed
+      //      line);
+      //   2. otherwise → filed rating tables (resolveRating, itself
+      //      fail-closed on no active table);
+      //   3. neither → durable REFERRAL to manual pricing (honest error,
+      //      no fabricated premium).
       const quoteRef = `QT-${Date.now()}-${input.customerId}`;
+      const age = typeof input.additionalData?.age === "number" ? Number(input.additionalData.age) : undefined;
+
+      let annualPremium: number;
+      let pricingProvenance: Record<string, unknown>;
+      try {
+        const actuaryPriced = await priceViaActuaryIfManaged({
+          db,
+          coverageType: p.coverageType,
+          sumInsured: input.coverageAmount,
+          quoteRef,
+          age,
+        });
+        if (actuaryPriced) {
+          annualPremium = actuaryPriced.premiumNaira;
+          pricingProvenance = {
+            engine: "actuary",
+            productLine: actuaryLineForCoverageType(p.coverageType),
+            rateVersion: actuaryPriced.rateVersion,
+          };
+        } else {
+          const rating = await resolveRating(db, {
+            productCode: p.productCode ?? undefined,
+            coverageClass: p.coverageType ?? undefined,
+            sumInsured: input.coverageAmount,
+            age,
+          });
+          annualPremium = rating.totalPayable;
+          pricingProvenance = { engine: "rating_tables", tableId: rating.tableId, version: rating.version };
+        }
+      } catch (err) {
+        if (err instanceof RatingUnavailableError || (err instanceof TRPCError && err.code === "PRECONDITION_FAILED")) {
+          // Durable referral (manual pricing) — mirrors the journey-activities
+          // no-filed-rate referral discipline; the quote row is NOT created.
+          await db.insert(underwritingApplications).values({
+            applicationRef: `UW-REF-${quoteRef}`,
+            customerId: input.customerId,
+            productId: input.productId,
+            sumInsured: String(input.coverageAmount),
+            status: "referred",
+            riskCategory: "referred",
+            conditions: [`getQuote pricing referral: ${err instanceof Error ? err.message : String(err)}`],
+            decisionAt: new Date(),
+          });
+          throw err instanceof TRPCError
+            ? err
+            : new TRPCError({ code: "PRECONDITION_FAILED", message: (err as Error).message });
+        }
+        throw err;
+      }
       const validUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
       // L-wave (L-P-4, 2026-09-19): the quote is PERSISTED (policy_quotes,
@@ -300,7 +356,7 @@ export const insuranceWorkflowsRouter = router({
         totalPayable: String(annualPremium),
         status: "pending",
         validUntil,
-        metadata: { quoteRef, source: "insuranceWorkflows.getQuote" },
+        metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
       }).returning();
 
       await emitFluvioEvent(db, "policy-events", {
@@ -391,6 +447,69 @@ export const insuranceWorkflowsRouter = router({
         });
       }
 
+      // 2026-11-30 (W5-A item 1c): UNDERWRITING GATE. Previously bindPolicy
+      // converted ANY pending quote with no underwriting whatsoever
+      // (underwriting-audit §1.2.1 — the parallel unguarded bind path).
+      // Now, fail-closed:
+      //   • an approved underwriting_applications row for (customer,
+      //     product) satisfies the gate (journey UW, assessRisk, or the
+      //     inline check below all persist one);
+      //   • with NO approval and SI above the auto-bind authority cap, the
+      //     bind REFERS — an inline auto-check is not authority for
+      //     high-SI business (underwriter review required);
+      //   • otherwise the canonical runUnderwritingCheck runs inline (it
+      //     persists its own durable approved/declined/referred row);
+      //   • not approved → PRECONDITION_FAILED; no UW, no bind.
+      const BIND_AUTO_UW_AUTHORITY_CAP_NGN = 50_000_000; // platform high-SI threshold (journey-activities conditions convention)
+      const bindProductId = quote.productId ?? input.productId;
+      const [uwApproval] = await db
+        .select({ id: underwritingApplications.id })
+        .from(underwritingApplications)
+        .where(
+          and(
+            eq(underwritingApplications.customerId, input.customerId),
+            eq(underwritingApplications.productId, bindProductId),
+            eq(underwritingApplications.status, "approved")
+          )
+        )
+        .limit(1);
+      if (!uwApproval) {
+        if (quoteSumInsured > BIND_AUTO_UW_AUTHORITY_CAP_NGN) {
+          await db.insert(underwritingApplications).values({
+            applicationRef: `UW-REF-BIND-${input.quoteRef}`,
+            customerId: input.customerId,
+            productId: bindProductId,
+            sumInsured: String(quoteSumInsured),
+            status: "referred",
+            riskCategory: "referred",
+            conditions: [
+              `bindPolicy authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()} auto-bind cap — underwriter review required`,
+            ],
+            decisionAt: new Date(),
+          });
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              `UNDERWRITING_AUTHORITY: sum insured exceeds the auto-bind authority cap ` +
+              `(₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()}). This application is referred to an underwriter.`,
+          });
+        }
+        const uw = await runUnderwritingCheck({
+          customerId: input.customerId,
+          productId: bindProductId,
+          sumInsured: quoteSumInsured,
+        });
+        if (!uw.approved) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              `UNDERWRITING_REQUIRED: this quote cannot bind without an approved underwriting decision ` +
+              `(decision: ${uw.riskCategory}${uw.declineReason ? ` — ${uw.declineReason}` : ""}). ` +
+              `The application has been recorded for underwriting review.`,
+          });
+        }
+      }
+
       // brokerId derives from the caller's OWN active broker record (never
       // caller-supplied); agentId from the quote.
       const [callerBroker] = ctx.user?.id != null
@@ -418,14 +537,31 @@ export const insuranceWorkflowsRouter = router({
       const endDate = new Date(startDate);
       endDate.setFullYear(endDate.getFullYear() + 1);
 
+      // 2026-11-30 (W5-A item 1b): coverageType was hardcoded "life" for
+      // EVERY bound policy (underwriting-audit §1.2.3 — corrupted LoB
+      // analytics and any coverage-type-keyed rating downstream). It now
+      // comes from the product row; a missing product fails closed (a
+      // policy never silently binds with the wrong coverage type).
+      const [bindProduct] = await db
+        .select({ coverageType: insuranceProducts.coverageType })
+        .from(insuranceProducts)
+        .where(eq(insuranceProducts.id, bindProductId))
+        .limit(1);
+      if (!bindProduct) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Quote '${input.quoteRef}' references product ${bindProductId} which no longer exists — refusing to bind`,
+        });
+      }
+
       const policyValues = (policyNumber: string) => ({
         policyNumber,
-        productId: quote.productId ?? input.productId,
+        productId: bindProductId,
         customerId: input.customerId,
         agentId: derivedAgentId,
         brokerId: derivedBrokerId,
         status: "bound" as const,
-        coverageType: "life" as const,
+        coverageType: bindProduct.coverageType,
         sumInsured: String(quoteSumInsured),
         annualPremium: String(quotePremium),
         startDate,

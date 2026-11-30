@@ -7076,10 +7076,18 @@ export const actAssumptionScopeEnum = pgEnum("act_assumption_scope", [
 ]);
 
 // Reserve-run methods (design §4.b).
+// 2026-11-30 (W5-A fix1, R1): extended to all 7 methods the Python engine
+// persists — matches drizzle/0101_w5a_actuary_fixes.sql (enum ALTER) and
+// server/routers/actuary.ts reserveMethodSchema. The schema declaration had
+// drifted to 3 while the read surface accepted 7 (TS2769 at actuary.ts:190).
 export const actReserveMethodEnum = pgEnum("act_reserve_method", [
   "chainladder",
   "bf",
   "mack",
+  "bootstrap_odp",
+  "cape_cod",
+  "clark",
+  "pcdm",
 ]);
 
 // Shared run lifecycle: approveRun flips completed → approved (design §7.2).

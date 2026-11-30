@@ -79,7 +79,12 @@ const rateQuoteInput = z.object({
   quoteRef: z.string().min(1).max(64).optional(),
 });
 
-const reserveMethodSchema = z.enum(["chainladder", "bf", "mack"]);
+// 2026-11-30 (W5-A item 3): all 7 methods the Python engine can persist
+// (enum extended in drizzle/0101_w5a_actuary_fixes.sql) — the read surface
+// was restricted to 3, making 4 persisted methods unreadable.
+const reserveMethodSchema = z.enum([
+  "chainladder", "bf", "mack", "bootstrap_odp", "cape_cod", "clark", "pcdm",
+]);
 
 /** Map adapter failures onto tRPC codes — outage/refusal is always loud. */
 function mapAdapterError(e: unknown): never {
