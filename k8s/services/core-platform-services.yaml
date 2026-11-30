@@ -1350,3 +1350,80 @@ data:
         export_addr:
           ip: "0.0.0.0"
           port: 9091
+---
+# 2026-11-30 (W4-B item 1): ledger-gateway — Go autobatching TigerBeetle
+# gateway. The platform routes through it ONLY when TB_GATEWAY_URL is set
+# on the API pods (server/tbClient.ts, default unchanged). The image is
+# built from ledger-gateway/Dockerfile (CI publish step ticketed — wire
+# ghcr.io/munisp/ledger-gateway tags there); tigerbeetle-go v0.17 needs a
+# TB >= 0.17 cluster (see docker-compose.yml dated note).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledger-gateway
+  namespace: insurance-platform
+  labels:
+    app: ledger-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ledger-gateway
+  template:
+    metadata:
+      labels:
+        app: ledger-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3101"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: ledger-gateway
+          image: ghcr.io/munisp/ledger-gateway:0.1.0
+          ports:
+            - containerPort: 3101
+              name: http
+          env:
+            - name: TB_ADDRESSES
+              value: "tigerbeetle.insurance-platform:3000"
+            - name: TB_CLUSTER_ID
+              value: "0"
+            - name: PORT
+              value: "3101"
+            - name: GATEWAY_MAX_BATCH
+              value: "1024"
+            - name: GATEWAY_LINGER_MS
+              value: "2"
+            # SHARD_MAP_JSON: unset = single-shard (docs/tb-sharding.md)
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+      terminationGracePeriodSeconds: 45
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledger-gateway
+  namespace: insurance-platform
+  labels:
+    app: ledger-gateway
+spec:
+  selector:
+    app: ledger-gateway
+  ports:
+    - name: http
+      port: 3101
+      targetPort: http
