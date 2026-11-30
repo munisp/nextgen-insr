@@ -70,6 +70,8 @@ export interface FraudDetectionResult {
     throttle: boolean;
   };
   explanation: string[];
+  /** @deprecated 2026-11-30 (W2-E): python-ml-engine sidecar decommissioned;
+   *  retained optional for shape compatibility; never populated. */
   mlSidecarResult?: Record<string, unknown>;
   timestamp: Date;
 }
@@ -381,7 +383,9 @@ export async function detectFraud(
     signals,
     decisions,
     explanation,
-    mlSidecarResult,
+    // 2026-11-30 (W2-E cifix1): mlSidecarResult shorthand removed with the
+    // decommissioned sidecar — the field stays optional-deprecated on the
+    // type (zero consumers repo-wide) and is never populated.
     timestamp: new Date(),
   };
 
