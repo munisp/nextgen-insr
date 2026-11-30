@@ -69,7 +69,8 @@ export async function agentHasVerificationEvidence(
     .select({ id: kycSessions.id })
     .from(kycSessions)
     .where(
-      and(eq(kycSessions.agentId, agentPk), eq(kycSessions.status, "approved"))
+      // 2026-12-01 (W7-A): canonical status (was "approved") — see server/lib/kycSessionStatus.ts
+      and(eq(kycSessions.agentId, agentPk), eq(kycSessions.status, "verified"))
     )
     .limit(1);
   if (kyc) return { ok: true, evidence: `kyc_approved:${kyc.id}` };

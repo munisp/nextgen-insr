@@ -71,7 +71,10 @@ async function fetchWithTimeout(
 
 // Go microservice configs
 const goServices: Record<string, { port: number; healthPath: string }> = {
-  "kyb-engine": { port: 8130, healthPath: "/health" },
+  // 2026-12-01 (W7-A, fix1): was phantom "kyb-engine" :8130 — no such
+  // service exists; staging compose maps 8130 to security-operations, so
+  // this probe could FALSE-GREEN. Real KYB/KYC service = enhanced-kyc-kyb.
+  "enhanced-kyc-kyb": { port: 8121, healthPath: "/health" },
   "mojaloop-connector": { port: 8140, healthPath: "/health" },
   "offline-queue": { port: 8160, healthPath: "/health" },
 };
@@ -112,7 +115,8 @@ export const goServiceBridgeRouter = router({
         const services = registry
           ? JSON.parse(String(registry.value))
           : [
-              { name: "kyb-engine", port: 8130, status: "running" },
+              // 2026-12-01 (W7-A, fix1): real service (was phantom :8130).
+              { name: "enhanced-kyc-kyb", port: 8121, status: "running" },
               { name: "mojaloop-connector", port: 8140, status: "running" },
               { name: "offline-queue", port: 8160, status: "running" },
             ];

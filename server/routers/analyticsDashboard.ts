@@ -214,7 +214,9 @@ export const analyticsDashboardRouter = router({
     const [kyc] = await db
       .select({
         total: count(),
-        approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} IN ('approved', 'completed') THEN 1 ELSE 0 END)`,
+        // 2026-12-01 (W7-A): canonical status (was IN ('approved','completed');
+        // legacy rows rewritten by drizzle/0105_w7a_kyb.sql.
+        approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} = 'verified' THEN 1 ELSE 0 END)`,
       })
       .from(kycSessions);
     const [settlement] = await db
@@ -283,9 +285,14 @@ export const analyticsDashboardRouter = router({
     const [totals] = await db
       .select({
         total: count(),
-        approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} IN ('approved', 'completed') THEN 1 ELSE 0 END)`,
+        // 2026-12-01 (W7-A): canonical status (was IN ('approved','completed');
+        // legacy rows rewritten by drizzle/0105_w7a_kyb.sql.
+        approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} = 'verified' THEN 1 ELSE 0 END)`,
         rejected: sql<number>`SUM(CASE WHEN ${kycSessions.status} = 'rejected' THEN 1 ELSE 0 END)`,
-        pending: sql<number>`SUM(CASE WHEN ${kycSessions.status} NOT IN ('approved', 'completed', 'rejected') THEN 1 ELSE 0 END)`,
+        // 2026-12-01 (W7-A, fix1): canonical status — "pending" is everything
+        // that is neither verified nor rejected (was NOT IN
+        // ('approved','completed','rejected'), which mis-bucketed 'verified').
+        pending: sql<number>`SUM(CASE WHEN ${kycSessions.status} NOT IN ('verified', 'rejected') THEN 1 ELSE 0 END)`,
       })
       .from(kycSessions)
       .where(eq(kycSessions.type, "agent_onboarding"));
@@ -481,7 +488,9 @@ export const analyticsDashboardRouter = router({
         .select({
           day: sql<string>`date_trunc('day', ${kycSessions.createdAt})::text`,
           total: count(),
-          approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} IN ('approved', 'completed') THEN 1 ELSE 0 END)`,
+          // 2026-12-01 (W7-A): canonical status (was IN ('approved','completed');
+          // legacy rows rewritten by drizzle/0105_w7a_kyb.sql.
+          approved: sql<number>`SUM(CASE WHEN ${kycSessions.status} = 'verified' THEN 1 ELSE 0 END)`,
           rejected: sql<number>`SUM(CASE WHEN ${kycSessions.status} = 'rejected' THEN 1 ELSE 0 END)`,
         })
         .from(kycSessions)

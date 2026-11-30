@@ -547,8 +547,11 @@ export const kycRouter = router({
         }
 
         // Determine final session status
+        // 2026-12-01 (W7-A): canonical status machine — the terminal success
+        // status is "verified" (was "completed"; see server/lib/kycSessionStatus.ts
+        // and migration drizzle/0105_w7a_kyb.sql).
         const finalStatus =
-          docPassed && session.livenessPassed ? "completed" : newStatus;
+          docPassed && session.livenessPassed ? "verified" : newStatus;
 
         await db
           .update(kycSessions)
@@ -666,8 +669,12 @@ export const kycRouter = router({
             "liveness_failed",
             "document_passed",
             "document_failed",
-            "completed",
+            // 2026-12-01 (W7-A): canonical enum (was "completed"); manual_review
+            // and expired added — see server/lib/kycSessionStatus.ts.
+            "verified",
             "rejected",
+            "manual_review",
+            "expired",
           ])
           .optional(),
       })

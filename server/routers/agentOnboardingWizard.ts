@@ -36,7 +36,8 @@ export const agentOnboardingWizardRouter = router({
           .where(
             and(
               eq(kycSessions.agentId, input.agentId),
-              eq(kycSessions.status, "completed")
+              // 2026-12-01 (W7-A): canonical status (was "completed") — see server/lib/kycSessionStatus.ts
+              eq(kycSessions.status, "verified")
             )
           )
           .limit(100);

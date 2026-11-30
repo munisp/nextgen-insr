@@ -1,81 +1,141 @@
 /**
- * KYB (Know Your Business) Router
- * tRPC procedures bridging Insurance Portal to the Go KYB Engine, Rust Risk Engine,
- * and Python Analytics services.
+ * KYB (Know Your Business) Router — repointed 2026-12-01 (W7-A).
  *
- * Integrations: Kafka, Dapr, Temporal, PostgreSQL, Keycloak, Permify, Redis,
- *               Mojaloop, OpenSearch, APISIX, TigerBeetle, Fluvio, Lakehouse
+ * BEFORE: every procedure proxied to three PHANTOM services — a "Go KYB
+ * engine" on :8130, a "Rust risk engine" on :8131 and a "Python analytics"
+ * service on :8132 — none of which exist anywhere in this repo (verified by
+ * filesystem + port grep; helm maps 8130/8131 to unrelated security
+ * services). Every mutation therefore failed with SERVICE_UNAVAILABLE at
+ * runtime, while the REAL KYB implementation (enhanced-kyc-kyb, Go, default
+ * port 8121 — CAC RC-number + TIN registry verification, director PEP
+ * screening, all fail-loud) sat orphaned with no TS caller.
+ *
+ * NOW:
+ *  - KYB submission/status/approval proxy to enhanced-kyc-kyb
+ *    (/api/v1/kyc/business, /api/v1/kyc/{customerId},
+ *    /api/v1/kyc/business/{customerId}/approve|reject) using the SAME
+ *    ENHANCED_KYC_URL / ENHANCED_KYC_API_KEY configuration and fail-closed
+ *    discipline as journey-activities.ts / memberIdentity.ts. KYB_ENGINE_URL
+ *    is honoured as a legacy alias for the base URL only.
+ *  - PEP/sanctions screening runs through the in-repo
+ *    server/lib/complianceScreening.ts (external compliance API or local
+ *    OFAC SDN list) in STRICT mode — a screening outage fails closed
+ *    (SERVICE_UNAVAILABLE / pending), never a silent pass.
+ *  - approve/reject are compliance decisions: adminProcedure (role=admin +
+ *    Permify admin_access — the codebase's staff gate), full audit metadata,
+ *    and the Go service enforces the state machine fail-closed (only
+ *    under_review → verified/rejected; pending/submitted ≠ approvable).
+ *
+ * REMOVED procedures (no real backend exists — an honest removal, not a
+ * silent 503; no client callers exist, verified 2026-12-01):
+ *  - listVerifications, uploadDocument, screenUBOs, assessRisk
+ *    (phantom "Go KYB engine" :8130 endpoints)
+ *  - screenAML                          (phantom "Rust risk engine" :8131)
+ *  - detectFraud, complianceReport, analyticsDashboard, lakehouseETL
+ *    (phantom "Python analytics" :8132)
+ * Director PEP screening now happens INSIDE enhanced-kyc-kyb at submission
+ * (fail-loud), UBO sanctions/PEP screening happens in startVerification
+ * below, and the submission response carries the service-computed
+ * risk_level.
  *
  * Procedures:
  *  kyb.startVerification     — initiate KYB verification for a business
- *  kyb.getVerification       — get verification status by ID
- *  kyb.listVerifications     — list all KYB verifications (admin)
- *  kyb.uploadDocument        — upload a business document for verification
- *  kyb.screenUBOs            — trigger UBO screening (PEP/sanctions)
- *  kyb.assessRisk            — trigger ML-based risk assessment
- *  kyb.approve               — approve a KYB verification
- *  kyb.reject                — reject a KYB verification
- *  kyb.detectFraud           — ML fraud detection via Python analytics
- *  kyb.complianceReport      — generate compliance report
- *  kyb.analyticsDashboard    — get analytics dashboard data
- *  kyb.screenPEP             — direct PEP screening via Rust engine
- *  kyb.screenSanctions       — direct sanctions screening via Rust engine
- *  kyb.screenAML             — AML/CFT screening via Rust engine
- *  kyb.lakehouseETL          — run Lakehouse ETL pipeline
+ *  kyb.getVerification       — get verification status by customer_id
+ *  kyb.approve               — compliance approval (admin-gated, audited)
+ *  kyb.reject                — compliance rejection with reason (admin-gated, audited)
+ *  kyb.screenPEP             — PEP screening via in-repo compliance screening
+ *  kyb.screenSanctions       — sanctions screening via in-repo compliance screening
+ *  kyb.healthCheck           — enhanced-kyc-kyb health
  */
 
 import { TRPCError } from "@trpc/server";
-import { eq, desc } from "drizzle-orm";
 import { z } from "zod";
 
-import { merchantKycDocs } from "../../drizzle/schema.js";
-import { logger } from '../_core/logger';
+import { logger } from "../_core/logger";
 import { router, protectedProcedure, adminProcedure } from "../_core/trpc.js";
-import { getDb, writeAuditLog } from "../db.js";
+import { writeAuditLog } from "../db.js";
+import {
+  screenIndividualStrict,
+  type ScreeningRequest,
+} from "../lib/complianceScreening.js";
 
+// ─── Service configuration (lazy, fail-closed) ──────────────────────────────
+// No fabricated default URL: an unconfigured KYB service is an honest
+// PRECONDITION_FAILED, identical discipline to the individual-KYC callers
+// (journey-activities.ts callEnhancedKycVerify).
 
-
-// ─── Service URLs ────────────────────────────────────────────────────────────
-
-const KYB_ENGINE_URL = process.env.KYB_ENGINE_URL || "http://localhost:8130";
-const KYB_RISK_ENGINE_URL =
-  process.env.KYB_RISK_ENGINE_URL || "http://localhost:8131";
-const KYB_ANALYTICS_URL =
-  process.env.KYB_ANALYTICS_URL || "http://localhost:8132";
-
-// ─── HTTP Helper ─────────────────────────────────────────────────────────────
-
-async function serviceCall<T = any>(
-  url: string,
-  method: "GET" | "POST" = "GET",
-  body?: any,
-  timeoutMs = 15000
-): Promise<T | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const opts: RequestInit = {
-      method,
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-    };
-    if (body && method === "POST") {
-      opts.body = JSON.stringify(body);
-    }
-    const res = await fetch(url, opts);
-    clearTimeout(timer);
-    if (!res.ok) {
-      logger.warn(`[KYB] ${method} ${url} returned ${res.status}`);
-      return null;
-    }
-    return (await res.json()) as T;
-  } catch (err) {
-    logger.warn(`[KYB] ${method} ${url} failed:: ` + String(err));
-    return null;
-  }
+function kybServiceConfig(): { baseUrl: string; apiKey: string } {
+  const baseUrl =
+    process.env.ENHANCED_KYC_URL ?? process.env.KYB_ENGINE_URL ?? "";
+  const apiKey = process.env.ENHANCED_KYC_API_KEY ?? "";
+  return { baseUrl, apiKey };
 }
 
-// ─── Zod Schemas ─────────────────────────────────────────────────────────────
+function requireKybServiceConfig(): { baseUrl: string; apiKey: string } {
+  const { baseUrl, apiKey } = kybServiceConfig();
+  if (!baseUrl || !apiKey) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "KYB verification service is not configured (ENHANCED_KYC_URL / ENHANCED_KYC_API_KEY) — KYB is unavailable (fail-closed)",
+    });
+  }
+  return { baseUrl, apiKey };
+}
+
+// ─── HTTP helper (typed failures — never a silent null) ─────────────────────
+
+async function callKybService<T = any>(
+  path: string,
+  opts: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number } = {}
+): Promise<T> {
+  const { baseUrl, apiKey } = requireKybServiceConfig();
+  const { method = "GET", body, timeoutMs = 15000 } = opts;
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    logger.warn(`[KYB] ${method} ${path} transport failure: ` + String(err));
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: "KYB service unreachable — please retry",
+    });
+  }
+  if (res.status === 404) {
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "KYB verification not found",
+    });
+  }
+  if (res.status === 409) {
+    const text = await res.text().catch(() => "");
+    throw new TRPCError({
+      code: "CONFLICT",
+      message:
+        text ||
+        "KYB record is not in a reviewable state — only under_review records can be decided",
+    });
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    logger.warn(`[KYB] ${method} ${path} returned ${res.status}: ${text}`);
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: `KYB service returned HTTP ${res.status}`,
+    });
+  }
+  return (await res.json()) as T;
+}
+
+// ─── Zod schemas ─────────────────────────────────────────────────────────────
 
 const businessTypeSchema = z.enum([
   "corporation",
@@ -107,6 +167,25 @@ const beneficialOwnerSchema = z.object({
   nin: z.string().optional(),
 });
 
+const businessDocumentSchema = z.object({
+  doc_type: z.enum([
+    "cac_certificate",
+    "tin_certificate",
+    "utility_bill",
+    "bank_statement",
+    "memart",
+    "board_resolution",
+    "id_card",
+    "passport",
+    "bvn_verification",
+    "scuml_certificate",
+    "cbn_license",
+  ]),
+  number: z.string().optional(),
+  issuer: z.string().optional(),
+  expiry: z.string().optional(),
+});
+
 // ─── Router ──────────────────────────────────────────────────────────────────
 
 export const kybRouter = router({
@@ -128,47 +207,122 @@ export const kybRouter = router({
         annual_revenue: z.number().nonnegative().optional(),
         employee_count: z.number().int().nonnegative().optional(),
         beneficial_owners: z.array(beneficialOwnerSchema).optional(),
+        documents: z.array(businessDocumentSchema).optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      try {
-        // Forward to Go KYB Engine
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verify`,
-          "POST",
-          input,
-          30000
-        );
-
-        if (!result) {
+      // 2026-12-01 (W7-A): sanctions/PEP screening of every beneficial owner
+      // BEFORE the submission is recorded — an unresolved hit blocks the
+      // submission and a screening outage fails closed (never silently pass).
+      const owners = input.beneficial_owners ?? [];
+      for (const owner of owners) {
+        const screeningReq: ScreeningRequest = {
+          fullName: `${owner.first_name} ${owner.last_name}`,
+          dateOfBirth: owner.date_of_birth,
+          nationality: owner.nationality,
+          idNumber: owner.bvn ?? owner.nin,
+        };
+        const outcome = await screenIndividualStrict(screeningReq);
+        if (outcome.status === "unavailable") {
           throw new TRPCError({
             code: "SERVICE_UNAVAILABLE",
-            message: "KYB Engine unavailable — please retry",
+            message:
+              "Sanctions/PEP screening is unavailable — KYB submission cannot proceed (fail-closed). Retry when the screening source recovers.",
           });
         }
-
-        await writeAuditLog({
-          agentId: 0,
-          action: "kyb_verification_started",
-          resource: "kyb_verification",
-          resourceId: result.id || "unknown",
-          status: "success",
-          metadata: {
-            agentCode: "system",
-            business_name: input.business_name,
-            business_type: input.business_type,
-          },
-        });
-
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
+        if (!outcome.result.passed) {
+          await writeAuditLog({
+            agentId: 0,
+            action: "kyb_ubo_screening_hit",
+            resource: "kyb_verification",
+            resourceId: input.business_name,
+            status: "failure",
+            metadata: {
+              agentCode: "system",
+              submittedByUserId: ctx.user.id,
+              uboName: screeningReq.fullName,
+              matchedList: outcome.result.matchedList ?? "unknown",
+              matchScore: outcome.result.matchScore,
+              referenceId: outcome.result.referenceId,
+            },
+          });
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "A beneficial owner matched a sanctions/PEP list — this KYB submission requires compliance review and cannot be completed self-service",
+          });
+        }
       }
+
+      // Map to the enhanced-kyc-kyb VerificationRequest shape. Directors are
+      // PEP-screened by the Go service at submission (fail-loud when the PEP
+      // provider is unconfigured).
+      const result = await callKybService<{
+        customer_id: string;
+        status: string;
+        cac_verified: boolean;
+        tin_verified: boolean;
+        directors_screened: number;
+        pep_screened: boolean;
+        risk_level: string;
+        expires_at: string;
+      }>(
+        "/api/v1/kyc/business",
+        {
+          method: "POST",
+          timeoutMs: 30000,
+          body: {
+            type: "business",
+            company_name: input.business_name,
+            rc_number: input.registration_number ?? "",
+            tin: input.tax_id ?? "",
+            industry: input.industry ?? "",
+            address: input.business_address
+              ? [
+                  input.business_address.street,
+                  input.business_address.city,
+                  input.business_address.state,
+                  input.business_address.country,
+                ]
+                  .filter(Boolean)
+                  .join(", ")
+              : "",
+            phone: input.phone ?? "",
+            email: input.email ?? "",
+            directors: owners.map(o => ({
+              name: `${o.first_name} ${o.last_name}`,
+              id_number: o.bvn ?? o.nin ?? "",
+              date_of_birth: o.date_of_birth ?? "",
+              nationality: o.nationality,
+            })),
+            documents: (input.documents ?? []).map(d => ({
+              doc_type: d.doc_type,
+              number: d.number ?? "",
+              issuer: d.issuer ?? "",
+              expiry: d.expiry ?? "",
+            })),
+          },
+        }
+      );
+
+      await writeAuditLog({
+        agentId: 0,
+        action: "kyb_verification_started",
+        resource: "kyb_verification",
+        resourceId: result.customer_id || "unknown",
+        status: "success",
+        metadata: {
+          agentCode: "system",
+          submittedByUserId: ctx.user.id,
+          business_name: input.business_name,
+          business_type: input.business_type,
+          uboCount: owners.length,
+        },
+      });
+
+      // pending ≠ approved: the record starts its life under_review and only
+      // a compliance decision (kyb.approve) can move it to verified.
+      return result;
     }),
 
   // ── Get Verification Status ────────────────────────────────────────────────
@@ -176,250 +330,83 @@ export const kybRouter = router({
   getVerification: protectedProcedure
     .input(z.object({ id: z.string() }))
     .query(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.id}`
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "NOT_FOUND",
-            message: "Verification not found",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
+      return callKybService(`/api/v1/kyc/${encodeURIComponent(input.id)}`);
     }),
 
-  // ── List Verifications (Admin) ─────────────────────────────────────────────
-
-  listVerifications: adminProcedure
-    .input(
-      z.object({
-        status: z.string().optional(),
-        limit: z.number().int().min(1).max(200).default(50),
-      })
-    )
-    .query(async ({ input }) => {
-      try {
-        const params = new URLSearchParams();
-        if (input.status) params.set("status", input.status);
-        params.set("limit", String(input.limit));
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications?${params}`
-        );
-        return result || { items: [], total: 0 };
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Upload Business Document ───────────────────────────────────────────────
-
-  uploadDocument: protectedProcedure
-    .input(
-      z.object({
-        verification_id: z.string(),
-        doc_type: z.enum([
-          "cac_certificate",
-          "tin_certificate",
-          "utility_bill",
-          "bank_statement",
-          "memart",
-          "board_resolution",
-          "id_card",
-          "passport",
-          "bvn_verification",
-          "scuml_certificate",
-          "cbn_license",
-        ]),
-        doc_url: z.string().url(),
-        doc_number: z.string().optional(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.verification_id}/documents`,
-          "POST",
-          {
-            doc_type: input.doc_type,
-            doc_url: input.doc_url,
-            doc_number: input.doc_number,
-          }
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Engine unavailable for document upload",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Screen UBOs (PEP + Sanctions) ──────────────────────────────────────────
-
-  screenUBOs: adminProcedure
-    .input(z.object({ verification_id: z.string() }))
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.verification_id}/screen-ubos`,
-          "POST",
-          {}
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Engine unavailable for UBO screening",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Risk Assessment (ML-based via Go→Rust) ─────────────────────────────────
-
-  assessRisk: adminProcedure
-    .input(z.object({ verification_id: z.string() }))
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.verification_id}/assess-risk`,
-          "POST",
-          {}
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB risk assessment unavailable",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Approve Verification ───────────────────────────────────────────────────
+  // ── Approve Verification (compliance decision) ─────────────────────────────
 
   approve: adminProcedure
     .input(
       z.object({
         verification_id: z.string(),
-        actor_id: z.string().default("admin"),
+        notes: z.string().optional(),
       })
     )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.verification_id}/approve`,
-          "POST",
-          { actor_id: input.actor_id }
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Engine unavailable for approval",
-          });
+    .mutation(async ({ input, ctx }) => {
+      const result = await callKybService(
+        `/api/v1/kyc/business/${encodeURIComponent(input.verification_id)}/approve`,
+        {
+          method: "POST",
+          body: {
+            actor_id: String(ctx.user.id),
+            reason: input.notes ?? "",
+          },
         }
+      );
 
-        await writeAuditLog({
-          agentId: 0,
-          metadata: { agentCode: "system" },
-          action: "kyb_verification_approved",
-          resource: "kyb_verification",
-          resourceId: input.verification_id,
-          status: "success",
-        });
+      await writeAuditLog({
+        agentId: 0,
+        action: "kyb_verification_approved",
+        resource: "kyb_verification",
+        resourceId: input.verification_id,
+        status: "success",
+        metadata: {
+          agentCode: "system",
+          approvedByUserId: ctx.user.id,
+          approvedByEmail: ctx.user.email ?? null,
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
+        },
+      });
 
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
+      return result;
     }),
 
-  // ── Reject Verification ────────────────────────────────────────────────────
+  // ── Reject Verification (compliance decision, reason required) ─────────────
 
   reject: adminProcedure
     .input(
       z.object({
         verification_id: z.string(),
-        actor_id: z.string().default("admin"),
         reason: z.string().min(5),
       })
     )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ENGINE_URL}/kyb/verifications/${input.verification_id}/reject`,
-          "POST",
-          { actor_id: input.actor_id, reason: input.reason }
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Engine unavailable for rejection",
-          });
+    .mutation(async ({ input, ctx }) => {
+      const result = await callKybService(
+        `/api/v1/kyc/business/${encodeURIComponent(input.verification_id)}/reject`,
+        {
+          method: "POST",
+          body: { actor_id: String(ctx.user.id), reason: input.reason },
         }
+      );
 
-        await writeAuditLog({
-          agentId: 0,
-          action: "kyb_verification_rejected",
-          resource: "kyb_verification",
-          resourceId: input.verification_id,
-          status: "success",
-          metadata: { agentCode: "system", reason: input.reason },
-        });
+      await writeAuditLog({
+        agentId: 0,
+        action: "kyb_verification_rejected",
+        resource: "kyb_verification",
+        resourceId: input.verification_id,
+        status: "success",
+        metadata: {
+          agentCode: "system",
+          rejectedByUserId: ctx.user.id,
+          rejectedByEmail: ctx.user.email ?? null,
+          reason: input.reason,
+        },
+      });
 
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
+      return result;
     }),
 
-  // ── Direct PEP Screening (Rust Engine) ─────────────────────────────────────
+  // ── PEP Screening (in-repo compliance screening, strict) ──────────────────
 
   screenPEP: adminProcedure
     .input(
@@ -433,30 +420,24 @@ export const kybRouter = router({
       })
     )
     .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_RISK_ENGINE_URL}/screen/pep`,
-          "POST",
-          input
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Risk Engine unavailable for PEP screening",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
+      const outcome = await screenIndividualStrict({
+        fullName: `${input.first_name} ${input.last_name}`,
+        dateOfBirth: input.date_of_birth,
+        nationality: input.nationality,
+        idNumber: input.bvn ?? input.nin,
+      });
+      if (outcome.status === "unavailable") {
         throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
+          code: "SERVICE_UNAVAILABLE",
           message:
-            error instanceof Error ? error.message : "Internal server error",
+            "PEP/sanctions screening is unavailable (fail-closed): " +
+            outcome.reason,
         });
       }
+      return outcome.result;
     }),
 
-  // ── Direct Sanctions Screening (Rust Engine) ───────────────────────────────
+  // ── Sanctions Screening (in-repo compliance screening, strict) ────────────
 
   screenSanctions: adminProcedure
     .input(
@@ -469,223 +450,49 @@ export const kybRouter = router({
       })
     )
     .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_RISK_ENGINE_URL}/screen/sanctions`,
-          "POST",
-          input
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Risk Engine unavailable for sanctions screening",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
+      const outcome = await screenIndividualStrict({
+        fullName: input.entity_name,
+        nationality: input.country,
+        idNumber: input.registration_number,
+      });
+      if (outcome.status === "unavailable") {
         throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
+          code: "SERVICE_UNAVAILABLE",
           message:
-            error instanceof Error ? error.message : "Internal server error",
+            "Sanctions screening is unavailable (fail-closed): " +
+            outcome.reason,
         });
       }
-    }),
-
-  // ── AML/CFT Screening (Rust Engine) ────────────────────────────────────────
-
-  screenAML: adminProcedure
-    .input(
-      z.object({
-        entity_name: z.string().min(1),
-        entity_type: z.enum(["individual", "business"]),
-        country: z.string().default("Nigeria"),
-        transaction_volume: z.number().optional(),
-        transaction_count: z.number().int().optional(),
-        counterparties: z.array(z.string()).optional(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_RISK_ENGINE_URL}/screen/aml`,
-          "POST",
-          input
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Risk Engine unavailable for AML screening",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── ML Fraud Detection (Python Analytics) ──────────────────────────────────
-
-  detectFraud: adminProcedure
-    .input(
-      z.object({
-        verification_id: z.string(),
-        business_name: z.string(),
-        business_type: z.string(),
-        registration_number: z.string().optional(),
-        tax_id: z.string().optional(),
-        country: z.string().default("Nigeria"),
-        industry: z.string().optional(),
-        annual_revenue: z.number().optional(),
-        employee_count: z.number().int().optional(),
-        ubo_count: z.number().int().optional(),
-        document_count: z.number().int().optional(),
-      })
-    )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ANALYTICS_URL}/fraud/detect`,
-          "POST",
-          input,
-          30000
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Analytics unavailable for fraud detection",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Compliance Report (Python Analytics) ───────────────────────────────────
-
-  complianceReport: adminProcedure
-    .input(
-      z.object({
-        report_type: z
-          .enum(["monthly", "quarterly", "annual"])
-          .default("monthly"),
-        start_date: z.string().optional(),
-        end_date: z.string().optional(),
-        include_details: z.boolean().default(true),
-      })
-    )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ANALYTICS_URL}/compliance/report`,
-          "POST",
-          input,
-          60000
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Analytics unavailable for compliance report",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
-    }),
-
-  // ── Analytics Dashboard (Python Analytics) ─────────────────────────────────
-
-  analyticsDashboard: adminProcedure.query(async () => {
-    const result = await serviceCall(
-      `${KYB_ANALYTICS_URL}/analytics/dashboard`
-    );
-    return (
-      result || {
-        total_verifications_analyzed: 0,
-        fraud_detections: 0,
-        anomalies_detected: 0,
-        compliance_reports_generated: 0,
-        score_distribution: {},
-        risk_level_distribution: {},
-        avg_fraud_score: 0,
-      }
-    );
-  }),
-
-  // ── Lakehouse ETL (Python Analytics) ───────────────────────────────────────
-
-  lakehouseETL: adminProcedure
-    .input(
-      z.object({
-        data_type: z.enum([
-          "kyb_verifications",
-          "compliance_reports",
-          "anomaly_detections",
-        ]),
-        batch_size: z.number().int().min(1).max(10000).default(100),
-        include_pii: z.boolean().default(false),
-      })
-    )
-    .mutation(async ({ input }) => {
-      try {
-        const result = await serviceCall(
-          `${KYB_ANALYTICS_URL}/etl/lakehouse`,
-          "POST",
-          input,
-          120000
-        );
-        if (!result) {
-          throw new TRPCError({
-            code: "SERVICE_UNAVAILABLE",
-            message: "KYB Analytics unavailable for Lakehouse ETL",
-          });
-        }
-        return result;
-      } catch (error) {
-        if (error instanceof TRPCError) throw error;
-        throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message:
-            error instanceof Error ? error.message : "Internal server error",
-        });
-      }
+      return outcome.result;
     }),
 
   // ── Service Health Check ───────────────────────────────────────────────────
 
   healthCheck: adminProcedure.query(async () => {
-    const [goHealth, rustHealth, pyHealth] = await Promise.all([
-      serviceCall(`${KYB_ENGINE_URL}/health`, "GET", undefined, 5000),
-      serviceCall(`${KYB_RISK_ENGINE_URL}/health`, "GET", undefined, 5000),
-      serviceCall(`${KYB_ANALYTICS_URL}/health`, "GET", undefined, 5000),
-    ]);
-    return {
-      kyb_engine: goHealth
-        ? { status: "healthy", ...goHealth }
-        : { status: "unavailable" },
-      kyb_risk_engine: rustHealth
-        ? { status: "healthy", ...rustHealth }
-        : { status: "unavailable" },
-      kyb_analytics: pyHealth
-        ? { status: "healthy", ...pyHealth }
-        : { status: "unavailable" },
-    };
+    const { baseUrl, apiKey } = kybServiceConfig();
+    if (!baseUrl || !apiKey) {
+      return {
+        kyb_service: {
+          status: "unconfigured" as const,
+          detail:
+            "ENHANCED_KYC_URL / ENHANCED_KYC_API_KEY not set — KYB unavailable (fail-closed)",
+        },
+      };
+    }
+    try {
+      const res = await fetch(`${baseUrl}/health`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      return {
+        kyb_service: res.ok
+          ? { status: "healthy" as const, ...body }
+          : { status: "unavailable" as const, httpStatus: res.status },
+      };
+    } catch (err) {
+      return {
+        kyb_service: { status: "unavailable" as const, detail: String(err) },
+      };
+    }
   }),
 });

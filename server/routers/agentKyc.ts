@@ -40,7 +40,9 @@ export const agentKycRouter = router({
     return {
       totalSessions: Number(total.value),
       pending: byStatus["pending"] ?? 0,
-      approved: byStatus["approved"] ?? 0,
+      // 2026-12-01 (W7-A): canonical status — "approved" is now "verified"
+      // (server/lib/kycSessionStatus.ts; migration drizzle/0105_w7a_kyb.sql).
+      approved: byStatus["verified"] ?? 0,
       rejected: byStatus["rejected"] ?? 0,
     };
   }),
@@ -137,7 +139,8 @@ export const agentKycRouter = router({
           .where(eq(kycSessions.id, input.sessionId))
           .limit(1);
         if (!session) throw new TRPCError({ code: "NOT_FOUND" });
-        if (session.status === "approved") {
+        // 2026-12-01 (W7-A): canonical terminal success is "verified".
+        if (session.status === "verified") {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: "Session already approved",
@@ -177,7 +180,8 @@ export const agentKycRouter = router({
         const [updated] = await db
           .update(kycSessions)
           .set({
-            status: "approved",
+            // 2026-12-01 (W7-A): canonical status (was "approved").
+            status: "verified",
             reviewedBy: String(ctx.user?.id ?? "unknown"),
             reviewNote: input.reviewNotes ?? null,
             reviewedAt: new Date(),
@@ -231,7 +235,8 @@ export const agentKycRouter = router({
       let profiles = sessions.map(s => ({
         agentId: String(s.agentId ?? ""),
         agentName: null as string | null,
-        kycLevel: s.status === "approved" ? 2 : 0,
+        // 2026-12-01 (W7-A): canonical status (was "approved").
+        kycLevel: s.status === "verified" ? 2 : 0,
         overallStatus: s.status,
         riskScore: null as number | null, // no risk scorer attached
         documents: (docsByAgent.get(s.agentId ?? -1) ?? []).map(d => ({
@@ -272,7 +277,8 @@ export const agentKycRouter = router({
       return {
         agentId: input.agentId,
         agentName: null,
-        kycLevel: session.status === "approved" ? 2 : 0,
+        // 2026-12-01 (W7-A): canonical status (was "approved").
+        kycLevel: session.status === "verified" ? 2 : 0,
         overallStatus: session.status,
         riskScore: null,
         documents: docs.map(d => ({
@@ -417,7 +423,8 @@ export const agentKycRouter = router({
       byStatus[r.status] = Number(r.cnt);
     });
     const total = Number(totalSessions.value);
-    const approved = byStatus["approved"] ?? 0;
+    // 2026-12-01 (W7-A): canonical status (was "approved").
+    const approved = byStatus["verified"] ?? 0;
     const recentDocs = await db
       .select()
       .from(kycDocuments)

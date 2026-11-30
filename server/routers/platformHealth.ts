@@ -19,19 +19,17 @@ interface ServiceHealth {
 }
 
 const SERVICE_REGISTRY = [
+  // 2026-12-01 (W7-A, fix1): was phantom kyb-engine :8130 +
+  // kyb-risk-engine :8131 + kyb-analytics :8132 — none exist (staging
+  // compose maps 8130 to security-operations → FALSE-GREEN probe vector).
+  // Real KYB/KYC service = enhanced-kyc-kyb (:8121), same env contract as
+  // the tRPC kyb router. The risk-engine/analytics entries are REMOVED.
   {
-    name: "kyb-engine",
-    url: process.env.KYB_ENGINE_URL ?? "http://localhost:8130",
-    path: "/health",
-  },
-  {
-    name: "kyb-risk-engine",
-    url: process.env.KYB_RISK_ENGINE_URL ?? "http://localhost:8131",
-    path: "/health",
-  },
-  {
-    name: "kyb-analytics",
-    url: process.env.KYB_ANALYTICS_URL ?? "http://localhost:8132",
+    name: "enhanced-kyc-kyb",
+    url:
+      process.env.ENHANCED_KYC_URL ??
+      process.env.KYB_ENGINE_URL ??
+      "http://localhost:8121",
     path: "/health",
   },
   {

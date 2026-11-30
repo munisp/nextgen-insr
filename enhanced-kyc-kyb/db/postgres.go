@@ -22,6 +22,14 @@ type PostgresStore struct {
 	cfg *config.Config
 }
 
+// NewPostgresStoreFromDB wraps an EXISTING *gorm.DB in a PostgresStore.
+// 2026-12-01 (W7-A, fix1): added so tests can exercise the REAL store logic
+// (guarded transitions, audit writes) against a real in-memory database
+// instead of a mock — the dialect is supplied by the caller's gorm DB.
+func NewPostgresStoreFromDB(gormDB *gorm.DB, cfg *config.Config, log *zap.Logger) *PostgresStore {
+	return &PostgresStore{db: gormDB, log: log, cfg: cfg}
+}
+
 // NewPostgresStore initializes a connection pool and auto-migrates schemas.
 func NewPostgresStore(cfg *config.Config, log *zap.Logger) (*PostgresStore, error) {
 	db, err := gorm.Open(postgres.Open(cfg.DSN()), &gorm.Config{
@@ -106,6 +114,34 @@ func (s *PostgresStore) GetBusinessKYC(customerID string) (*models.BusinessKYC, 
 	}
 	s.db.Where("business_kyc_id = ?", kyc.ID).Find(&kyc.Documents)
 	return &kyc, nil
+}
+
+// ReviewBusinessKYC performs a GUARDED approve/reject transition on a
+// business KYC record (2026-12-01, W7-A — the KYB approval endpoint was
+// missing entirely; records sat in under_review forever).
+//
+// Fail-closed semantics:
+//   - The UPDATE carries `status = under_review` in its WHERE clause, so a
+//     record that is already verified/rejected/expired (or was never
+//     submitted) can NOT transition — pending/draft/submitted are not
+//     approvable either (only a fully-submitted under_review record is).
+//   - RowsAffected == 0 means the guard did not match; the caller maps
+//     that to 409 CONFLICT (never silently "approve" a non-reviewable
+//     record).
+func (s *PostgresStore) ReviewBusinessKYC(customerID string, newStatus models.KYCStatus, verificationDate time.Time, expiresAt time.Time) (bool, error) {
+	updates := map[string]interface{}{
+		"status":            newStatus,
+		"verification_date": verificationDate,
+		"expires_at":        expiresAt,
+		"updated_at":        time.Now(),
+	}
+	res := s.db.Model(&models.BusinessKYC{}).
+		Where("customer_id = ? AND status = ?", customerID, models.UnderReview).
+		Updates(updates)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 // --- NIN Verification ---

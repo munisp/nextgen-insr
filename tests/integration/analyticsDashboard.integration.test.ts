@@ -109,11 +109,14 @@ describe("analyticsDashboard (F-12 wave-5, B16, real PG)", () => {
     const caller = callerFor(adminUser);
     const db = (await getDb())!;
     const before = await caller.analyticsDashboard.agentOnboardingFunnel();
+    // 2026-12-01 (W7-A, fix1): canonical kyc_sessions status (was
+    // "approved") — the funnel aggregate now counts status='verified'
+    // (server/lib/kycSessionStatus.ts; response field name unchanged).
     await db.insert(kycSessions).values({
       agentId: agentPk,
       sessionRef: "W5-KYC-SESS-1",
       type: "agent_onboarding",
-      status: "approved",
+      status: "verified",
     });
     await db.insert(kycSessions).values({
       agentId: agentPk,

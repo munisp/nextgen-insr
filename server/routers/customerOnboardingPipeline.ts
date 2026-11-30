@@ -8,7 +8,7 @@ import { TRPCError } from "@trpc/server";
 import { sql, desc, eq, and, inArray } from "drizzle-orm";
 import { z } from "zod";
 
-import { users, kycSessions, customerOnboardingProgress } from "../../drizzle/schema";
+import { users, customers, kycSessions, customerOnboardingProgress } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb, writeAuditLog } from "../db";
 
@@ -146,45 +146,42 @@ export const customerOnboardingPipelineRouter = router({
           });
         }
 
-        // ── KYC Gate: Block advancement from kyc_submission → kyc_review
-        //    unless the customer has a completed KYC session ──────────────
-        if (
-          fromStage === "kyc_submission" &&
-          input.toStage === "kyc_review"
-        ) {
-          const [kycSession] = await db
-            .select()
-            .from(kycSessions)
-            .where(
-              and(
-                eq(kycSessions.agentId, numericUserId),
-                eq(kycSessions.status, "completed")
-              )
-            )
+        // ── KYC Gates (2026-12-01, W7-A rewrite) ─────────────────────────
+        // TWO defects fixed here:
+        //  1. Cross-domain ID bug: the old gates matched
+        //     `kycSessions.agentId = <users.id>` — the AGENT id space with a
+        //     USERS id. A member's KYC session is keyed by
+        //     `kycSessions.customerId` (customers row); the user→customer
+        //     binding is `customers.keycloakSub = String(users.id)`
+        //     (memberIdentity resolveSessionCustomer pattern).
+        //  2. Status machine: gates required "completed" while the member
+        //     path writes "verified" and the admin path wrote "approved".
+        //     Canonical terminal success is now "verified" (see
+        //     server/lib/kycSessionStatus.ts + drizzle/0105_w7a_kyb.sql).
+        // Fail-closed: no customer row or no verified session → blocked.
+        const needsVerifiedKyc =
+          (fromStage === "kyc_submission" && input.toStage === "kyc_review") ||
+          (fromStage === "kyc_review" && input.toStage === "account_setup");
+        if (needsVerifiedKyc) {
+          const [customer] = await db
+            .select({ id: customers.id })
+            .from(customers)
+            .where(eq(customers.keycloakSub, String(numericUserId)))
             .limit(1);
-
-          if (!kycSession) {
+          if (!customer) {
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
               message:
-                "KYC must be completed before advancing to review. Please submit all required documents and pass liveness verification.",
+                "No customer profile is linked to this user — KYC cannot be evaluated (fail-closed).",
             });
           }
-        }
-
-        // ── KYC Review Gate: Block advancement from kyc_review → account_setup
-        //    unless KYC review is approved (session status is still completed) ──
-        if (
-          fromStage === "kyc_review" &&
-          input.toStage === "account_setup"
-        ) {
           const [kycSession] = await db
-            .select()
+            .select({ id: kycSessions.id })
             .from(kycSessions)
             .where(
               and(
-                eq(kycSessions.agentId, numericUserId),
-                eq(kycSessions.status, "completed")
+                eq(kycSessions.customerId, customer.id),
+                eq(kycSessions.status, "verified")
               )
             )
             .limit(1);
@@ -193,7 +190,9 @@ export const customerOnboardingPipelineRouter = router({
             throw new TRPCError({
               code: "PRECONDITION_FAILED",
               message:
-                "KYC review must be approved before proceeding to account setup.",
+                fromStage === "kyc_submission"
+                  ? "KYC must be verified before advancing to review. Please submit all required documents and complete identity verification."
+                  : "KYC review must be verified before proceeding to account setup.",
             });
           }
         }

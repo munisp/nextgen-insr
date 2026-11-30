@@ -71,6 +71,7 @@ import {
 } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { screenIndividualStrict } from "../lib/complianceScreening";
 import { encryptPii } from "../lib/piiCrypto";
 import {
   isLockedOut,
@@ -725,18 +726,60 @@ export const memberIdentityRouter = router({
         };
       }
 
+      // 2026-12-01 (W7-A): sanctions/PEP screening is part of the onboarding
+      // path (audit P0 #5 — previously it only fired on transactions). An
+      // identity the provider adjudicated as genuine can still be a listed
+      // person, so verification alone is not sufficient to complete KYC:
+      //   - unresolved hit      → session goes to "manual_review" (canonical
+      //                           status, server/lib/kycSessionStatus.ts) —
+      //                           onboarding CANNOT complete on this session;
+      //   - screening unavailable → session honestly stays "pending" and the
+      //                           response says so — never a silent pass.
+      let screeningHold: "none" | "manual_review" | "unavailable" = "none";
+      let screeningDetail: string | null = null;
+      if (result.verified === true) {
+        const screening = await screenIndividualStrict({
+          fullName,
+          idNumber: input.docNumber,
+        });
+        if (screening.status === "unavailable") {
+          screeningHold = "unavailable";
+          screeningDetail = screening.reason;
+        } else if (!screening.result.passed) {
+          screeningHold = "manual_review";
+          screeningDetail = `Sanctions/PEP screening hit (${screening.result.matchedList ?? "unknown list"}, score ${screening.result.matchScore}, ref ${screening.result.referenceId}) — routed to compliance review`;
+        }
+      }
+      if (screeningHold === "unavailable") {
+        return {
+          sessionId: session.id,
+          status: "pending" as const,
+          verified: false,
+          serviceOutcome: "unavailable" as const,
+          message: `Identity verified, but sanctions/PEP screening could not run (${screeningDetail}). Your submission is pending and will be completed when screening recovers.`,
+        };
+      }
+
       // Status transitions ONLY from the service's real adjudication, via a
       // guarded conditional UPDATE (verifyPremiumPayment pattern) so a
       // concurrent reviewer action is never clobbered.
-      const verified = result.verified === true;
-      const nextStatus = verified ? "verified" : "rejected";
+      const verified = result.verified === true && screeningHold === "none";
+      const nextStatus =
+        screeningHold === "manual_review"
+          ? "manual_review"
+          : verified
+            ? "verified"
+            : "rejected";
       const [updated] = await d
         .update(kycSessions)
         .set({
           status: nextStatus,
-          rejectionReason: verified
-            ? null
-            : `Identity verification adjudicated "${result.status ?? "failed"}" by the verification service`,
+          rejectionReason:
+            screeningHold === "manual_review"
+              ? screeningDetail
+              : verified
+                ? null
+                : `Identity verification adjudicated "${result.status ?? "failed"}" by the verification service`,
           reviewedAt: new Date(),
           updatedAt: new Date(),
         })
@@ -756,9 +799,12 @@ export const memberIdentityRouter = router({
         verified,
         serviceOutcome: "adjudicated" as const,
         serviceStatus: result.status ?? null,
-        message: verified
-          ? "Identity verified by the verification service."
-          : `Identity verification adjudicated "${result.status ?? "failed"}" — not verified.`,
+        message:
+          screeningHold === "manual_review"
+            ? "Identity verified, but sanctions/PEP screening requires compliance review — your submission is under manual review."
+            : verified
+              ? "Identity verified by the verification service."
+              : `Identity verification adjudicated "${result.status ?? "failed"}" — not verified.`,
       };
     }),
 

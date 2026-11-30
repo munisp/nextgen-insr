@@ -296,6 +296,72 @@ export async function screenIndividual(
   return localResult;
 }
 
+// ── Strict onboarding screening (2026-12-01, W7-A) ───────────────────────────
+//
+// screenIndividual() above NEVER reports "I could not screen": when the
+// external API is unconfigured/unreachable it silently falls back to the
+// local OFAC SDN list, and when that list has never been fetched it silently
+// passes everyone (empty list ⇒ every name is a non-match). That is
+// acceptable for transaction monitoring telemetry but NOT for onboarding,
+// where "service down" must pend the application, never wave it through.
+//
+// screenIndividualStrict makes the distinction explicit: callers get
+// "completed" (a real screening source actually ran) or "unavailable"
+// (no configured/external source answered AND the local SDN list is empty),
+// and must fail closed on "unavailable".
+
+export type StrictScreeningOutcome =
+  | { status: "completed"; result: ScreeningResult }
+  | { status: "unavailable"; reason: string };
+
+export async function screenIndividualStrict(
+  request: ScreeningRequest
+): Promise<StrictScreeningOutcome> {
+  // A configured external compliance API is the primary source. Only a
+  // REAL response counts — transport/HTTP failures fall through to the
+  // local list (still a real screening source when populated).
+  const externalConfigured = Boolean(COMPLIANCE_API_URL && COMPLIANCE_API_KEY);
+  if (externalConfigured) {
+    const externalResult = await screenViaExternalApi(request);
+    if (externalResult) {
+      logger.info(
+        {
+          name: request.fullName,
+          passed: externalResult.passed,
+          source: "external_api",
+          mode: "strict",
+        },
+        "Compliance screening complete"
+      );
+      return { status: "completed", result: externalResult };
+    }
+  }
+
+  // Local OFAC SDN fallback — but ONLY when the list is actually populated.
+  // refreshSdnList() is a no-op when a fresh list is already cached.
+  await refreshSdnList();
+  if (sdnNames.size === 0) {
+    return {
+      status: "unavailable",
+      reason: externalConfigured
+        ? "external compliance API failed and the local OFAC SDN list could not be loaded"
+        : "no external compliance API configured (COMPLIANCE_API_URL/COMPLIANCE_API_KEY) and the local OFAC SDN list could not be loaded",
+    };
+  }
+
+  const localResult = await screenLocalSdn(request);
+  logger.info(
+    {
+      name: request.fullName,
+      passed: localResult.passed,
+      source: "local_sdn",
+      mode: "strict",
+    },
+    "Compliance screening complete"
+  );
+  return { status: "completed", result: localResult };
+}
+
 /**
  * Screen a transaction for compliance (combines individual screening
  * with transaction-level checks like amount thresholds).
