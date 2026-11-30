@@ -1,0 +1,207 @@
+{
+ "tableCode": "WHO-NGA-NQX-2023",
+ "country": "Nigeria",
+ "year": 2023,
+ "kind": "abridged population life table nqx (probability of dying between ages x and x+n)",
+ "provenance": {
+  "publisher": "World Health Organization, Global Health Observatory",
+  "indicatorCode": "LIFE_0000000030",
+  "indicatorName": "nqx - probability of dying between ages x and x+n",
+  "api": "https://ghoapi.azureedge.net/api/LIFE_0000000030?$filter=SpatialDim eq 'NGA' and TimeDim eq 2023",
+  "retrievedOn": "2026-11-30",
+  "retrievedBy": "W5-D actuary depth wave",
+  "notes": "Population mortality (all causes), NOT assured-lives/insured mortality. Published WHO estimates; see module docstring for the graduation method and the honest-labelling posture."
+ },
+ "bands": [
+  {
+   "ageStart": 0,
+   "ageEndExclusive": 1,
+   "whoAgeGroup": "AGEGROUP_YEARS00-01",
+   "nqx": {
+    "both": 0.069803834,
+    "male": 0.075926021,
+    "female": 0.063435387
+   }
+  },
+  {
+   "ageStart": 1,
+   "ageEndExclusive": 5,
+   "whoAgeGroup": "AGEGROUP_YEARS01-04",
+   "nqx": {
+    "both": 0.050058401,
+    "male": 0.049942257,
+    "female": 0.050177246
+   }
+  },
+  {
+   "ageStart": 5,
+   "ageEndExclusive": 10,
+   "whoAgeGroup": "AGEGROUP_YEARS05-09",
+   "nqx": {
+    "both": 0.013559615,
+    "male": 0.01448818,
+    "female": 0.01260408
+   }
+  },
+  {
+   "ageStart": 10,
+   "ageEndExclusive": 15,
+   "whoAgeGroup": "AGEGROUP_YEARS10-14",
+   "nqx": {
+    "both": 0.008895868,
+    "male": 0.009253408,
+    "female": 0.008525701
+   }
+  },
+  {
+   "ageStart": 15,
+   "ageEndExclusive": 20,
+   "whoAgeGroup": "AGEGROUP_YEARS15-19",
+   "nqx": {
+    "both": 0.005930369,
+    "male": 0.006656079,
+    "female": 0.005176308
+   }
+  },
+  {
+   "ageStart": 20,
+   "ageEndExclusive": 25,
+   "whoAgeGroup": "AGEGROUP_YEARS20-24",
+   "nqx": {
+    "both": 0.007110094,
+    "male": 0.008136865,
+    "female": 0.006044367
+   }
+  },
+  {
+   "ageStart": 25,
+   "ageEndExclusive": 30,
+   "whoAgeGroup": "AGEGROUP_YEARS25-29",
+   "nqx": {
+    "both": 0.007910585,
+    "male": 0.009268101,
+    "female": 0.006504795
+   }
+  },
+  {
+   "ageStart": 30,
+   "ageEndExclusive": 35,
+   "whoAgeGroup": "AGEGROUP_YEARS30-34",
+   "nqx": {
+    "both": 0.01002743,
+    "male": 0.011731228,
+    "female": 0.008270071
+   }
+  },
+  {
+   "ageStart": 35,
+   "ageEndExclusive": 40,
+   "whoAgeGroup": "AGEGROUP_YEARS35-39",
+   "nqx": {
+    "both": 0.013224529,
+    "male": 0.015643151,
+    "female": 0.010741914
+   }
+  },
+  {
+   "ageStart": 40,
+   "ageEndExclusive": 45,
+   "whoAgeGroup": "AGEGROUP_YEARS40-44",
+   "nqx": {
+    "both": 0.017206886,
+    "male": 0.020531316,
+    "female": 0.013793499
+   }
+  },
+  {
+   "ageStart": 45,
+   "ageEndExclusive": 50,
+   "whoAgeGroup": "AGEGROUP_YEARS45-49",
+   "nqx": {
+    "both": 0.024825504,
+    "male": 0.02885569,
+    "female": 0.02071329
+   }
+  },
+  {
+   "ageStart": 50,
+   "ageEndExclusive": 55,
+   "whoAgeGroup": "AGEGROUP_YEARS50-54",
+   "nqx": {
+    "both": 0.036936226,
+    "male": 0.042066706,
+    "female": 0.031774448
+   }
+  },
+  {
+   "ageStart": 55,
+   "ageEndExclusive": 60,
+   "whoAgeGroup": "AGEGROUP_YEARS55-59",
+   "nqx": {
+    "both": 0.053338502,
+    "male": 0.059637413,
+    "female": 0.047137516
+   }
+  },
+  {
+   "ageStart": 60,
+   "ageEndExclusive": 65,
+   "whoAgeGroup": "AGEGROUP_YEARS60-64",
+   "nqx": {
+    "both": 0.088004647,
+    "male": 0.09855889,
+    "female": 0.077915048
+   }
+  },
+  {
+   "ageStart": 65,
+   "ageEndExclusive": 70,
+   "whoAgeGroup": "AGEGROUP_YEARS65-69",
+   "nqx": {
+    "both": 0.136394801,
+    "male": 0.147825531,
+    "female": 0.125773621
+   }
+  },
+  {
+   "ageStart": 70,
+   "ageEndExclusive": 75,
+   "whoAgeGroup": "AGEGROUP_YEARS70-74",
+   "nqx": {
+    "both": 0.217730445,
+    "male": 0.23269545,
+    "female": 0.204154266
+   }
+  },
+  {
+   "ageStart": 75,
+   "ageEndExclusive": 80,
+   "whoAgeGroup": "AGEGROUP_YEARS75-79",
+   "nqx": {
+    "both": 0.304187363,
+    "male": 0.322660003,
+    "female": 0.287041321
+   }
+  },
+  {
+   "ageStart": 80,
+   "ageEndExclusive": 85,
+   "whoAgeGroup": "AGEGROUP_YEARS80-84",
+   "nqx": {
+    "both": 0.48028753,
+    "male": 0.495794568,
+    "female": 0.466340288
+   }
+  },
+  {
+   "ageStart": 85,
+   "ageEndExclusive": null,
+   "whoAgeGroup": "AGEGROUP_YEARS85PLUS",
+   "nqx": {
+    "both": 1.0,
+    "male": 1.0,
+    "female": 1.0
+   }
+  }
+ ]
+}

@@ -1,0 +1,132 @@
+{
+ "receipt": "Hand-checkable GMM example generated 2026-11-30. Curve: ZeroBootstrap tenors (1,2,3,5y) at continuous zeros (0.10,0.11,0.12,0.125) - test fixture curve, not market data. Cash flows are the fixture below; BEL = sum(df(t)*(claims+expenses)) + acq - sum(df(t)*premiums); RA = 0.06*BEL_outflows; CSM floors at zero.",
+ "curve": {
+  "tenors": [
+   1.0,
+   2.0,
+   3.0,
+   5.0
+  ],
+  "zeros": [
+   0.1,
+   0.11,
+   0.12,
+   0.125
+  ]
+ },
+ "group": {
+  "premiums_in": [
+   1000.0,
+   1000.0,
+   1000.0,
+   1000.0,
+   1000.0
+  ],
+  "claims_out": [
+   600.0,
+   600.0,
+   600.0,
+   600.0,
+   600.0
+  ],
+  "expenses_out": [
+   100.0,
+   100.0,
+   100.0,
+   100.0,
+   100.0
+  ],
+  "coverage_units": [
+   100.0,
+   80.0,
+   60.0,
+   40.0,
+   20.0
+  ],
+  "acquisition_costs": 250.0
+ },
+ "margin_pct": 0.06,
+ "expected": {
+  "bel_outflows": 2735.973498155358,
+  "bel_inflows": 3551.3907116505115,
+  "bel": -815.4172134951536,
+  "ra": 164.15840988932146,
+  "csm_initial": 651.2588036058322,
+  "loss_component": 0.0,
+  "onerous": false,
+  "schedule": [
+   {
+    "year": 1.0,
+    "opening": 651.258804,
+    "interest_accreted": 68.493486,
+    "release": 239.91743,
+    "closing": 479.83486,
+    "coverage_unit_share": 0.3333333333
+   },
+   {
+    "year": 2.0,
+    "opening": 479.83486,
+    "interest_accreted": 55.794272,
+    "release": 214.251653,
+    "closing": 321.377479,
+    "coverage_unit_share": 0.4
+   },
+   {
+    "year": 3.0,
+    "opening": 321.377479,
+    "interest_accreted": 40.974617,
+    "release": 181.176048,
+    "closing": 181.176048,
+    "coverage_unit_share": 0.5
+   },
+   {
+    "year": 4.0,
+    "opening": 181.176048,
+    "interest_accreted": 23.738735,
+    "release": 136.609855,
+    "closing": 68.304928,
+    "coverage_unit_share": 0.6666666667
+   },
+   {
+    "year": 5.0,
+    "opening": 68.304928,
+    "interest_accreted": 9.094695,
+    "release": 77.399623,
+    "closing": 0.0,
+    "coverage_unit_share": 1.0
+   }
+  ]
+ },
+ "onerous_case": {
+  "expected": {
+   "bel": 432.9058575725044,
+   "ra": 83.69513246401752,
+   "csm_initial": 0.0,
+   "loss_component": 516.6009900365219,
+   "onerous": true
+  },
+  "group": {
+   "premiums_in": [
+    400.0,
+    400.0,
+    400.0
+   ],
+   "claims_out": [
+    500.0,
+    500.0,
+    500.0
+   ],
+   "expenses_out": [
+    80.0,
+    80.0,
+    80.0
+   ],
+   "coverage_units": [
+    60.0,
+    40.0,
+    20.0
+   ],
+   "acquisition_costs": 0.0
+  }
+ }
+}

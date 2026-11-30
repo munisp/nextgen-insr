@@ -1,0 +1,32 @@
+{
+ "curveCode": "FGN-NGN-BENCHMARK",
+ "currency": "NGN",
+ "version": "2026-11-30.v1",
+ "asOf": "2026-11-30",
+ "maxAgeDays": 45,
+ "method": "loglinear",
+ "provenance": {
+  "compiledOn": "2026-11-30",
+  "compiledBy": "W5-D actuary depth wave",
+  "notes": [
+   "Short end (91d/182d/364d): Central Bank of Nigeria NT-bill primary auction marginal rates, auction dated 2026-11-25, https://www.cbn.gov.ng/rates/GovtSecurities.html (retrieved 2026-11-30).",
+   "5Y and 10Y: secondary-market benchmark yields as published by worldgovernmentbonds.com (Nigeria page), quote timestamp 2026-11-30 0:15 GMT; 10Y corroborated by TradingEconomics 16.60% as of 2026-11-27.",
+   "2Y is DERIVED: 10Y (16.598%) minus the published 10Y-2Y spread (-15.7bp) from worldgovernmentbonds.com on 2026-11-30. Flagged derived=true; replace with a direct quote when wiring the FMDQ feed.",
+   "COVERAGE GAP (honest): no fresh 20Y/30Y quote was verifiable at compile time. The last verifiable long-end prints are the DMO auctions of 2026-05-18 (20Y marginal 17.04%) and July 2026 stop rates (JAN-2035 18.34% / APR-2037 18.35%) - too old for this snapshot's maxAgeDays. Long-end tenors are therefore OMITTED, not extrapolated; consumers needing >10Y discounting must refresh from the FMDQ daily quotations feed (ticket ACT-NGN-CURVE-FEED, 2026-11-30)."
+  ]
+ },
+ "points": [
+  {"tenorYears": 0.25, "yieldPct": 16.00, "observedAt": "2026-11-25",
+   "source": "CBN NT-bills primary auction 2026-11-25, 91-day marginal rate, cbn.gov.ng/rates/GovtSecurities.html"},
+  {"tenorYears": 0.5, "yieldPct": 16.14, "observedAt": "2026-11-25",
+   "source": "CBN NT-bills primary auction 2026-11-25, 182-day marginal rate, cbn.gov.ng/rates/GovtSecurities.html"},
+  {"tenorYears": 1.0, "yieldPct": 16.60, "observedAt": "2026-11-25",
+   "source": "CBN NT-bills primary auction 2026-11-25, 364-day marginal rate, cbn.gov.ng/rates/GovtSecurities.html"},
+  {"tenorYears": 2.0, "yieldPct": 16.755, "observedAt": "2026-11-30", "derived": true,
+   "source": "DERIVED: worldgovernmentbonds.com Nigeria 10Y 16.598% + published 10Y-2Y spread -15.7bp, quote 2026-11-30"},
+  {"tenorYears": 5.0, "yieldPct": 16.967, "observedAt": "2026-11-30",
+   "source": "worldgovernmentbonds.com Nigeria 5Y benchmark, quote 2026-11-30 0:15 GMT"},
+  {"tenorYears": 10.0, "yieldPct": 16.598, "observedAt": "2026-11-30",
+   "source": "worldgovernmentbonds.com Nigeria 10Y benchmark, quote 2026-11-30 0:15 GMT (TradingEconomics 2026-11-27: 16.60%)"}
+ ]
+}
