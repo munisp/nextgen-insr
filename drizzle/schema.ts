@@ -5030,6 +5030,53 @@ export const fraudAssessments = pgTable(
 export type FraudAssessment = typeof fraudAssessments.$inferSelect;
 export type InsertFraudAssessment = typeof fraudAssessments.$inferInsert;
 
+// ─── Claim Recoveries & Reserves (0099, W3-A 2026-11-30) ─────────────────────
+// Subrogation/salvage recoveries after claim payout + RBNS case reserves
+// (bizrules-audit items 1/14). snake_case columns per ml-side convention.
+export const claimRecoveries = pgTable(
+  "claim_recoveries",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    policyId: integer("policy_id").notNull(),
+    recoveryType: varchar("recovery_type", { length: 16 }).notNull(),
+    amount: numeric("amount", { precision: 18, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 3 }).default("NGN").notNull(),
+    status: varchar("status", { length: 16 }).default("recorded").notNull(),
+    thirdParty: text("third_party"),
+    notes: text("notes"),
+    recordedBy: integer("recorded_by"),
+    tbRef: varchar("tb_ref", { length: 64 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    claimIdx: index("claim_recoveries_claim_idx").on(t.claimId),
+    policyIdx: index("claim_recoveries_policy_idx").on(t.policyId),
+  })
+);
+export type ClaimRecovery = typeof claimRecoveries.$inferSelect;
+export type InsertClaimRecovery = typeof claimRecoveries.$inferInsert;
+
+// Append-only reserve history — the CURRENT reserve is the latest row.
+export const claimReserves = pgTable(
+  "claim_reserves",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    reserveAmount: numeric("reserve_amount", { precision: 18, scale: 2 }).notNull(),
+    reserveType: varchar("reserve_type", { length: 16 }).default("rbns").notNull(),
+    reason: text("reason"),
+    setBy: integer("set_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    claimIdx: index("claim_reserves_claim_idx").on(t.claimId),
+  })
+);
+export type ClaimReserve = typeof claimReserves.$inferSelect;
+export type InsertClaimReserve = typeof claimReserves.$inferInsert;
+
 // ─── Underwriting Assessments ─────────────────────────────────────────────────
 export const underwritingAssessments = pgTable(
   "underwriting_assessments",

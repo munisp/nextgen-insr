@@ -436,7 +436,13 @@ describe("Sprint 46: Data Integrity", () => {
     // fraud_assessments present). Honest-count drift, not a weakening —
     // the gate still counts information_schema at runtime; measured number
     // wins. 293 + 1 = 294.
-    expect(stats.totalTables).toBe(294);
+    // 2026-11-30 (W3-A, bizrules-audit items 1/14, migration 0099): +2
+    // tables claim_recoveries (subrogation/salvage) + claim_reserves
+    // (RBNS). Measured: tests/integration/w3aClaimFixes.integration.test.ts
+    // applies 0099 verbatim from disk and asserts both tables present in
+    // information_schema BASE TABLE (plus idempotence/rollback legs).
+    // 294 + 2 = 296.
+    expect(stats.totalTables).toBe(296);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

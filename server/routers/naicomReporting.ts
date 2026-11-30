@@ -36,7 +36,13 @@ import { getDb } from "../db";
 import { publishToFluvio } from "../fluvio";
 import { writeAuditLog } from "../lib/auditLogger";
 
-const NAICOM_API_URL = process.env.NAICOM_API_URL ?? "https://portal.naicom.gov.ng/api/v1";
+// 2026-11-30 (W3-A, bizrules-audit): the fabricated regulator endpoint
+// default ("https://portal.naicom.gov.ng/api/v1") is REMOVED — per the
+// repo's own honesty rule (amlScreening.ts: no fabricated regulator
+// endpoints or placeholder API keys). Unconfigured deployments now fail
+// closed: submission is refused honestly instead of POSTing to a guessed
+// URL with a bogus key.
+const NAICOM_API_URL = process.env.NAICOM_API_URL;
 const NAICOM_INSTITUTION_CODE = process.env.NAICOM_INSTITUTION_CODE ?? "INSUREPORTAL-001";
 
 // ── NAICOM API Submission ─────────────────────────────────────────────────────
@@ -46,12 +52,21 @@ async function submitToNaicom(endpoint: string, data: Record<string, unknown>): 
   acknowledgement?: string;
   error?: string;
 }> {
+  // 2026-11-30 (W3-A): fail-closed when the regulator endpoint/credential
+  // is not configured — honest refusal, no request to a fabricated URL.
+  if (!NAICOM_API_URL || !process.env.NAICOM_API_KEY) {
+    return {
+      success: false,
+      error:
+        "NAICOM submission not configured (NAICOM_API_URL / NAICOM_API_KEY unset) — report NOT submitted",
+    };
+  }
   try {
     const res = await fetch(`${NAICOM_API_URL}${endpoint}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-API-Key": process.env.NAICOM_API_KEY ?? "naicom-key",
+        "X-API-Key": process.env.NAICOM_API_KEY as string,
         "X-Institution-Code": NAICOM_INSTITUTION_CODE,
         "X-Report-Version": "2.0",
       },
