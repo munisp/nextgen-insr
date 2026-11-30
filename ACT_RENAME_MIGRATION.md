@@ -1,3 +1,8 @@
+> **2026-11-30 (W2-E) HISTORICAL RECORD:** references below to
+> python-ml-engine / fraud-detection-engine / predictive-analytics describe
+> services that have since been DECOMMISSIONED as mock-tier (fabricated ML
+> claims). See w2e-report.md. Kept for audit trail.
+
 # ACT RENAME MIGRATION — NGApp → InsureTech
 
 **Date:** 2026-11-28

@@ -37,7 +37,9 @@ var services = []struct {
 }{
 	{"claims-adjudication-engine", 8091},
 	{"underwriting-engine", 8092},
-	{"fraud-detection-engine", 8093},
+	// 2026-11-30 (W2-E): fraud-detection-engine (8093) decommissioned —
+	// mock-tier heuristics (velocity/3-sigma) with false LSTM/fraud-ring
+	// claims; superseded by ai-ml-platform fraud_graph (W2-D, real Neo4j).
 	{"policy-management", 8094},
 	{"premium-collection", 8095},
 	{"agent-network-platform", 8096},

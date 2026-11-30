@@ -90,7 +90,6 @@ export default defineConfig({
       TB_SIDECAR_URL: "http://127.0.0.1:9",
       RUST_BRIDGE_URL: "http://127.0.0.1:9",
       GO_LEDGER_URL: "http://127.0.0.1:9",
-      PYTHON_ML_URL: "http://127.0.0.1:9",
       // Fail-open the multi-language security orchestrator (no Rust/Go/Python
       // sidecars in tests) — same default as development.
       SECURITY_FAIL_OPEN: "true",

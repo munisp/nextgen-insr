@@ -243,6 +243,74 @@ def create_continuous_training_app(
         """Auto-promote challenger if it beats champion."""
         return registry.auto_promote(model_name)
 
+    # ── A/B shadow comparison + promotion (2026-11-30, W2-E) ─────────────
+    # Reads the REAL shadow JSONL written by inference/ab_shadow.py (shared
+    # AI_ML_FEATURE_LOG_DIR volume). Promotion is fail-loud: HTTP 409 when
+    # no/insufficient real shadow data — never auto-promotes on empty data.
+    # Scope boundary: this replaces the challenger→champion WEIGHTS FILE
+    # (with backup + audit record); live inference hot-reload does not
+    # exist today — the promoted weights are served on the next inference
+    # restart. That limitation is documented, not hidden.
+
+    def _ab_config():
+        import os as _os
+        from pathlib import Path as _P
+        from inference import ab_shadow as _ab
+        cfg = _ab.ABShadowConfig()
+        return _ab, cfg, _P(_os.environ.get("AI_ML_AB_PROMOTE_TARGET_DIR",
+                                            str(config.weights_dir)))
+
+    @app.get("/ct/ab/comparison/{model_name}")
+    async def ab_comparison(model_name: str) -> dict[str, Any]:
+        ab, cfg, _ = _ab_config()
+        try:
+            return ab.compute_comparison(
+                cfg.log_dir, model_name, cfg.disagree_threshold)
+        except ab.ShadowDataUnavailable as exc:
+            raise HTTPException(409, f"shadow data unavailable: {exc}")
+
+    @app.post("/ct/ab/promote/{model_name}")
+    async def ab_promote(model_name: str) -> dict[str, Any]:
+        import os as _os
+        import shutil
+        import time as _time
+        ab, cfg, target_dir = _ab_config()
+        try:
+            comparison = ab.compute_comparison(
+                cfg.log_dir, model_name, cfg.disagree_threshold)
+        except ab.ShadowDataUnavailable as exc:
+            raise HTTPException(409, f"shadow data unavailable: {exc}")
+        min_n = int(_os.environ.get("AI_ML_AB_MIN_SHADOW_N", "100"))
+        if comparison["n_scored"] < min_n:
+            raise HTTPException(
+                409,
+                f"insufficient real shadow data: n_scored="
+                f"{comparison['n_scored']} < AI_ML_AB_MIN_SHADOW_N={min_n} "
+                "— no promotion on empty/thin evidence",
+            )
+        challenger = cfg.challenger_dir / f"{model_name}.pt"
+        if not challenger.exists():
+            raise HTTPException(
+                404, f"no challenger weights at {challenger}")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{model_name}.pt"
+        backup = None
+        if target.exists():
+            backup = target_dir / f"{model_name}.pt.champion-backup-{int(_time.time())}"
+            shutil.copy2(target, backup)
+        shutil.copy2(challenger, target)
+        record = {
+            "ts": _time.time(), "model": model_name,
+            "action": "ab_promote", "challenger_source": str(challenger),
+            "target": str(target), "champion_backup": str(backup) if backup else None,
+            "comparison": comparison,
+            "note": "served on next inference restart (no hot-reload today)",
+        }
+        with open(target_dir / "ab_promotions.jsonl", "a") as f:
+            import json as _json
+            f.write(_json.dumps(record) + "\n")
+        return {"status": "promoted", **record}
+
     # ── Scheduler ─────────────────────────────────────────────────────────
 
     @app.get("/ct/scheduler/status")

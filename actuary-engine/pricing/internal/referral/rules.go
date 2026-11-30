@@ -27,8 +27,10 @@ type Rule struct {
 }
 
 // Facts are the quote attributes predicates evaluate against. Numeric
-// fields are kobo; the fraud score is an optional python-ml-engine feature
-// passed through variables["fraud_score"].
+// fields are kobo; the fraud score is an optional feature passed through
+// variables["fraud_score"]. 2026-11-30 (W2-E): the historical producer
+// (python-ml-engine) was mock-tier and is decommissioned; the variable is
+// now sourced from the real ai-ml-platform fraud scoring or absent.
 type Facts struct {
 	Line           string
 	SumInsuredKobo int64

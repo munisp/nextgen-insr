@@ -254,14 +254,9 @@ except Exception as e:
     HAS_AML = False
     print(f"  [skip] AML FastAPI: {type(e).__name__}")
 
-try:
-    sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../predictive-analytics'))
-    from app.main import app as pred_app
-    pred_client = TestClient(pred_app)
-    HAS_PRED = True
-except Exception as e:
-    HAS_PRED = False
-    print(f"  [skip] Predictive FastAPI: {type(e).__name__}")
+# 2026-11-30 (W2-E): predictive-analytics decommissioned (mock tier —
+# churn "prediction" was md5(customer_id) % 100). Benchmark legs removed.
+HAS_PRED = False
 
 try:
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../analytics-service'))
@@ -325,15 +320,7 @@ def main():
     print_result(r, target_qps=5_000)
     results.append(r)
 
-    print("\n[5] PREDICTIVE ANALYTICS (Pure computation)")
-    r = bench("churn_probability × 100 per call", bench_predictive_churn, iterations=20_000)
-    print_result(r, target_qps=2_000)
-    results.append(r)
-
-    r = bench_concurrent("churn_probability concurrent", bench_predictive_churn, iterations=20_000, workers=50)
-    print_result(r, target_qps=5_000)
-    results.append(r)
-
+    # 2026-11-30 (W2-E): predictive-analytics legs removed (mock tier).
     print("\n[6] FASTAPI HTTP ENDPOINTS (with serialization overhead)")
     if HAS_GEO:
         r = bench("GET /health (geospatial)", lambda: geo_client.get("/health"), iterations=5_000)
@@ -361,19 +348,6 @@ def main():
 
         r = bench_concurrent("POST /api/v1/aml/screen concurrent", lambda: aml_client.post("/api/v1/aml/screen", json={
             "customer_id": "CUST-BENCH-001", "amount": 1_500_000, "transaction_type": "transfer"
-        }), iterations=10_000, workers=50)
-        print_result(r, target_qps=10_000)
-        results.append(r)
-
-    if HAS_PRED:
-        r = bench("POST /api/v1/predictive/churn", lambda: pred_client.post("/api/v1/predictive/churn", json={
-            "customer_id": "CUST-BENCH-001"
-        }), iterations=5_000)
-        print_result(r, target_qps=5_000)
-        results.append(r)
-
-        r = bench_concurrent("POST /api/v1/predictive/churn concurrent", lambda: pred_client.post("/api/v1/predictive/churn", json={
-            "customer_id": "CUST-BENCH-001"
         }), iterations=10_000, workers=50)
         print_result(r, target_qps=10_000)
         results.append(r)

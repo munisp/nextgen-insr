@@ -27,7 +27,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -39,6 +39,7 @@ from models.claims_adjudication.model import ClaimsAdjudicationNet
 from models.credit_scoring.model import CreditScoringNet
 from models.anomaly_detection.model import TransactionAutoencoder
 from models.gnn_fraud.model import FraudGNN
+from inference import ab_shadow  # 2026-11-30 (W2-E): champion/challenger shadow
 
 
 # ── Request/Response Models ───────────────────────────────────────────────────
@@ -437,10 +438,20 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
 
     registry = ModelRegistry(weights_dir)
     feature_logger = FeatureDistributionLogger()
+    # 2026-11-30 (W2-E): A/B shadow — challenger registry is SEPARATE from
+    # the champion registry; champion serving is untouched when shadow is
+    # disabled or a challenger fails to load.
+    ab_config = ab_shadow.ABShadowConfig(weights_dir)
+    ab_challengers = ab_shadow.ChallengerRegistry(ab_config)
 
     @app.on_event("startup")
     async def startup() -> None:
         registry.load_all()
+        ab_challengers.load_all()
+        if ab_config.enabled:
+            print(f"  [ABShadow] enabled for {sorted(ab_config.models)}; "
+                  f"challengers loaded: {sorted(ab_challengers.models) or 'NONE'}")
+
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def metrics() -> str:
@@ -455,7 +466,7 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
         )
 
     @app.post("/predict/fraud", response_model=PredictionResponse)
-    async def predict_fraud(req: FraudPredictionRequest) -> PredictionResponse:
+    async def predict_fraud(req: FraudPredictionRequest, background_tasks: BackgroundTasks) -> PredictionResponse:
         model = registry.get_model("fraud_detection")
         if model is None:
             raise HTTPException(503, "Fraud detection model not loaded")
@@ -491,6 +502,13 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
         elapsed_ms = (time.time() - start) * 1000
         _record_request("fraud_detection", round(elapsed_ms, 2))
 
+        # W2-E: challenger shadow (async, post-response; never affects reply)
+        ab_shadow.maybe_shadow(
+            background_tasks, ab_config, ab_challengers, "fraud_detection",
+            features, prob,
+            ab_shadow.champion_version(registry, Path(weights_dir), "fraud_detection"),
+        )
+
         return PredictionResponse(
             prediction=prob,
             confidence=abs(prob - 0.5) * 2,
@@ -500,7 +518,7 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
         )
 
     @app.post("/predict/churn", response_model=PredictionResponse)
-    async def predict_churn(req: ChurnPredictionRequest) -> PredictionResponse:
+    async def predict_churn(req: ChurnPredictionRequest, background_tasks: BackgroundTasks) -> PredictionResponse:
         model = registry.get_model("churn_prediction")
         if model is None:
             raise HTTPException(503, "Churn prediction model not loaded")
@@ -532,6 +550,13 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
             prob = float(torch.sigmoid(logits).item())
         elapsed_ms = (time.time() - start) * 1000
         _record_request("churn_prediction", round(elapsed_ms, 2))
+
+        # W2-E: challenger shadow (async, post-response; never affects reply)
+        ab_shadow.maybe_shadow(
+            background_tasks, ab_config, ab_challengers, "churn_prediction",
+            features, prob,
+            ab_shadow.champion_version(registry, Path(weights_dir), "churn_prediction"),
+        )
 
         return PredictionResponse(
             prediction=prob,
@@ -646,7 +671,7 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
         )
 
     @app.post("/predict/anomaly", response_model=PredictionResponse)
-    async def predict_anomaly(req: AnomalyRequest) -> PredictionResponse:
+    async def predict_anomaly(req: AnomalyRequest, background_tasks: BackgroundTasks) -> PredictionResponse:
         model = registry.get_model("anomaly_detection")
         if model is None:
             raise HTTPException(503, "Anomaly detection model not loaded")
@@ -671,9 +696,16 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
         _record_request("anomaly_detection", round(elapsed_ms, 2))
 
         # Threshold-based anomaly detection
-        threshold = 0.5  # Tuned on validation set
+        threshold = 0.5  # Tuned on validation set (kept in sync with ab_shadow._ANOMALY_THRESHOLD)
         is_anomaly = error > threshold
         score = min(1.0, error / (threshold * 2))
+
+        # W2-E: challenger shadow (async, post-response; never affects reply)
+        ab_shadow.maybe_shadow(
+            background_tasks, ab_config, ab_challengers, "anomaly_detection",
+            features, score,
+            ab_shadow.champion_version(registry, Path(weights_dir), "anomaly_detection"),
+        )
 
         return PredictionResponse(
             prediction=score,
@@ -687,4 +719,7 @@ def create_app(weights_dir: str | Path = "weights") -> FastAPI:
 
 
 # Entry point
-app = create_app()
+# 2026-11-30 (W2-E): weights dir is env-overridable so a promoted champion
+# (CT /ct/ab/promote → shared volume) can be served on restart without
+# rebuilding the image. Default "weights" = the baked-in image weights.
+app = create_app(os.environ.get("AI_ML_WEIGHTS_DIR", "weights"))

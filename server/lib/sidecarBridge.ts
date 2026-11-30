@@ -8,13 +8,19 @@
  * Ports (configurable via env):
  *   Rust  → RUST_BRIDGE_URL  (default http://localhost:9100)
  *   Go    → GO_LEDGER_URL    (default http://localhost:9200)
- *   Python → PYTHON_ML_URL   (default http://localhost:9300)
+ *
+ * 2026-11-30 (W2-E, mock-tier decommission): the Python leg (pythonML,
+ * PYTHON_ML_URL → python-ml-engine) is REMOVED. python-ml-engine was
+ * mock-tier (hand-tuned weights with fabricated training provenance) and
+ * had zero consumers of ctx.sidecars.ml / runCompliancePipeline; its one
+ * live caller (fraudDetection.ts predictWithML) was removed with it. Real
+ * claim-level fraud scoring lives in ai-ml-platform (inference/api_server.py
+ * /score/fraud, routed via server/routers/mlScoringService.ts).
  */
 import { logger } from "../_core/logger";
 
 const RUST_URL = process.env.RUST_BRIDGE_URL ?? "http://localhost:9100";
 const GO_URL = process.env.GO_LEDGER_URL ?? "http://localhost:9200";
-const PYTHON_URL = process.env.PYTHON_ML_URL ?? "http://localhost:9300";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -239,111 +245,6 @@ export const goLedger = {
   stats: () => sidecarGet(GO_URL, "/stats", {}),
 };
 
-// ── Python Sidecar (ML, Compliance, Sentiment, Fraud) ────────────────────
-
-export const pythonML = {
-  /** Detect anomalies in a transaction */
-  detectAnomaly: (transaction: {
-    id?: string;
-    amount: number;
-    agent_id: string;
-    type?: string;
-  }) =>
-    sidecarPost(PYTHON_URL, "/anomaly/detect", transaction, {
-      is_anomalous: false,
-      anomaly_score: 0,
-      risk_level: "low",
-      anomalies: [],
-    }),
-
-  /** Batch anomaly detection */
-  batchAnomaly: (transactions: unknown[]) =>
-    sidecarPost(
-      PYTHON_URL,
-      "/anomaly/batch",
-      { transactions },
-      { results: [], count: 0, anomalous_count: 0 }
-    ),
-
-  /** Compliance check (AML, KYC, sanctions) */
-  complianceCheck: (entity: {
-    name: string;
-    type?: string;
-    country?: string;
-    amount?: number;
-  }) =>
-    sidecarPost(PYTHON_URL, "/compliance/check", entity, {
-      compliant: true,
-      risk_score: 0,
-      flags: [],
-    }),
-
-  /** Batch compliance */
-  batchCompliance: (entities: unknown[]) =>
-    sidecarPost(
-      PYTHON_URL,
-      "/compliance/batch",
-      { entities },
-      { results: [], count: 0, non_compliant: 0 }
-    ),
-
-  /** Sentiment analysis */
-  analyzeSentiment: (text: string) =>
-    sidecarPost(
-      PYTHON_URL,
-      "/sentiment/analyze",
-      { text },
-      { sentiment: "neutral", confidence: 0.5 }
-    ),
-
-  /** Batch sentiment */
-  batchSentiment: (texts: string[]) =>
-    sidecarPost(
-      PYTHON_URL,
-      "/sentiment/batch",
-      { texts },
-      { results: [], count: 0 }
-    ),
-
-  /** Fraud risk scoring */
-  scoreFraud: (transaction: {
-    id?: string;
-    amount: number;
-    agent_id: string;
-    device_id?: string;
-    ip_address?: string;
-    recipient?: string;
-  }) =>
-    sidecarPost(PYTHON_URL, "/fraud/score", transaction, {
-      fraud_score: 0,
-      risk_level: "low",
-      action: "allow",
-      factors: [],
-    }),
-
-  /** Batch fraud scoring */
-  batchFraud: (transactions: unknown[]) =>
-    sidecarPost(
-      PYTHON_URL,
-      "/fraud/batch",
-      { transactions },
-      { results: [], count: 0 }
-    ),
-
-  /** Get anomaly history */
-  anomalyHistory: (limit = 50) =>
-    sidecarGet(PYTHON_URL, `/anomalies?limit=${limit}`, {
-      anomalies: [],
-      total: 0,
-    }),
-
-  /** Health */
-  health: () => sidecarGet(PYTHON_URL, "/health", { status: "unreachable" }),
-
-  /** Stats */
-  stats: () => sidecarGet(PYTHON_URL, "/stats", {}),
-};
-
 // ── Convenience: Emit event to all relevant sidecars ─────────────────────
 
 export async function emitTransactionEvent(
@@ -359,8 +260,7 @@ export async function emitTransactionEvent(
     metadata?: unknown;
   }
 ) {
-  const [kafkaResult, ledgerResult, anomalyResult, fraudResult] =
-    await Promise.allSettled([
+  const [kafkaResult, ledgerResult] = await Promise.allSettled([
       // 1. Publish to Kafka (Rust)
       rustBridge.kafkaPublish(`pos.transactions.${event}`, data.agentId, {
         event,
@@ -375,26 +275,13 @@ export async function emitTransactionEvent(
         data.currency ?? "NGN",
         data.metadata
       ),
-      // 3. Anomaly detection (Python)
-      pythonML.detectAnomaly({
-        id: data.transactionId,
-        amount: data.amount,
-        agent_id: data.agentId,
-        type: event,
-      }),
-      // 4. Fraud scoring (Python)
-      pythonML.scoreFraud({
-        id: data.transactionId,
-        amount: data.amount,
-        agent_id: data.agentId,
-      }),
     ]);
 
+  // 2026-11-30 (W2-E): anomaly/fraud legs removed with the mock-tier
+  // python-ml-engine — see header note.
   return {
     kafka: kafkaResult.status === "fulfilled" ? kafkaResult.value : null,
     ledger: ledgerResult.status === "fulfilled" ? ledgerResult.value : null,
-    anomaly: anomalyResult.status === "fulfilled" ? anomalyResult.value : null,
-    fraud: fraudResult.status === "fulfilled" ? fraudResult.value : null,
   };
 }
 
@@ -413,26 +300,5 @@ export async function auditAndCache(
   return {
     auditLogged: results[0].status === "fulfilled",
     cachedValue: results[1].status === "fulfilled" ? results[1].value : null,
-  };
-}
-
-/** Full compliance pipeline for onboarding */
-export async function runCompliancePipeline(entity: {
-  name: string;
-  type?: string;
-  country?: string;
-  amount?: number;
-}) {
-  const [compliance, anomaly] = await Promise.allSettled([
-    pythonML.complianceCheck(entity),
-    pythonML.detectAnomaly({
-      amount: entity.amount ?? 0,
-      agent_id: entity.name,
-      type: "onboarding",
-    }),
-  ]);
-  return {
-    compliance: compliance.status === "fulfilled" ? compliance.value : null,
-    anomaly: anomaly.status === "fulfilled" ? anomaly.value : null,
   };
 }

@@ -56,7 +56,6 @@ process.env.PLATFORM_BASE_URL = "http://127.0.0.1:9";
 process.env.TB_SIDECAR_URL = "http://127.0.0.1:9";
 process.env.RUST_BRIDGE_URL = "http://127.0.0.1:9";
 process.env.GO_LEDGER_URL = "http://127.0.0.1:9";
-process.env.PYTHON_ML_URL = "http://127.0.0.1:9";
 process.env.SECURITY_FAIL_OPEN = "true";
 // Required at import time by server/_core/env.ts.
 process.env.PLATFORM_API_KEY ??= "perf-platform-key-c41f9e2a";
