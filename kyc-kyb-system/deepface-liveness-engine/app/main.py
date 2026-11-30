@@ -14,7 +14,8 @@ logger = structlog.get_logger(__name__)
 
 app = FastAPI(
     title="DeepFace Liveness Engine",
-    description="World-class liveness detection and face verification using DeepFace, with multi-signal anti-spoofing",
+    # 2026-11-30 (W7-B): "World-class" claim removed.
+    description="Liveness detection and face verification using DeepFace, with multi-signal heuristic anti-spoofing",
     version="1.0.0",
 )
 

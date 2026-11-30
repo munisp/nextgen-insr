@@ -12,7 +12,10 @@ from app.models.schemas import (
     OCRRequest,
     OCRResponse,
 )
-from app.services import paddleocr_service, vlm_service, docling_service
+
+# 2026-11-30 (W7-B): vlm_service was renamed to visual_feature_service — it is
+# classical-CV heuristics, NOT a vision-language model (see module docstring).
+from app.services import docling_service, paddleocr_service, visual_feature_service
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 
@@ -25,14 +28,20 @@ async def extract_text(request: OCRRequest) -> OCRResponse:
 
 @router.post("/document/classify", response_model=DocumentClassifyResponse)
 async def classify_document(request: DocumentClassifyRequest) -> DocumentClassifyResponse:
-    """Classify document type using visual feature analysis (VLM)."""
-    return await vlm_service.classify_document(request)
+    """Classify document type using classical-CV visual feature analysis.
+
+    2026-11-30 (W7-B): heuristic classifier, not a VLM — weak signal only.
+    """
+    return await visual_feature_service.classify_document(request)
 
 
 @router.post("/document/validate", response_model=DocumentValidateResponse)
 async def validate_document(request: DocumentValidateRequest) -> DocumentValidateResponse:
-    """Validate document authenticity — tampering, quality, dimensions."""
-    return await vlm_service.validate_document(request)
+    """Validate document authenticity — heuristic tampering, quality, dimensions.
+
+    2026-11-30 (W7-B): heuristic checks only; one signal among several.
+    """
+    return await visual_feature_service.validate_document(request)
 
 
 @router.post("/document/parse", response_model=DoclingParseResponse)
@@ -51,7 +60,7 @@ async def extract_and_validate(request: OCRRequest) -> dict:
         session_id=request.session_id,
         document_type=ocr_result.document_type,
     )
-    validation = await vlm_service.validate_document(validate_req)
+    validation = await visual_feature_service.validate_document(validate_req)
 
     return {
         "session_id": request.session_id,

@@ -8,12 +8,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.models.schemas import HealthResponse
 from app.routers.documents import router as documents_router
+from app.routers.process_document import router as process_document_router
 
 logger = structlog.get_logger(__name__)
 
+# 2026-11-30 (W7-B): description corrected — the "VLM" component is
+# classical-CV heuristics (visual_feature_service.py), not a learned model.
 app = FastAPI(
     title="Document OCR Engine",
-    description="Document text extraction (PaddleOCR), classification (VLM), validation, and parsing (Docling)",
+    description=(
+        "Document text extraction (PaddleOCR), heuristic visual-feature "
+        "classification/validation (classical CV), and parsing (Docling)"
+    ),
     version="1.0.0",
 )
 
@@ -26,6 +32,7 @@ app.add_middleware(
 )
 
 app.include_router(documents_router)
+app.include_router(process_document_router)
 
 _start_time = time.monotonic()
 
@@ -42,4 +49,4 @@ async def health() -> HealthResponse:
 
 @app.get("/ready")
 async def readiness() -> dict:
-    return {"ready": True, "engine": "paddleocr+vlm+docling"}
+    return {"ready": True, "engine": "paddleocr+visual-feature-heuristics+docling"}

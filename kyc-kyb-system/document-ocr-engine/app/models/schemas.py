@@ -1,7 +1,8 @@
-from pydantic import BaseModel, Field
+from datetime import datetime
 from enum import Enum
 from typing import Optional
-from datetime import datetime
+
+from pydantic import BaseModel, Field
 
 
 class DocumentType(str, Enum):
@@ -45,7 +46,7 @@ class ExtractedField(BaseModel):
     field_name: str
     value: str
     confidence: float = Field(ge=0.0, le=1.0)
-    source: str = Field(default="paddleocr", description="paddleocr|vlm|docling|ensemble")
+    source: str = Field(default="paddleocr", description="paddleocr|visual_features|docling|ensemble")  # 2026-11-30 (W7-B fix1, N3): "vlm" removed — no VLM exists
 
 
 class OCRResponse(BaseModel):

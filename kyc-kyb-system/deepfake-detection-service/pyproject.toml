@@ -1,0 +1,38 @@
+[project]
+name = "deepfake-detection-service"
+version = "1.0.0"
+# 2026-11-30 (W7-B): honesty-first description — heuristic ensemble + optional
+# operator-supplied ONNX model. No learned weights ship with this repo.
+description = "Fail-closed deepfake/face-spoof detection signal service (heuristic ensemble + optional ONNX backend)"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "numpy>=1.26.0",
+    "Pillow>=10.0.0",
+    # 2026-11-30 (W7-B fix1): upper-bounded <5.0 — opencv 5.1.0 REMOVED
+    # cv2.CascadeClassifier (verified by execution), which face_detect.py
+    # needs; floor-only pinning silently broke the face gate on re-resolve.
+    "opencv-python-headless>=4.9.0,<5.0",
+    "pydantic>=2.0.0",
+    "structlog>=24.0.0",
+]
+
+[project.optional-dependencies]
+# Optional learned backend: install onnxruntime AND supply a model file with
+# documented provenance via DEEPFAKE_ONNX_MODEL_PATH (see README). The service
+# runs honestly without it (heuristic ensemble only).
+onnx = [
+    "onnxruntime>=1.17.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "httpx>=0.27.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0"]
+# 2026-11-30 (W7-B fix1, verifier B1): the previous backend
+# ("setuptools.backends._legacy:_Backend") does not exist in ANY setuptools
+# version (verified 68-84) — pip install died with BackendUnavailable.
+build-backend = "setuptools.build_meta"

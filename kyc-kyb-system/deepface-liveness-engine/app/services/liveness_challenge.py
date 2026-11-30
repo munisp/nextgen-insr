@@ -49,8 +49,8 @@ def _eye_aspect_ratio(landmarks: dict) -> Optional[float]:
 
 def _estimate_head_pose(face_region: dict) -> dict:
     """Estimate head pose (yaw, pitch) from face bounding box proportions."""
+    # 2026-11-30 (W7-B): removed unused `y` binding (ruff F841).
     x = face_region.get("x", 0)
-    y = face_region.get("y", 0)
     w = face_region.get("w", 1)
     h = face_region.get("h", 1)
     aspect = w / max(h, 1)
@@ -94,7 +94,15 @@ class ChallengeSession:
 
     def evaluate_head_turn(self) -> dict:
         """Check if head turn was performed."""
-        yaws = [f.get("yaw", 0) for f in self.frames if "yaw" in f]
+        # 2026-11-30 (W7-B fix2, verifier N5): frames carrying an explicit
+        # `yaw: null` (or a non-numeric yaw) previously crashed max()/min()
+        # with TypeError → HTTP 500. Filter them like evaluate_blink does;
+        # too few usable frames fails closed.
+        yaws = [
+            f["yaw"]
+            for f in self.frames
+            if isinstance(f.get("yaw"), (int, float))
+        ]
         if len(yaws) < 3:
             return {"passed": False, "reason": "insufficient_frames"}
         yaw_range = max(yaws) - min(yaws)
