@@ -5,8 +5,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "insureportal-caddy.labels" . | nindent 4 }}
-  annotations:
-    deployment.kubernetes.io/revision: "1"
 spec:
   replicas: {{ .Values.replicaCount }}
   selector:
@@ -27,10 +25,6 @@ spec:
         prometheus.io/port: "2019"
         prometheus.io/path: "/metrics"
     spec:
-      {{- with .Values.topologySpreadConstraints }}
-      topologySpreadConstraints:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
       containers:
@@ -59,46 +53,37 @@ spec:
               value: {{ .Values.upstreams.apisix | quote }}
             - name: KEYCLOAK_UPSTREAM
               value: {{ .Values.upstreams.keycloak | quote }}
-            - name: KEYCLOAK_FORWARD_AUTH_URL
-              value: "http://{{ .Values.upstreams.keycloakAuthProxy }}"
+            - name: OAUTH2_PROXY_UPSTREAM
+              value: {{ .Values.upstreams.oauth2Proxy | quote }}
             - name: GRAFANA_UPSTREAM
               value: {{ .Values.upstreams.grafana | quote }}
-            - name: JAEGER_UPSTREAM
-              value: {{ .Values.upstreams.jaeger | quote }}
             - name: ANALYTICS_UPSTREAM
               value: {{ .Values.upstreams.analytics | quote }}
             - name: USSD_GATEWAY_UPSTREAM
               value: {{ .Values.upstreams.ussdGateway | quote }}
-            # 2026-11-29 (W1-I): OPENAPPSEC_AGENT_URL removed — the
-            # openappsec-standalone "agent" was a fabricated integration
-            # (no standalone-http-check mode exists in open-appsec).
-            # WAF stays attached to APISIX; Caddy does NOT do WAF.
+            # 2026-11-30 (W6): JAEGER_UPSTREAM removed (no jaeger in the
+            # stack); KEYCLOAK_CLIENT_SECRET / CADDY_JWT_SECRET removed (they
+            # only fed the dropped caddy-security plugin);
+            # OPENAPPSEC_AGENT_URL was removed earlier (W1-I) — no official
+            # open-appsec Caddy module exists; WAF stays on APISIX.
+            {{- if .Values.tlsAsk.enabled }}
             - name: CADDY_TLS_ASK_URL
-              # 2026-11-29 (W1-I): on-demand-TLS ask endpoint (app-side
-              # handler ticketed T-W1-3; fails closed until it exists).
-              value: {{ .Values.caddyTlsAskUrl | default "http://app.insureportal.svc.cluster.local:3000/internal/caddy/tls-ask" | quote }}
-            - name: KEYCLOAK_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.keycloakClientSecret.secretName }}
-                  key: {{ .Values.secrets.keycloakClientSecret.key }}
-            - name: CADDY_JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secrets.jwtSecret.secretName }}
-                  key: {{ .Values.secrets.jwtSecret.key }}
+              # In-chart ask sidecar: real tenant-registry authorization,
+              # fail-closed, rate-limited (infra/caddy/tls-ask).
+              value: "http://{{ include "insureportal-caddy.fullname" . }}-tls-ask:{{ .Values.tlsAsk.port }}/ask"
+            {{- else }}
+            - name: CADDY_TLS_ASK_URL
+              # 2026-11-30 (W6): external ask endpoint. If this URL does not
+              # answer 2xx, NO on-demand cert is issued — fail-closed = safe.
+              value: {{ .Values.tlsAskExternalUrl | default "" | quote }}
+            {{- end }}
           volumeMounts:
             - name: caddyfile
               mountPath: /etc/caddy/Caddyfile
               subPath: Caddyfile
               readOnly: true
-            - name: caddy-config
-              mountPath: /etc/caddy/config
-              readOnly: true
             - name: caddy-data
               mountPath: /data
-            - name: caddy-logs
-              mountPath: /var/log/caddy
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:
@@ -109,12 +94,10 @@ spec:
         - name: caddyfile
           configMap:
             name: {{ include "insureportal-caddy.fullname" . }}-caddyfile
-        - name: caddy-config
-          configMap:
-            name: {{ include "insureportal-caddy.fullname" . }}-config
         - name: caddy-data
+          {{- if .Values.persistence.data.enabled }}
           persistentVolumeClaim:
             claimName: {{ include "insureportal-caddy.fullname" . }}-data
-        - name: caddy-logs
-          persistentVolumeClaim:
-            claimName: {{ include "insureportal-caddy.fullname" . }}-logs
+          {{- else }}
+          emptyDir: {}
+          {{- end }}

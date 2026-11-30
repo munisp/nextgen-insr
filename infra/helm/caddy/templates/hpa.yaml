@@ -1,0 +1,26 @@
+{{- if .Values.autoscaling.enabled }}
+# 2026-11-30 (W6): OFF by default. On-demand TLS with per-pod cert storage
+# means replicas race ACME issuance and don't share certs — enable this only
+# with a shared Caddy storage module (see values.yaml warning).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "insureportal-caddy.fullname" . }}-hpa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "insureportal-caddy.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "insureportal-caddy.fullname" . }}
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

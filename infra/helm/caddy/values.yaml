@@ -1,28 +1,73 @@
 # ─── InsurePortal Caddy Helm Values ──────────────────────────────────────────
+# 2026-11-30 (W6): aligned with Topology A (caddy-integration.md §5) and the
+# stock caddy image. The previous values referenced a custom 6-plugin build,
+# caddy-security secrets, a phantom jaeger upstream, and networkPolicy /
+# serviceMonitor blocks that had NO templates (silently ignored). All fixed or
+# removed below.
 
-replicaCount: 2
+# ⚠️ On-demand TLS + multiple replicas: with >1 replica and per-pod storage,
+# two pods can race ACME issuance for the same broker hostname and certs are
+# not shared. Keep replicaCount: 1 (or deploy a shared Caddy storage module)
+# while on-demand TLS is enabled. See docs/caddy-edge-runbook.md.
+replicaCount: 1
 
 image:
-  repository: ghcr.io/munisp/nextgen-insr/caddy
+  # Stock upstream image — no custom plugin build (2026-11-30, W6).
+  repository: caddy
   pullPolicy: IfNotPresent
-  tag: "latest"
+  tag: "2.9.1-alpine"
+
+# The Caddyfile is NOT stored in the chart (single source of truth:
+# infra/caddy/Caddyfile). Render with:
+#   helm upgrade --install caddy infra/helm/caddy \
+#     --set-file caddyfile=infra/caddy/Caddyfile
+caddyfile: ""
 
 # Domain configuration
 domain:
   primary: insureportal.ng
   acmeEmail: ops@insureportal.ng
 
-# Upstream service addresses
+# Upstream service addresses (cluster-local DNS names)
 upstreams:
   apisix: apisix.insureportal.svc.cluster.local:9080
   keycloak: keycloak.insureportal.svc.cluster.local:8080
-  keycloakAuthProxy: keycloak-auth-proxy.insureportal.svc.cluster.local:4181
+  oauth2Proxy: keycloak-auth-proxy.insureportal.svc.cluster.local:4181
   grafana: grafana.insureportal.svc.cluster.local:3000
-  jaeger: jaeger.insureportal.svc.cluster.local:16686
-  analytics: python-analytics.insureportal.svc.cluster.local:8001
-  ussdGateway: ussd-gateway.insureportal.svc.cluster.local:8090
-  # 2026-11-29 (W1-I): openappsecAgent upstream removed — fabricated
-  # integration; no open-appsec standalone HTTP mode exists (WAF stays on APISIX).
+  # 2026-11-30 (W6): jaeger upstream removed (no jaeger in the stack; the
+  # Caddyfile jaeger.* site was dropped with it). analytics/ussd ports
+  # corrected to match docker-compose.production.yml (8092).
+  analytics: python-analytics.insureportal.svc.cluster.local:8092
+  ussdGateway: ussd-service.insureportal.svc.cluster.local:8092
+  # open-appsec intentionally ABSENT: no Caddy attachment exists; WAF stays
+  # on APISIX (2026-11-29 W1-I / caddy-integration.md §2.2).
+
+# ── On-Demand-TLS ask endpoint (in-chart sidecar) ───────────────────────────
+tlsAsk:
+  enabled: true
+  port: 8077
+  image:
+    repository: ghcr.io/munisp/nextgen-insr/caddy-tls-ask
+    pullPolicy: IfNotPresent
+    tag: "latest"
+  # DATABASE_URL comes from a Secret you create out-of-band, e.g.:
+  #   kubectl create secret generic caddy-tls-ask-db \
+  #     --from-literal=DATABASE_URL=postgres://<ro-user>:<pwd>@postgres:5432/insureportal
+  # Use a read-only role granted SELECT on tenants + tenant_branding only.
+  # NEVER put the DSN in values (REPLACE_ME_* sentinels are placeholders).
+  databaseSecret:
+    name: caddy-tls-ask-db
+    key: DATABASE_URL
+  ratePerSourcePerMin: 30
+  rateGlobalPerMin: 120
+  positiveCacheTtlSeconds: 60
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
 
 service:
   type: LoadBalancer
@@ -31,11 +76,9 @@ service:
     https: 443
     admin: 2019
   annotations:
-    # AWS NLB for low-latency TLS termination
+    # AWS NLB example; adjust per cloud.
     service.beta.kubernetes.io/aws-load-balancer-type: nlb
     service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
-    # Azure equivalent
-    # service.beta.kubernetes.io/azure-load-balancer-internal: "false"
 
 resources:
   requests:
@@ -45,48 +88,40 @@ resources:
     cpu: 1000m
     memory: 512Mi
 
+# 2026-11-30 (W6): autoscaling OFF by default — see replicaCount warning above
+# (on-demand TLS + per-pod cert storage). Enable only with a shared storage
+# module.
 autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 10
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
   targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
 
-# Pod Disruption Budget: always keep at least 1 replica
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
-# Topology spread: spread across zones
-topologySpreadConstraints:
-  - maxSkew: 1
-    topologyKey: topology.kubernetes.io/zone
-    whenUnsatisfiable: DoNotSchedule
-
 persistence:
-  # Caddy stores TLS certificates in /data
+  # Caddy stores ACME accounts + certificates in /data.
   data:
     enabled: true
     storageClass: "gp3"
     size: 1Gi
-  # Caddy logs
-  logs:
-    enabled: true
-    storageClass: "gp3"
-    size: 10Gi
+  # 2026-11-30 (W6): logs PVC removed — stock Caddy logs to stdout; scrape
+  # container logs, don't persist a second copy.
 
-# Security context
 securityContext:
   runAsNonRoot: true
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
-  readOnlyRootFilesystem: false  # Caddy needs to write certs to /data
+  readOnlyRootFilesystem: false # Caddy writes certs to /data
 
-# Liveness and readiness probes
+# Probes hit the admin API /config/ (the previous /health path does NOT exist
+# on the Caddy admin endpoint — pods would never have gone ready).
 livenessProbe:
   httpGet:
-    path: /health
+    path: /config/
     port: 2019
   initialDelaySeconds: 15
   periodSeconds: 20
@@ -94,59 +129,18 @@ livenessProbe:
 
 readinessProbe:
   httpGet:
-    path: /health
+    path: /config/
     port: 2019
   initialDelaySeconds: 5
   periodSeconds: 10
 
-# Secrets (referenced from Kubernetes secrets, not stored here)
-secrets:
-  keycloakClientSecret:
-    secretName: caddy-keycloak-secret
-    key: client-secret
-  cookieSecret:
-    secretName: caddy-cookie-secret
-    key: cookie-secret
-  jwtSecret:
-    secretName: caddy-jwt-secret
-    key: jwt-secret
-  # 2026-11-29 (W1-I): openappsecToken secret removed with the fabricated agent.
+# Secrets for oauth2-proxy / keycloak client registration are NOT consumed by
+# the caddy container (2026-11-30, W6 — they only fed the dropped
+# caddy-security plugin). Manage them with the oauth2-proxy deployment.
+secrets: {}
 
-# Network policy
-networkPolicy:
-  enabled: true
-  # Allow inbound from internet (LoadBalancer)
-  ingress:
-    - from: []
-      ports:
-        - port: 80
-        - port: 443
-  # Allow outbound to internal services only
-  egress:
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              name: insureportal
-      ports:
-        - port: 9080  # APISIX
-        - port: 8080  # Keycloak
-        - port: 4181  # oauth2-proxy
-        - port: 3000  # Grafana
-        - port: 8001  # Analytics
-        - port: 8090  # USSD gateway
-        - port: 16686 # Jaeger
-        - port: 6379  # Redis (for oauth2-proxy sessions)
-    - to: []
-      ports:
-        - port: 80   # ACME HTTP challenge
-        - port: 443  # ACME TLS challenge / ZeroSSL
-
-# Monitoring
-metrics:
-  enabled: true
-  port: 2019
-  path: /metrics
-  serviceMonitor:
-    enabled: true
-    interval: 30s
-    namespace: monitoring
+# 2026-11-30 (W6): networkPolicy and metrics.serviceMonitor values were
+# REMOVED — the chart never shipped those templates, so setting them did
+# nothing (silently). Caddy exposes Prometheus metrics on :2019/metrics
+# (global `metrics` option in the Caddyfile); add a ServiceMonitor template
+# here when the cluster actually runs the Prometheus operator.

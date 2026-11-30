@@ -1,315 +1,247 @@
 # ─── InsurePortal Caddy Edge Proxy ──────────────────────────────────────────────
-# Caddy sits in front of APISIX as the TLS-terminating edge layer.
-# Architecture:
-#   Internet → Caddy (TLS, HTTP/3, compression, on-demand TLS, OIDC forward-auth)
-#            → APISIX API Gateway (routing, JWT validation, plugins)
-#            → open-appsec WAF attachment (on APISIX) → Microservices
+# Topology A (caddy-integration.md §5): Caddy is a THIN TLS/edge layer in front
+# of APISIX.
+#   Internet → Caddy (TLS/ACME, HTTP/3, zstd/gzip, security headers,
+#                     on-demand TLS for broker portals, browser-SSO for consoles)
+#            → APISIX:9080 (routing, jwt-auth, limit-*, open-appsec WAF attachment)
+#            → Microservices
 #
-# 2026-11-29 (W1-I): Caddy does NOT do WAF. open-appsec has no official Caddy
-# attachment (supported: NGINX/Kong/KongLua/APISIX/Envoy); the previous
-# "OpenAppSec WAF attachment point" here was a fabricated
-# standalone-http-check integration that would have silently disabled WAF
-# coverage. Deleted — see caddy-integration.md §2.2/§3.2 and
-# infra/caddy/docker-compose.caddy.yml.
+# WAF: Caddy does NOT do WAF. open-appsec has no official Caddy attachment
+# (supported: NGINX/Kong/KongLua/APISIX/Envoy — caddy-integration.md §2.2). The
+# pre-W1-I "OpenAppSec WAF attachment point" here was a FABRICATED
+# standalone-http-check integration that silently disabled WAF coverage. Do NOT
+# reintroduce any open-appsec Caddy module/forward_auth — WAF inspection happens
+# at the open-appsec attachment on APISIX, which every request below traverses.
 #
-# Caddy adds value APISIX cannot provide natively:
-#   1. Zero-config automatic HTTPS (Let's Encrypt / ZeroSSL / internal CA)
-#   2. Keycloak OIDC forward-auth at the edge (before APISIX)
-#   3. HTTP/3 (QUIC) support out of the box
-#   4. Internal mTLS PKI for service-to-service communication
-#   5. On-demand TLS for multi-tenant sub-domains (broker portals)
-#   6. Brotli/Zstd compression (not available in APISIX OSS)
+# What Caddy owns here (and what stays downstream):
+#   Caddy : automatic HTTPS (Let's Encrypt ⇄ ZeroSSL dual-CA failover),
+#           on-demand TLS, HTTP/3 (QUIC), zstd/gzip, security headers,
+#           forward_auth (browser consoles ONLY, via oauth2-proxy → Keycloak)
+#   APISIX: L7 routing, JWT/Bearer validation (jwt-auth), API rate limiting
+#           (limit-*), openid-connect/authz-keycloak, WAF attachment
 # ─────────────────────────────────────────────────────────────────────────────────
 
 {
-    # Global options
-    email {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	email {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # 2026-11-29 (W1-I): dropped `acme_ca` (ZeroSSL-only pin) and
-    # `acme_ca_root /etc/caddy/certs/zerossl-root.pem` — that root file was
-    # never shipped, so issuance failed closed on first boot. Stock defaults
-    # already do Let's Encrypt ⇄ ZeroSSL dual-CA failover.
+	# 2026-11-30 (W6): On-Demand TLS is restricted ONLY by the ask endpoint.
+	# Caddy GETs <ask>?domain=<host> on first handshake; 2xx authorizes
+	# issuance, anything else cancels it (Caddy docs: on-demand TLS "must be
+	# both enabled and restricted"). The deprecated interval/burst limiter is
+	# intentionally NOT used — current Caddy docs say to remove it; abuse
+	# control lives in the ask service (infra/caddy/tls-ask): fail-closed
+	# against the tenant registry, per-source + global rate limits, decision
+	# logging.
+	on_demand_tls {
+		ask {$CADDY_TLS_ASK_URL:http://caddy-tls-ask:8077/ask}
+	}
 
-    # 2026-11-29 (W1-I): on-demand TLS MUST be restricted by an ask endpoint —
-    # unrestricted on-demand issuance is an ACME rate-limit-exhaustion DoS
-    # vector (Caddy docs). The ask service (app-side broker-registry check,
-    # GET ?domain=<host> → 2xx authorizes) is ticketed T-W1-3; until it
-    # answers 2xx, NO on-demand cert is issued (fail-closed = safe).
-    on_demand_tls {
-        ask {$CADDY_TLS_ASK_URL}
-    }
+	# 2026-11-30 (W6): the internal PKI block was REMOVED. Its only consumer
+	# was the jaeger.* site (jaeger is not part of the compose stack), and
+	# the "Caddy mTLS service-mesh sidecar" idea was rejected
+	# (caddy-integration.md §4.2); config/internal-mtls.Caddyfile was deleted
+	# with that rejection. Re-add `pki { ca ... }` only with a real consumer.
 
-    # Internal PKI for service-mesh mTLS (Caddy acts as its own CA)
-    pki {
-        ca insureportal-internal {
-            name "InsurePortal Internal CA"
-            root_cn "InsurePortal Root CA"
-            intermediate_cn "InsurePortal Intermediate CA"
-        }
-    }
+	# Admin API — internal network only. Compose publishes it on
+	# 127.0.0.1:2019 only; in k8s it is a ClusterIP service.
+	admin 0.0.0.0:2019 {
+		origins localhost 127.0.0.1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+	}
 
-    # Admin API (restricted to internal network only)
-    admin 0.0.0.0:2019 {
-        origins localhost 127.0.0.1 10.0.0.0/8 172.16.0.0/12
-    }
+	# Prometheus metrics on the admin endpoint (:2019/metrics).
+	# 2026-11-30 (W6): global option — the nested servers{metrics} form is
+	# deprecated since Caddy 2.9.
+	metrics
 
-    # Enable HTTP/3 (QUIC) globally
-    servers {
-        protocols h1 h2 h3
-        trusted_proxies static 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
-    }
+	servers {
+		# HTTP/3 (QUIC) — h1/h2/h3. UDP 443 must be published/forwarded.
+		protocols h1 h2 h3
+		# Container/pod networks — lets {remote_host} be the real client IP.
+		trusted_proxies static 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+	}
 
-    # Global rate limiting (caddy-ratelimit plugin)
-    # Per-IP: 1000 req/min globally; tighter limits per route below
-    order rate_limit before reverse_proxy
-    order forward_auth before reverse_proxy
+	# 2026-11-30 (W6): caddy-ratelimit plugin zones REMOVED (with the custom
+	# 6-plugin build). Stock caddy:2 has no rate_limit directive; edge rate
+	# limiting duplicated APISIX limit-* (policy drift). API throttling stays
+	# on APISIX; Keycloak login brute-force protection is Keycloak realm-side
+	# (enabled per realm settings); the on-demand-TLS ask service is
+	# rate-limited internally.
 }
 
-# 2026-11-29 (W1-I): removed the hand-rolled `http:// { redir ... }` catch-all —
-# Caddy already issues automatic HTTP→HTTPS redirects for every managed
-# hostname; the catch-all bypassed host matching.
-
-# ─── Main InsurePortal Portal ─────────────────────────────────────────────────
+# ─── Main InsurePortal portal + API ─────────────────────────────────────────
 {$INSUREPORTAL_DOMAIN:insureportal.ng} www.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
 
-    # Automatic TLS from ZeroSSL/Let's Encrypt
-    tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	# Automatic TLS from Let's Encrypt / ZeroSSL (stock dual-CA failover).
+	tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # Enable HTTP/3
-    header {
-        Alt-Svc `h3=":443"; ma=2592000`
-        # HSTS - 1 year, include subdomains, preload
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        # Security headers
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "SAMEORIGIN"
-        X-XSS-Protection "1; mode=block"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "geolocation=(), microphone=(), camera=()"
-        # Remove server fingerprinting
-        -Server
-        -X-Powered-By
-    }
+	header {
+		# HSTS - 1 year, include subdomains, preload
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		# Remove server fingerprinting
+		-Server
+		-X-Powered-By
+		# 2026-11-30 (W6): manual Alt-Svc removed — Caddy advertises HTTP/3
+		# automatically when h3 is enabled.
+	}
 
-    # Brotli compression (not available in APISIX OSS)
-    encode zstd br gzip
+	# 2026-11-30 (W6): Zstd/gzip only. The audit's "brotli built into the
+	# standard binary" claim is WRONG — stock caddy:2 registers only gzip and
+	# zstd encoders (`caddy validate` fails on `encode ... br ...`:
+	# "http.encoders.br module not registered"). Brotli needs the third-party
+	# caddy-brotli plugin build (see infra/caddy/Dockerfile, optional).
+	# APISIX OSS ships only gzip, so zstd here is still a real edge gain.
+	encode zstd gzip
 
-    # 2026-11-29 (W1-I): liveness endpoint for LB/compose probes.
-    respond /healthz 200
+	# Liveness endpoint for LB/compose probes.
+	respond /healthz 200
 
-    # ── Keycloak OIDC Forward Auth (edge-level, before APISIX) ──────────────
-    # All /api/trpc/* and /api/v1/* routes require a valid Keycloak token.
-    # Caddy validates the token with Keycloak's introspection endpoint,
-    # then passes X-Auth-User, X-Auth-Roles, X-Auth-Email downstream.
-    # APISIX's jwt-auth plugin provides a second validation layer.
-    @protected {
-        path /api/trpc/* /api/v1/* /analytics/* /lakehouse/* /workflow/*
-        not path /api/oauth/* /api/health /api/trpc/auth.* /api/trpc/public.*
-    }
-    forward_auth @protected {$KEYCLOAK_FORWARD_AUTH_URL:http://keycloak-auth-proxy:4181} {
-        uri /api/verify?rd={scheme}://{host}{uri}
-        copy_headers {
-            X-Auth-User>X-Auth-User
-            X-Auth-Email>X-Auth-Email
-            X-Auth-Roles>X-Auth-Roles
-            X-Auth-Groups>X-Auth-Groups
-            X-Auth-Token>X-Forwarded-Access-Token
-        }
-    }
+	# 2026-11-30 (W6): API forward_auth REMOVED (was a pre-check to a
+	# keycloak-auth-proxy "/api/verify" path that oauth2-proxy does not serve —
+	# every API call would have failed closed). Per caddy-integration.md §2.3,
+	# forward_auth is for BROWSER flows; Bearer-token API auth stays on APISIX
+	# jwt-auth where it already lives. X-Caddy-Authenticated was also removed:
+	# it was set unconditionally (even for unauthenticated requests) and was
+	# therefore meaningless.
 
-    # ── Rate limiting (caddy-ratelimit plugin) ────────────────────────────────
-    # Auth endpoints: 10 req/min per IP (brute-force protection)
-    @auth_routes path /api/oauth/* /api/trpc/auth.*
-    rate_limit @auth_routes {
-        zone auth_zone {
-            key {remote_host}
-            events 10
-            window 1m
-        }
-    }
+	reverse_proxy {$APISIX_UPSTREAM:apisix:9080} {
+		# APISIX status endpoint (control-plane health; not a route).
+		health_uri /apisix/status
+		health_interval 10s
+		health_timeout 5s
+		health_status 200
 
-    # Payment/transaction endpoints: 30 req/min per IP
-    @payment_routes path /api/trpc/payment.* /api/trpc/nigeriaPaymentRails.*
-    rate_limit @payment_routes {
-        zone payment_zone {
-            key {remote_host}
-            events 30
-            window 1m
-        }
-    }
+		# 2026-11-30 (W6): X-Forwarded-For header_up removed — it OVERWROTE the
+		# chain with a single IP; Caddy's default already appends correctly.
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
 
-    # General API: 200 req/min per IP
-    @api_routes path /api/*
-    rate_limit @api_routes {
-        zone api_zone {
-            key {remote_host}
-            events 200
-            window 1m
-        }
-    }
-
-    # ── WAF posture ───────────────────────────────────────────────────────
-    # 2026-11-29 (W1-I): the forward_auth pre-check to a fabricated
-    # open-appsec "standalone-http-check" agent (:8090) was deleted. WAF
-    # inspection happens at the open-appsec attachment on APISIX downstream;
-    # every request below still traverses it.
-
-    # ── Proxy to APISIX API Gateway ───────────────────────────────────────────
-    reverse_proxy {$APISIX_UPSTREAM:apisix:9080} {
-        # Health checking
-        health_uri /apisix/status
-        health_interval 10s
-        health_timeout 5s
-        health_status 200
-
-        # Pass real client IP to APISIX
-        header_up X-Real-IP {remote_host}
-        header_up X-Forwarded-For {remote_host}
-        header_up X-Forwarded-Proto {scheme}
-        header_up X-Forwarded-Host {host}
-
-        # Pass Caddy-validated auth headers downstream
-        header_up X-Caddy-Authenticated "true"
-
-        # Connection pooling
-        transport http {
-            keepalive 30s
-            keepalive_idle_conns 100
-            dial_timeout 5s
-            response_header_timeout 60s
-        }
-    }
+		transport http {
+			keepalive 30s
+			keepalive_idle_conns 100
+			dial_timeout 5s
+			response_header_timeout 60s
+		}
+	}
 }
 
-# ─── Broker Sub-domain Portals (On-Demand TLS) ───────────────────────────────
-# Each insurance broker gets their own sub-domain: broker1.insureportal.ng
-# On-demand TLS provisions certificates automatically when first requested.
-# This eliminates the need to pre-provision certs for 1000s of broker portals.
+# ─── Broker sub-domain portals (On-Demand TLS) ──────────────────────────────
+# Each active tenant (broker) gets <slug>.brokers.<domain>. The cert is issued
+# on the FIRST TLS handshake, gated by the global on_demand_tls ask endpoint
+# (infra/caddy/tls-ask → tenants registry; fail-closed: unknown/inactive slug
+# = no cert = handshake error).
 *.brokers.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    # 2026-11-29 (W1-I): pinned ZeroSSL issuer removed (stock dual-CA
-    # failover); issuance is gated by the global on_demand_tls ask above.
-    tls {
-        on_demand
-    }
+	tls {
+		on_demand
+	}
 
-    # Broker-specific rate limiting
-    rate_limit {
-        zone broker_zone {
-            key {remote_host}
-            events 500
-            window 1m
-        }
-    }
+	encode zstd gzip
 
-    # Extract broker slug from subdomain
-    @broker_request {
-        host *.brokers.{$INSUREPORTAL_DOMAIN:insureportal.ng}
-    }
-    handle @broker_request {
-        header X-Broker-Slug {labels.3}
-        reverse_proxy {$APISIX_UPSTREAM:apisix:9080} {
-            header_up X-Broker-Slug {labels.3}
-            header_up X-Forwarded-Host {host}
-        }
-    }
+	reverse_proxy {$APISIX_UPSTREAM:apisix:9080} {
+		# {labels.3} = left-most label = broker slug for *.brokers.<domain>.
+		header_up X-Broker-Slug {labels.3}
+		header_up X-Forwarded-Host {host}
+	}
 }
 
-# ─── Keycloak Auth Server (TLS termination) ──────────────────────────────────
+# ─── Keycloak IdP (KC_PROXY=edge is already set in the compose files) ───────
 auth.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        -Server
-    }
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
 
-    # Rate limit Keycloak login attempts
-    @keycloak_login path /realms/*/protocol/openid-connect/token
-    rate_limit @keycloak_login {
-        zone keycloak_login_zone {
-            key {remote_host}
-            events 5
-            window 1m
-        }
-    }
+	# 2026-11-30 (W6): keycloak_login_zone rate limit removed with the plugin.
+	# Brute-force protection for /realms/.../token is Keycloak's own realm
+	# brute-force detection (enable it in the realm if not already).
 
-    reverse_proxy {$KEYCLOAK_UPSTREAM:keycloak:8080} {
-        header_up X-Forwarded-For {remote_host}
-        header_up X-Forwarded-Proto https
-        header_up X-Forwarded-Host {host}
-        transport http {
-            keepalive 30s
-        }
-    }
+	reverse_proxy {$KEYCLOAK_UPSTREAM:keycloak:8080} {
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {host}
+		transport http {
+			keepalive 30s
+		}
+	}
 }
 
-# ─── Grafana Observability Dashboard ─────────────────────────────────────────
+# ─── Grafana console — browser SSO via oauth2-proxy → Keycloak ──────────────
 grafana.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # Require Keycloak auth for Grafana access
-    forward_auth {$KEYCLOAK_FORWARD_AUTH_URL:http://keycloak-auth-proxy:4181} {
-        uri /api/verify?rd={scheme}://{host}{uri}
-        copy_headers X-Auth-User X-Auth-Email X-Auth-Roles
-    }
+	encode zstd gzip
 
-    reverse_proxy {$GRAFANA_UPSTREAM:grafana:3000} {
-        header_up X-Forwarded-Proto https
-    }
+	# 2026-11-30 (W6): oauth2-proxy endpoints (sign_in/callback) must be routed
+	# WITHOUT forward_auth or the login flow loops (oauth2-proxy docs).
+	handle /oauth2/* {
+		reverse_proxy {$OAUTH2_PROXY_UPSTREAM:keycloak-auth-proxy:4181}
+	}
+
+	handle {
+		# Browser-session forward auth. 2026-11-30 (W6): uri fixed —
+		# oauth2-proxy serves /oauth2/auth (the previous /api/verify path does
+		# not exist on oauth2-proxy). On 2xx, identity headers are copied onto
+		# the upstream request; on 401 the browser is sent to sign_in.
+		forward_auth {$OAUTH2_PROXY_UPSTREAM:keycloak-auth-proxy:4181} {
+			uri /oauth2/auth
+			copy_headers X-Auth-Request-User X-Auth-Request-Email X-Auth-Request-Groups
+			@unauthorized status 401
+			handle_response @unauthorized {
+				redir * /oauth2/sign_in?rd={scheme}://{host}{uri} 302
+			}
+		}
+		reverse_proxy {$GRAFANA_UPSTREAM:grafana:3000} {
+			header_up X-Forwarded-Proto https
+		}
+	}
 }
 
-# ─── Jaeger Tracing UI (internal only) ───────────────────────────────────────
-jaeger.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    tls {
-        issuer internal {
-            ca insureportal-internal
-        }
-    }
+# 2026-11-30 (W6): the jaeger.* site was REMOVED — no jaeger service exists
+# in docker-compose.production.yml (or docker-compose.yml), so the block was
+# dead config fronting a phantom upstream (and the sole consumer of the
+# internal CA). Re-add when observability ships jaeger; see
+# docs/caddy-edge-runbook.md.
 
-    # Only allow internal network access
-    @internal_only remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
-    handle @internal_only {
-        reverse_proxy {$JAEGER_UPSTREAM:jaeger:16686}
-    }
-    handle {
-        respond "Access denied" 403
-    }
-}
-
-# ─── USSD Gateway (HTTP callback from telcos) ────────────────────────────────
+# ─── USSD gateway (telco callbacks, source-IP allowlist) ────────────────────
 ussd.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # USSD callbacks come from telco IP ranges - whitelist them
-    @telco_ips remote_ip {$TELCO_IP_RANGES:197.255.0.0/16 41.0.0.0/8}
-    handle @telco_ips {
-        reverse_proxy {$USSD_GATEWAY_UPSTREAM:ussd-gateway:8090} {
-            header_up X-Real-IP {remote_host}
-        }
-    }
-    handle {
-        respond "Unauthorized" 403
-    }
+	@telco_ips remote_ip {$TELCO_IP_RANGES:197.255.0.0/16 41.0.0.0/8 105.112.0.0/13}
+	handle @telco_ips {
+		# 2026-11-30 (W6): upstream corrected — the ussd compose service is
+		# ussd-service:8092 (docker-compose.production.yml), not
+		# ussd-gateway:8090.
+		reverse_proxy {$USSD_GATEWAY_UPSTREAM:ussd-service:8092} {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+	handle {
+		respond "Unauthorized" 403
+	}
 }
 
-# ─── Python Analytics / Lakehouse API ────────────────────────────────────────
+# ─── Python analytics / lakehouse API ───────────────────────────────────────
 analytics.{$INSUREPORTAL_DOMAIN:insureportal.ng} {
-    tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
+	tls {$CADDY_ACME_EMAIL:ops@insureportal.ng}
 
-    # Require service account token for analytics API
-    @analytics_api path /api/*
-    forward_auth @analytics_api {$KEYCLOAK_FORWARD_AUTH_URL:http://keycloak-auth-proxy:4181} {
-        uri /api/verify?rd={scheme}://{host}{uri}
-        copy_headers X-Auth-User X-Auth-Roles
-    }
+	# 2026-11-30 (W6): forward_auth removed — this is a service/Bearer API, and
+	# cookie-session forward_auth is the wrong tool for it
+	# (caddy-integration.md §2.3). Service authentication is enforced by the
+	# analytics service / downstream policy.
+	encode zstd gzip
 
-    encode zstd br gzip
-
-    reverse_proxy {$ANALYTICS_UPSTREAM:python-analytics:8001} {
-        header_up X-Forwarded-Proto https
-        transport http {
-            response_header_timeout 300s  # Long timeout for ML inference jobs
-        }
-    }
+	# 2026-11-30 (W6): upstream corrected — python-analytics listens on 8092
+	# (docker-compose.production.yml), not 8001.
+	reverse_proxy {$ANALYTICS_UPSTREAM:python-analytics:8092} {
+		header_up X-Forwarded-Proto https
+		transport http {
+			response_header_timeout 300s # Long timeout for ML inference jobs
+		}
+	}
 }
