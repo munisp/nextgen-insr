@@ -4,6 +4,8 @@ fn database_url() -> String {
     env::var("DATABASE_URL").unwrap_or_else(|_| "postgresql://insuretech:insuretech@localhost:5432/insuretech".to_string())
 }
 
+// 2026-11-30 (W4-B item 3): real JWT validation + Permify authz caching.
+mod authz;
 use actix_web::{web, App, HttpServer, HttpResponse};
 use serde::{Deserialize, Serialize};
 
@@ -175,32 +177,11 @@ impl OpenSearchLogger {
     }
 }
 
-// Keycloak JWT auth extractor (middleware tower layer)
-fn validate_jwt_token(auth_header: &str) -> Result<(String, String, Vec<String>), String> {
-    // Dev bypass
-    if env::var("DEV_AUTH_BYPASS").unwrap_or_default() == "true" {
-        return Ok(("dev-user".to_string(), "default".to_string(), vec!["admin".to_string(), "user".to_string()]));
-    }
-
-    if !auth_header.starts_with("Bearer ") {
-        return Err("missing bearer token".to_string());
-    }
-
-    // In production: validate JWT against Keycloak JWKS endpoint using jsonwebtoken crate
-    // For now: extract user from headers (validation handled by APISIX gateway)
-    Ok(("unknown".to_string(), "default".to_string(), vec!["user".to_string()]))
-}
-
-// Permify authorization check
-async fn permify_check(entity_type: &str, entity_id: &str, permission: &str, user_id: &str) -> bool {
-    let permify_addr = env::var("PERMIFY_ADDR").unwrap_or_default();
-    if permify_addr.is_empty() {
-        return true; // Permissive when Permify is not configured
-    }
-    // Production: use reqwest to POST to Permify /v1/tenants/{tenant}/permissions/check
-    let _ = (entity_type, entity_id, permission, user_id);
-    true // Fail open
-}
+// 2026-11-30 (W4-B item 3): the fail-open stubs that used to live here
+// (validate_jwt_token accepted ANY Bearer token; permify_check returned
+// true unconditionally) are DELETED — see the audit note in authz.rs.
+// JWT validation and authorization now live ONLY in authz:: and are wired
+// into every route (except /health) by the middleware below.
 
 // Initialize all middleware clients
 struct MiddlewareClients {
@@ -243,9 +224,25 @@ async fn main() -> std::io::Result<()> {
     let cert_reload_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cert_reload_flag_sighup = cert_reload_flag.clone();
 
+    // 2026-11-30 (W4-B item 3): authn/authz — fail-closed construction.
+    // PermifyAuthorizer::new errors when PERMIFY_ADDR is unset: the edge
+    // refuses to start without an authz backend rather than running
+    // permissive (the audited stub behavior).
+    let jwt_validator = web::Data::new(authz::JwtValidator::new());
+    let permify_authorizer = web::Data::new(
+        authz::PermifyAuthorizer::new(
+            env::var("PERMIFY_ADDR").unwrap_or_default(),
+            env::var("PERMIFY_TENANT").unwrap_or_else(|_| "t1".to_string()),
+        )
+        .expect("FATAL: PERMIFY_ADDR is required (fail-closed authz)"),
+    );
+
     let server = HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(cert_reload_flag.clone()))
+            .app_data(jwt_validator.clone())
+            .app_data(permify_authorizer.clone())
+            .wrap(actix_web::middleware::from_fn(authz::authz_middleware))
             .route("/health", web::get().to(health))
             .route("/api/v1/policy/evaluate", web::get().to(evaluate_policy))
             .route("/api/v1/mesh/status", web::get().to(get_mesh_status))

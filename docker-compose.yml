@@ -79,6 +79,55 @@ services:
     networks:
       - insureportal
 
+  # ── ledger-gateway (W4-B item 1, 2026-11-30): Go TigerBeetle gateway ────
+  # Autobatching native-client gateway in front of the TB cluster (replaces
+  # the per-transfer sidecar hop on opted-in hot paths). Opt-in profile:
+  # the platform only routes through it when TB_GATEWAY_URL is set
+  # (server/tbClient.ts) — default behavior is unchanged.
+  # VERSION NOTE (honest): the gateway's tigerbeetle-go v0.17 client needs
+  # a TB >= 0.17 cluster; this compose still runs 0.16.11 above. The
+  # gateway profile therefore ALSO expects you to bump the tigerbeetle
+  # image to a 0.17.x (data-file format migration — runbook required,
+  # ticketed) before it can connect; it fails closed otherwise.
+  ledger-gateway:
+    profiles: ["ledger-gateway"]
+    build: ./ledger-gateway
+    container_name: insureportal-ledger-gateway
+    restart: unless-stopped
+    environment:
+      TB_ADDRESSES: tigerbeetle:3000
+      TB_CLUSTER_ID: "0"
+      PORT: "3101"
+      GATEWAY_MAX_BATCH: "1024"
+      GATEWAY_LINGER_MS: "2"
+      # SHARD_MAP_JSON: unset = single-shard (docs/tb-sharding.md)
+    ports:
+      - "3101:3101"
+    depends_on:
+      tigerbeetle:
+        condition: service_started
+    networks:
+      - insureportal
+
+  # ── mojaloop-settlement-sidecar (T-W1-1, implemented W4-B 2026-11-30) ──
+  # Implements POST /mojaloop/settlement-transfer (the contract
+  # server/middleware/settlementMiddleware.ts:initiateIlpSettlementTransfer
+  # calls; previously unimplemented — the middleware failed closed against
+  # nothing). The sidecar itself fails closed (502) until MOJALOOP_URL
+  # points at a real Mojaloop switch; it never fabricates ILP terms.
+  mojaloop-settlement-sidecar:
+    build: ./services/go/mojaloop-settlement-sidecar
+    container_name: insureportal-mojaloop-sidecar
+    restart: unless-stopped
+    environment:
+      PORT: "8050"
+      # MOJALOOP_URL: unset = fail-closed 502 (see main.go honesty policy)
+      FSPIOP_SOURCE: insureportal
+    ports:
+      - "8050:8050"
+    networks:
+      - insureportal
+
   # ── Temporal ───────────────────────────────────────────────────────────────
   temporal:
     image: temporalio/auto-setup:1.24.2

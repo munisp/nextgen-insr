@@ -36,6 +36,18 @@ import { logger } from './_core/logger';
  */
 
 const TB_SIDECAR_URL = ENV.tbSidecarUrl;
+// 2026-11-30 (W4-B item 1): TB_GATEWAY_URL routes transfer POSTs through
+// the Go autobatching ledger-gateway (ledger-gateway/) instead of the
+// per-request sidecar hop. The gateway speaks the SAME /transfers
+// contract (string account ids, integer kobo, deterministic ref dedupe —
+// verified by its integration tests against a real cluster). UNSET = the
+// existing sidecar path, zero behavior change by default. First hot path
+// intended: premium receipt (insuranceWorkflows.payPremium — the
+// highest-volume transfer site); the flag is global because the gateway
+// implements the full contract, so per-path rollout is a config decision
+// rather than a code branch. Account reads/creation stay on the sidecar
+// URL unless the gateway is set (it serves those routes too).
+const TB_GATEWAY_URL = process.env.TB_GATEWAY_URL?.replace(/\/+$/, "") || null;
 const TB_TIMEOUT_MS = 2000;
 
 export interface TBTransferRequest {
@@ -324,7 +336,7 @@ export async function tbCreateTransfer(
 
   let res: Response;
   try {
-    res = await fetch(`${TB_SIDECAR_URL}/transfers`, {
+    res = await fetch(`${TB_GATEWAY_URL ?? TB_SIDECAR_URL}/transfers`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),
