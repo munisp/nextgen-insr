@@ -36,11 +36,46 @@ create_topic() {
     && echo "[Kafka] ✓ Topic: ${TOPIC} (${PARTITIONS} partitions, retention: ${RETENTION_MS}ms)"
 }
 
+# 2026-11-30 (W4-A item 5, infra-audit 96-partition tuning): create_topic
+# --if-not-exists is a NO-OP on existing topics — it can never raise the
+# partition count of an already-provisioned cluster, so the previous script
+# silently left hot topics at 12 forever. ensure_topic creates when absent
+# and ALTERs when the existing count is lower (Kafka only scales
+# partitions UP — the audit target is therefore the floor, never reduced).
+ensure_topic() {
+  local TOPIC=$1
+  local PARTITIONS=$2
+  local RETENTION_MS=$3
+  local CLEANUP_POLICY="${4:-delete}"
+  local CURRENT
+  CURRENT=$(kafka-topics.sh --bootstrap-server "${KAFKA_BROKERS}" --describe --topic "${TOPIC}" 2>/dev/null \
+    | grep -c "Partition: " || true)
+  if [ "${CURRENT}" = "0" ]; then
+    create_topic "${TOPIC}" "${PARTITIONS}" "${RETENTION_MS}" "${CLEANUP_POLICY}"
+  elif [ "${CURRENT}" -lt "${PARTITIONS}" ]; then
+    kafka-topics.sh \
+      --bootstrap-server "${KAFKA_BROKERS}" \
+      --alter \
+      --topic "${TOPIC}" \
+      --partitions "${PARTITIONS}" \
+      && echo "[Kafka] up-scaled: ${TOPIC} partitions ${CURRENT} -> ${PARTITIONS} (2026-11-30 audit target)"
+  else
+    echo "[Kafka] ok: ${TOPIC} already at ${CURRENT} partitions (>= target ${PARTITIONS})"
+  fi
+}
+
+# Hot topics (2026-11-30, infra-audit): partition-parallelism-bound —
+# transaction lifecycle + the fraud event firehose. Raised to the audited
+# 96-partition target via ensure_topic (alters existing clusters in place).
+# Cold topics (DLQs, settlement dailies, agent lifecycle, carrier status)
+# stay at their current counts: partitions cannot be reduced and idle
+# partitions cost broker memory/file-handles with zero consumer benefit.
+
 # ── Core transaction topics ───────────────────────────────────────────────────
 # 7 days retention for transaction events
-create_topic "insureportal.transactions.created"     12  604800000
-create_topic "insureportal.transactions.completed"   12  604800000
-create_topic "insureportal.transactions.failed"      12  604800000
+ensure_topic "insureportal.transactions.created"     96  604800000
+ensure_topic "insureportal.transactions.completed"     96  604800000
+ensure_topic "insureportal.transactions.failed"     96  604800000
 create_topic "insureportal.transactions.reversed"    6   604800000
 
 # ── Float management topics ───────────────────────────────────────────────────
@@ -50,7 +85,7 @@ create_topic "insureportal.float.topup.rejected"     6   604800000
 create_topic "insureportal.float.balance.updated"    6   86400000   # 1 day
 
 # ── Fraud detection topics ────────────────────────────────────────────────────
-create_topic "insureportal.fraud.events"             12  2592000000  # 30 days
+ensure_topic "insureportal.fraud.events"     96  2592000000  # 30 days
 create_topic "insureportal.fraud.alerts"             6   2592000000
 create_topic "insureportal.fraud.decisions"          6   2592000000
 

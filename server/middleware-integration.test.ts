@@ -246,15 +246,20 @@ describe("Dispute Middleware Integration", () => {
     expect(await mod.canProcessRefund("AGT001", "agent")).toBe(true);
   });
 
-  it("TigerBeetle refund reversal returns null when sidecar unavailable", async () => {
+  it("TigerBeetle refund reversal THROWS when sidecar unavailable (fail-closed)", async () => {
+    // 2026-11-30 (W4-A item 1 — dated contract change): the helper no
+    // longer returns null on outage; fail-open on a funds path is banned,
+    // so it throws a wrapped error naming the failure. This leg pins the
+    // fail-closed contract (sidecar unreachable in this test env).
     const mod = await import("./middleware/disputeMiddleware");
-    const result = await mod.tbRecordRefundReversal({
-      refundId: 1,
-      transactionRef: "TX-TEST",
-      agentId: "AGT001",
-      amount: 500,
-    });
-    expect(result).toBeNull();
+    await expect(
+      mod.tbRecordRefundReversal({
+        refundId: 1,
+        transactionRef: "TX-TEST",
+        agentId: "AGT001",
+        amount: 500,
+      })
+    ).rejects.toThrow(/Refund ledger entry failed/);
   });
 
   it("Dispute rate limit returns allowed when Redis unavailable", async () => {

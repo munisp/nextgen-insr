@@ -22,6 +22,7 @@ import logger from "../_core/logger";
 import { permifyCheck } from "../_core/permify";
 import { publishEvent, type KafkaTopic } from "../kafkaClient";
 import { fluvioProduce } from "../lib/fluvioClient";
+import { nairaToKobo } from "../lib/moneyKobo";
 import { cacheGet, cacheSet, cacheDel } from "../redisClient";
 import { tbCreateTransfer, type TBTransferRequest } from "../tbClient";
 
@@ -185,6 +186,32 @@ export async function setCachedHierarchyChain(
 
 // ── TigerBeetle: Double-Entry Commission Ledger ─────────────────────────
 // Uses the existing tbClient.ts which talks to the TB sidecar at ENV.tbSidecarUrl
+// 2026-11-30 (W4-A item 1): the request construction is now EXPOSED so saga
+// call sites can post TB FIRST and wrap their PG work in withTbCompensation
+// (PAY-1) — previously the req lived only inside this function, forcing
+// callers to invoke it inside PG transactions (TB-inside-PG-tx inversion:
+// a PG rollback after the TB commit orphaned the credit). Amount is exact
+// kobo via moneyKobo (was float Math.round(amount * 100)).
+export function buildCommissionCreditRequest(params: {
+  transactionId: number;
+  transactionRef: string;
+  agentId: number | string; // numeric FK or string agent code
+  amount: number;
+  entryType: "direct" | "hierarchy_split";
+  hierarchyLevel: number;
+}): TBTransferRequest {
+  return {
+    debitAccountId: "platform-commission-pool",
+    creditAccountId: `agent-commission-${params.agentId}`,
+    amount: nairaToKobo(params.amount),
+    ledger: 3000,
+    code: params.entryType === "direct" ? 301 : 302,
+    ref: params.transactionRef,
+    txType: "commission_credit",
+    agentId: String(params.agentId),
+  };
+}
+
 export async function tbRecordCommissionCredit(params: {
   transactionId: number;
   transactionRef: string;
@@ -194,16 +221,7 @@ export async function tbRecordCommissionCredit(params: {
   hierarchyLevel: number;
 }): Promise<{ transferId: string; syncStatus: string } | null> {
   try {
-    const req: TBTransferRequest = {
-      debitAccountId: "platform-commission-pool",
-      creditAccountId: `agent-commission-${params.agentId}`,
-      amount: Math.round(params.amount * 100), // kobo
-      ledger: 3000,
-      code: params.entryType === "direct" ? 301 : 302,
-      ref: params.transactionRef,
-      txType: "commission_credit",
-      agentId: String(params.agentId),
-    };
+    const req: TBTransferRequest = buildCommissionCreditRequest(params);
     const result = await tbCreateTransfer(req);
     if (result && result.id) {
       return { transferId: result.id, syncStatus: result.syncStatus };

@@ -62,6 +62,11 @@ services:
       # 2026-11-29 (W1-I): first-boot provisioning of the keycloak / temporal /
       # permify roles + databases that the other HA composes connect with.
       - ./init-ha-users.sh:/docker-entrypoint-initdb.d/init-ha-users.sh:ro
+      # 2026-11-30 (W4-A item 4, PITR): enable WAL archiving on first boot
+      # (archive_command cp → /wal-archive; the postgres-walg sidecar
+      # pushes from there — the DB image needs no wal-g binary).
+      - ./walg/wal-g-archive-init.sh:/docker-entrypoint-initdb.d/wal-g-archive-init.sh:ro
+      - postgres-0-wal-archive:/wal-archive
 
   postgres-1:
     <<: *repmgr-base
@@ -136,10 +141,37 @@ services:
       retries: 12
       start_period: 30s
 
+  # 2026-11-30 (W4-A item 4, infra-audit PITR): wal-g sidecar for the
+  # primary — ships WAL from the shared archive volume and takes scheduled
+  # base backups (wal-g backup-push). WAL-G chosen over pgBackRest: the
+  # stack already runs MinIO (S3-compatible) and wal-g has first-class
+  # single-binary S3 support — pgBackRest would add a repo-host model for
+  # zero gain here. IMAGE: no official wal-g image is published; build the
+  # pinned release per docs/pitr-wal-g-runbook.md §Build.
+  postgres-walg:
+    image: wal-g:3.0.5-local
+    restart: unless-stopped
+    networks: [pos54-net]
+    env_file:
+      # Copy infra/postgres/walg/walg.env.example → walg.env with real
+      # values (REPLACE_ME_* sentinels; never commit real credentials).
+      - ./walg/walg.env
+    environment:
+      WALG_S3_PREFIX: ${WALG_S3_PREFIX:-s3://insureportal-pitr/postgres-0}
+    volumes:
+      - postgres-0-wal-archive:/wal-archive
+      - postgres-0-data:/bitnami/postgresql:ro
+      - ./walg/walg-runner.sh:/usr/local/bin/walg-runner.sh:ro
+    entrypoint: ["/bin/bash", "/usr/local/bin/walg-runner.sh"]
+    depends_on:
+      postgres-0:
+        condition: service_healthy
+
 volumes:
   postgres-0-data:
   postgres-1-data:
   postgres-2-data:
+  postgres-0-wal-archive:
 
 networks:
   pos54-net:

@@ -60,6 +60,7 @@ import {
 } from "../lib/archivalCronWorker";
 import { startPoolMonitor } from "../lib/dbPoolMonitor";
 import { enforceEnvironment } from "../lib/envValidation";
+import { startGlBridgeWorker } from "../lib/glBridge";
 import { setupGracefulShutdown } from "../lib/gracefulShutdown";
 import { getRedisClient } from "../lib/redisClient";
 import { verifyWebhookHmac, captureRawBody } from "../middleware/webhookHmac";
@@ -1013,6 +1014,9 @@ async function startServer() {
 
   // SAR retry cron — every 15 minutes, retries pending NFIU submissions
   startSarRetryCronSchedule();
+  // 2026-11-30 (W4-A item 2): TB→GL bridge worker — drains the GL posting
+  // outbox (60s interval + startup catch-up; sar-retry-cron pattern).
+  startGlBridgeWorker(async () => (await import("../db")).getDb());
   logger.info(
     "[Cron] Dispute auto-escalation (15min), KYC expiry check (daily 06:00), policy lifecycle sweep (daily 03:00) and SAR retry (15min) registered"
   );

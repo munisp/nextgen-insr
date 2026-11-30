@@ -56,6 +56,7 @@ import {
 import { policyQuotes } from "../../drizzle/schema.additions";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
+import { enqueueGlPosting, enqueueGlPostingRaw } from "../lib/glBridge";
 import { nairaToKobo, koboToNaira, proRataKobo, wholeDaysBetween } from "../lib/moneyKobo";
 import {
   PRODUCT_CODE_REGEX,
@@ -600,8 +601,12 @@ export const insuranceWorkflowsRouter = router({
       };
       const tbResult = await tbCreateTransfer({ ...tbReq });
 
-      const payment = await withTbCompensation("insuranceWorkflows.payPremium", tbReq, async () => {
-        const [row] = await db.insert(premiumPayments).values({
+      // 2026-11-30 (W4-A item 2): the closure is now a real PG transaction
+      // (payment row + activation + GL outbox intent commit ATOMICALLY) and
+      // enqueues the premium_receipt GL posting (TB→GL bridge; idempotent
+      // on the payment ref).
+      const payment = await withTbCompensation("insuranceWorkflows.payPremium", tbReq, () => db.transaction(async (tx) => {
+        const [row] = await tx.insert(premiumPayments).values({
           policyId: input.policyId,
           paymentReference: paymentRef,
           amount: String(input.amount),
@@ -618,12 +623,18 @@ export const insuranceWorkflowsRouter = router({
         // Activate policy only when the premium is fully covered (INS-10:
         // underpayment stays on the partial-payment ledger, no activation).
         if (!isPartial) {
-          await db.update(policies)
+          await tx.update(policies)
             .set({ status: "active", updatedAt: new Date() })
             .where(and(eq(policies.id, input.policyId), eq(policies.status, "bound")));
         }
+        await enqueueGlPosting(tx, {
+          tbRef: paymentRef,
+          transferClass: "premium_receipt",
+          amountKobo: tbReq.amount,
+          memo: `premium payment policy ${input.policyId}`,
+        });
         return row;
-      });
+      }));
 
       await emitFluvioEvent(db, "payment-events", {
         eventType: isPartial ? "payment.premium_partial" : "payment.premium_paid",
@@ -904,6 +915,14 @@ export const insuranceWorkflowsRouter = router({
             target: policyLifecycleStates.policyId,
             set: { lapsedAt: null, expiredAt: null, arrearsAmount: "0", updatedAt: new Date() },
           });
+        // 2026-11-30 (W4-A item 2): renewal premium is a premium_receipt —
+        // GL intent enqueued atomically with the term-roll transaction.
+        await enqueueGlPosting(tx, {
+          tbRef: paymentRef,
+          transferClass: "premium_receipt",
+          amountKobo: tbReq.amount,
+          memo: `renewal premium policy ${policy.id}`,
+        });
       }));
 
       await emitFluvioEvent(db, "policy-events", {
@@ -1030,15 +1049,46 @@ export const insuranceWorkflowsRouter = router({
       const refundAmount = Number(koboToNaira(refundAfterClawbackKobo));
 
       let refundTbRef: string | null = null;
+      let refundTbReq: {
+        debitAccountId: string; creditAccountId: string; amount: number;
+        ref: string; txType: string;
+      } | null = null;
       if (refundAfterClawbackKobo > 0) {
-        const tbResult = await tbCreateTransfer({
+        refundTbReq = {
           debitAccountId: "insurer-premium-pool",
           creditAccountId: `customer-${policy.customerId}`,
           amount: refundAfterClawbackKobo, // exact integer kobo (was float *100)
           ref: `REFUND-COOLOFF-${input.policyId}`,
           txType: "premium_refund",
-        });
-        refundTbRef = tbResult?.id ?? null;
+        };
+        // 2026-11-30 (W4-A item 3 — the cancelled-unrefunded residual): the
+        // INS-12 state flip above COMMITS before this refund leg (that
+        // ordering is load-bearing — it makes a concurrent cancel lose the
+        // race BEFORE money moves). If the refund transfer now fails, the
+        // policy would be left cancelled-without-refund; the catch below
+        // therefore RESTORES the prior status with a guarded update (only
+        // from 'cancelled' at this exact effectiveDate — a concurrent
+        // re-cancel or reinstate can't be clobbered), then rethrows
+        // (fail-closed: the caller sees the error, no silent money gap).
+        try {
+          const tbResult = await tbCreateTransfer({ ...refundTbReq });
+          refundTbRef = tbResult?.id ?? null;
+        } catch (refundErr) {
+          await db.update(policies).set({
+            status: policy.status,
+            cancellationDate: null,
+            cancellationReason: null,
+            updatedAt: new Date(),
+          }).where(and(
+            eq(policies.id, input.policyId),
+            eq(policies.status, "cancelled"),
+            eq(policies.cancellationDate, effectiveDate),
+          ));
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: `Cancellation rolled back — refund transfer failed: ${(refundErr as Error).message}`,
+          });
+        }
       }
 
       // INS-12 + W3-A item 9: commission clawback quantum is the commission
@@ -1071,7 +1121,12 @@ export const insuranceWorkflowsRouter = router({
         }
       }
 
-      await db.insert(policyWorkflowEvents).values({
+      // 2026-11-30 (W4-A item 3): the cancellation's durable workflow record
+      // is a DB-record-after-TB-transfer — wrapped so a failure here
+      // compensates the committed refund (no unrecorded money movement).
+      // The clawback insert above stays non-blocking by design (reviewed
+      // via commissionClawback router).
+      const insertCancelRecord = () => db.insert(policyWorkflowEvents).values({
         policyId: input.policyId,
         eventType: "policy.cancelled",
         fromStatus: policy.status,
@@ -1081,6 +1136,11 @@ export const insuranceWorkflowsRouter = router({
         // claims-paid clawback alongside the amount.
         payload: { reason: input.reason, effectiveDate: effectiveDate.toISOString(), refundAmount, coolingOff: withinCoolingOff, refundBasis, claimsClawedBack: Number(koboToNaira(clawedBackKobo)) },
       });
+      if (refundTbReq) {
+        await withTbCompensation("insuranceWorkflows.cancelPolicy", refundTbReq, insertCancelRecord);
+      } else {
+        await insertCancelRecord();
+      }
 
       await emitFluvioEvent(db, "policy-events", { eventType: "policy.cancelled", policyId: input.policyId, reason: input.reason });
       // AB-10: refund-loop velocity detection (fire-and-forget; never blocks cancel).
@@ -1935,6 +1995,15 @@ export const insuranceWorkflowsRouter = router({
               [claim.policyId]
             );
           }
+          // 2026-11-30 (W4-A item 2): claim_payout GL intent enqueued
+          // atomically with the settlement transaction (idempotent on the
+          // deterministic payRef — replays never double-post).
+          await enqueueGlPostingRaw(client, {
+            tbRef: payRef,
+            transferClass: "claim_payout",
+            amountKobo: tbReq.amount,
+            memo: `claim ${input.claimId} settlement payout`,
+          });
           return { payment: ins.rows[0], replayed: false };
         }));
 
@@ -2825,11 +2894,22 @@ export const insuranceWorkflowsRouter = router({
         const [updated] = await withTbCompensation(
           "insuranceWorkflows.updateClaimRecoveryStatus",
           tbReq,
-          () => db.update(claimRecoveries).set({
-            status: input.status,
-            tbRef: postedTbRef ?? input.tbRef ?? rec.tbRef,
-            updatedAt: new Date(),
-          }).where(eq(claimRecoveries.id, input.recoveryId)).returning()
+          // 2026-11-30 (W4-A item 2): recovery_receipt GL intent enqueued
+          // atomically with the status flip (RECOVERY-<id> ref dedupes).
+          () => db.transaction(async (tx) => {
+            const [row] = await tx.update(claimRecoveries).set({
+              status: input.status,
+              tbRef: postedTbRef ?? input.tbRef ?? rec.tbRef,
+              updatedAt: new Date(),
+            }).where(eq(claimRecoveries.id, input.recoveryId)).returning();
+            await enqueueGlPosting(tx, {
+              tbRef: `RECOVERY-${rec.id}`,
+              transferClass: "recovery_receipt",
+              amountKobo: tbReq.amount,
+              memo: `claim ${rec.claimId} recovery receipt`,
+            });
+            return [row];
+          })
         );
         await emitAuditLog(db, "CLAIM_RECOVERY_STATUS", "claim_recovery", input.recoveryId, ctx.user?.id, {
           from: rec.status, to: input.status, tbRef: postedTbRef ?? input.tbRef ?? null,

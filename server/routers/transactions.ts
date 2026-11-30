@@ -66,6 +66,7 @@ import {
   getDb,
 } from "../db";
 import { enforceCustomerKycLimits } from "../lib/kycEnforcement";
+import { nairaToKobo } from "../lib/moneyKobo";
 import {
   transactionsTotal,
   transactionErrorsTotal,
@@ -74,7 +75,7 @@ import {
 } from "../metrics";
 import { getAgentFromCookie } from "../middleware/agentAuth";
 import { getIO } from "../socketSingleton";
-import { tbCreateTransfer, tbEnsureAgentAccount } from "../tbClient";
+import { tbCreateTransfer, tbEnsureAgentAccount, withTbCompensation } from "../tbClient";
 import { sendSms, buildConfirmationSms } from "../termii";
 // ─── Commission & loyalty rates ───────────────────────────────────────────────
 const COMMISSION_RATES: Record<string, number> = {
@@ -708,32 +709,34 @@ export const transactionsRouter = router({
           input.type === "Transfer" ? Math.min(input.amount * 0.001, 100) : 0;
 
         await tbEnsureAgentAccount(agent.agentId);
-        const tbResult = await tbCreateTransfer({
+        // 2026-11-30 (W4-A item 1, TB compensation sweep residual): the
+        // createTransaction insert below is a DB-record-after-TB-transfer —
+        // wrapped in withTbCompensation (a PG failure now compensates the
+        // committed transfer; previously it orphaned). The dead
+        // `if (tbResult) … else "persisted to PostgreSQL only"` branch is
+        // gone — tbCreateTransfer THROWS on outage (fail-closed), it never
+        // returns null. Exact kobo via moneyKobo (was float *100).
+        const tbReq = {
           debitAccountId: FLOAT_CREDIT_TYPES.has(input.type)
             ? "sys-bank-reserve"
             : `float-${agent.agentId}`,
           creditAccountId: FLOAT_CREDIT_TYPES.has(input.type)
             ? `float-${agent.agentId}`
             : "sys-bank-reserve",
-          amount: Math.round(input.amount * 100),
+          amount: nairaToKobo(input.amount),
           ledger: 2000,
           code: 300,
           ref,
           txType: input.type,
           agentId: agent.agentId,
-        });
+        };
+        const tbResult = await tbCreateTransfer({ ...tbReq });
 
-        if (tbResult) {
-          logger.info(
-            `[TB] Transfer committed: ${tbResult.id} (syncStatus=${tbResult.syncStatus})`
-          );
-        } else {
-          logger.warn(
-            `[TB] Sidecar unavailable — transaction ${ref} persisted to PostgreSQL only`
-          );
-        }
+        logger.info(
+          `[TB] Transfer committed: ${tbResult.id} (syncStatus=${tbResult.syncStatus})`
+        );
 
-        const tx = await createTransaction({
+        const tx = await withTbCompensation("transactions.create", tbReq, () => createTransaction({
           ref,
           agentId: agent.id,
           type: input.type,
@@ -751,7 +754,7 @@ export const transactionsRouter = router({
           deviceToken: input.deviceToken ?? null,
           metadata: input.metadata ?? null,
           idempotencyKey: input.idempotencyKey ?? null,
-        });
+        }));
 
         // ── Float update: local (authoritative) + platform sync (only when wired) ──
         // DD-LEGACY (F2): the platform float service previously defaulted to a

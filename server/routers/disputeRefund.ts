@@ -9,6 +9,7 @@ import { logger } from "../_core/logger";
 import { protectedProcedure, router } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb, writeAuditLog } from "../db";
+import { enqueueGlPosting } from "../lib/glBridge";
 import { nairaToKobo } from "../lib/moneyKobo";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, TBLedgerUnavailableError, withTbCompensation } from "../tbClient";
@@ -632,7 +633,16 @@ export const disputeRefundRouter = router({
         // 2026-11-30 (W3-B, TB compensation sweep): the refund status flip
         // below is a DB-record-after-TB-transfer — wrapped so a DB failure
         // posts the compensating reversal instead of orphaning the payout.
-        await withTbCompensation("disputeRefund.processPayout", tbReq, () => database
+        await withTbCompensation("disputeRefund.processPayout", tbReq, () => database.transaction(async tx => {
+          // 2026-11-30 (W4-A item 2): refund_payout GL intent enqueued
+          // atomically with the refund flip (payoutRef dedupes replays).
+          await enqueueGlPosting(tx, {
+            tbRef: payoutRef,
+            transferClass: "refund_payout",
+            amountKobo,
+            memo: `refund ${refund.ref} payout`,
+          });
+          return tx
           .update(refunds)
           .set({
             status: "processed",
@@ -640,7 +650,8 @@ export const disputeRefundRouter = router({
             updatedAt: new Date(),
             metadata: JSON.stringify({ tbTransferId: tbResult?.id ?? null, payoutRef }),
           })
-          .where(eq(refunds.ref, refund.ref)));
+          .where(eq(refunds.ref, refund.ref));
+        }));
 
         // 2026-09-19 (L-wave, L-S-4): durable audit of the payout with the
         // processing principal — refunds are funds movement and must be

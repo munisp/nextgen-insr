@@ -22,6 +22,7 @@ import logger from "../_core/logger";
 import { permifyCheck } from "../_core/permify";
 import { publishEvent, type KafkaTopic } from "../kafkaClient";
 import { fluvioProduce } from "../lib/fluvioClient";
+import { nairaToKobo } from "../lib/moneyKobo";
 import { cacheGet, cacheSet, cacheDel, cacheIncr } from "../redisClient";
 import { tbCreateTransfer, type TBTransferRequest } from "../tbClient";
 
@@ -120,23 +121,28 @@ export async function tbRecordRefundReversal(params: {
     const req: TBTransferRequest = {
       debitAccountId: `agent-float-${params.agentId}`,
       creditAccountId: "platform-refund-pool",
-      amount: Math.round(params.amount * 100), // kobo
+      amount: nairaToKobo(params.amount),
       ledger: 5000,
       code: 501,
       ref: `REF-${params.transactionRef}`,
       txType: "refund_reversal",
       agentId: params.agentId,
     };
+    // 2026-11-30 (W4-A item 1): fail-open `return null` removed — a funds
+    // helper that swallows a failed transfer and reports success-upstream
+    // violates fail-closed. Exact kobo via moneyKobo (was float *100).
     const result = await tbCreateTransfer(req);
     if (result && result.id) {
       return { transferId: result.id, syncStatus: result.syncStatus };
     }
-    return null;
+    throw new Error("TigerBeetle returned no transfer id");
   } catch (e) {
-    logger.warn(
-      `[TB-Refund] Transfer failed (fail-open): ${(e as Error).message}`
+    logger.error(
+      `[TB-Refund] Transfer failed (fail-closed): ${(e as Error).message}`
     );
-    return null;
+    throw new Error(
+      `Refund ledger entry failed — refusing to proceed without ledger record: ${(e as Error).message}`
+    );
   }
 }
 

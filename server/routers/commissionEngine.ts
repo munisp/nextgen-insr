@@ -74,6 +74,7 @@ import logger from "../_core/logger";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
+import { enqueueGlPosting } from "../lib/glBridge";
 import {
   publishCommissionEvent,
   getCachedSplitRatios,
@@ -81,6 +82,7 @@ import {
   invalidateSplitCache,
   getCachedHierarchyChain,
   setCachedHierarchyChain,
+  buildCommissionCreditRequest,
   tbRecordCommissionCredit,
   triggerCommissionPayoutWorkflow,
   canUpdateSplitRatios,
@@ -93,6 +95,7 @@ import {
   initiateIlpCommissionTransfer,
   getCommissionMiddlewareHealth,
 } from "../middleware/commissionMiddleware";
+import { withTbCompensation } from "../tbClient";
 
 
 // ── Default seed data (used for initial DB population) ──────────────────────
@@ -1120,27 +1123,42 @@ export const commissionEngineRouter = router({
           });
         }
 
-        const { row: updated, tbResult } = await db.transaction(async (tx) => {
-          // [TigerBeetle] Record double-entry credit via Go sidecar — first
-          // and inside the transaction, so a sidecar outage rolls back the
-          // approval instead of leaving a ledger-less approved row.
-          const tbResult = await tbRecordCommissionCredit({
-            transactionId: 0,
-            transactionRef: input.id,
-            agentId: payout.agentId,
-            amount: parseFloat(payout.amount as string),
-            entryType: "direct",
-            hierarchyLevel: 0,
+        // 2026-11-30 (W4-A item 1, TB-inside-PG-tx inversion fix): the TB
+        // credit previously committed INSIDE the PG transaction — a PG
+        // rollback after the TB commit orphaned the credit (money moved,
+        // payout row not approved). Now PAY-1: TB FIRST (committed), then
+        // the approval transaction wrapped in withTbCompensation — a PG
+        // failure posts the compensating reversal. A sidecar outage still
+        // fails the approval BEFORE any DB write (fail-closed, as before).
+        const commissionReq = buildCommissionCreditRequest({
+          transactionId: 0,
+          transactionRef: input.id,
+          agentId: payout.agentId,
+          amount: parseFloat(payout.amount as string),
+          entryType: "direct",
+          hierarchyLevel: 0,
+        });
+        const tbResult = await tbRecordCommissionCredit({
+          transactionId: 0,
+          transactionRef: input.id,
+          agentId: payout.agentId,
+          amount: parseFloat(payout.amount as string),
+          entryType: "direct",
+          hierarchyLevel: 0,
+        });
+        if (!tbResult) {
+          // Declared type is `| null` but the implementation is fail-closed
+          // (throws on outage); guard the unreachable null so the approval
+          // can never proceed without a ledger transfer id.
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Commission ledger record returned no transfer id",
           });
-          if (!tbResult) {
-            // Declared type is `| null` but the implementation is fail-closed
-            // (throws on outage); guard the unreachable null so the approval
-            // can never proceed without a ledger transfer id.
-            throw new TRPCError({
-              code: "INTERNAL_SERVER_ERROR",
-              message: "Commission ledger record returned no transfer id",
-            });
-          }
+        }
+        const { row: updated } = await withTbCompensation(
+          "commissionEngine.approvePayout",
+          commissionReq,
+          () => db.transaction(async (tx) => {
           const [row] = await tx
             .update(commissionPayouts)
             .set({
@@ -1232,8 +1250,17 @@ export const commissionEngineRouter = router({
             amount: parseFloat(payout.amount as string),
             metadata: { payoutId: input.id, tbTransferId: tbResult.transferId },
           });
-          return { row, tbResult };
-        });
+          // 2026-11-30 (W4-A item 2): commission_payout GL intent enqueued
+          // atomically with the approval (ref = payout id, deterministic).
+          await enqueueGlPosting(tx, {
+            tbRef: input.id,
+            transferClass: "commission_payout",
+            amountKobo: commissionReq.amount,
+            memo: `commission payout ${input.id} agent ${payout.agentId}`,
+          });
+          return { row };
+          })
+        );
 
         // [Fluvio] Stream payout event — post-commit, fail-open notification
         // semantics for this non-critical event type (see

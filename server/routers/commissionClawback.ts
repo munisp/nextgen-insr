@@ -13,11 +13,12 @@ import {
 import logger from "../_core/logger";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { nairaToKobo } from "../lib/moneyKobo";
 import {
   publishCommissionEvent,
-  tbRecordCommissionCredit,
   streamCommissionEvent,
 } from "../middleware/commissionMiddleware";
+import { tbCreateTransfer, withTbCompensation } from "../tbClient";
 
 export const commissionClawbackRouter = router({
   // F-12 (S87-02): the page's review workflow against the REAL
@@ -63,16 +64,52 @@ export const commissionClawbackRouter = router({
           code: "PRECONDITION_FAILED",
           message: "approve: database unavailable",
         });
-      const [row] = await db
-        .update(commissionClawbacks)
-        .set({ status: "applied" })
-        .where(
-          and(
-            eq(commissionClawbacks.id, input.id),
-            eq(commissionClawbacks.status, "pending")
+      // 2026-11-30 (W4-A item 1): approving a clawback is the FUNDS event —
+      // it now posts the REAL reversal (agent commission account → platform
+      // pool, positive exact-kobo amount, deterministic ref CLB-<id>),
+      // replacing the premature negative-amount post that used to fire at
+      // initiate. PAY-1: TB first, then the status flip wrapped in
+      // withTbCompensation (a DB failure compensates the committed
+      // reversal). Idempotent: the guarded update rejects a second
+      // approval, and the deterministic ref dedupes retried posts.
+      const [claw] = await db
+        .select({
+          agentId: commissionClawbacks.agentId,
+          clawbackAmount: commissionClawbacks.clawbackAmount,
+        })
+        .from(commissionClawbacks)
+        .where(eq(commissionClawbacks.id, input.id))
+        .limit(1);
+      if (!claw)
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "approve: no pending clawback with that id",
+        });
+      const clawbackTbReq = {
+        debitAccountId: `agent-commission-${claw.agentId}`,
+        creditAccountId: "platform-commission-pool",
+        amount: nairaToKobo(claw.clawbackAmount),
+        ledger: 3000,
+        code: 303, // commission clawback reversal
+        ref: `CLB-${input.id}`,
+        txType: "commission_clawback",
+        agentId: String(claw.agentId),
+      };
+      await tbCreateTransfer({ ...clawbackTbReq });
+      const [row] = await withTbCompensation(
+        "commissionClawback.approve",
+        clawbackTbReq,
+        () => db
+          .update(commissionClawbacks)
+          .set({ status: "applied" })
+          .where(
+            and(
+              eq(commissionClawbacks.id, input.id),
+              eq(commissionClawbacks.status, "pending")
+            )
           )
-        )
-        .returning({ id: commissionClawbacks.id });
+          .returning({ id: commissionClawbacks.id })
+      );
       if (!row)
         throw new TRPCError({
           code: "NOT_FOUND",
@@ -197,11 +234,13 @@ export const commissionClawbackRouter = router({
           agentId: input.agentId,
           amount: input.amount,
         } as any);
-        await tbRecordCommissionCredit({
-          agentId: input.agentId,
-          amount: -input.amount,
-          referenceId: `CLB-${clawback.id}`,
-        } as any);
+        // 2026-11-30 (W4-A item 1): REMOVED the premature TB post that
+        // lived here — it passed a NEGATIVE amount (invalid transfer) with
+        // a broken param (referenceId is not a helper field; the `as any`
+        // hid it → undefined ref → non-idempotent) at INITIATE, before any
+        // approval. The real clawback reversal now posts at APPROVE (the
+        // funds event) — see approve() below, PAY-1 wrapped.
+        void 0;
       } catch (e) {
         logger.warn(
           `[CommissionClawback] Middleware event failed: ${e instanceof Error ? e.message : String(e)}`

@@ -15,7 +15,6 @@ import { getDb } from "../db";
 import { fluvioProduce } from "../fluvio";
 import { publishEvent, type KafkaTopic } from "../kafkaClient";
 import { cacheSet, cacheGet } from "../redisClient";
-import { tbCreateTransfer } from "../tbClient";
 
 
 export const txDisputeArbitrationRouter = router({
@@ -205,13 +204,12 @@ export const txDisputeArbitrationRouter = router({
           600
         );
       } catch (err) { logger.error("[txDisputeArbitration] operation failed:: " + String(err)); }
-      try {
-        await tbCreateTransfer({
-          debitAccountId: "1",
-          creditAccountId: "2",
-          amount: input.refundAmount ?? 0,
-        });
-      } catch (err) { logger.error("[txDisputeArbitration] operation failed:: " + String(err)); }
+      // 2026-11-30 (W4-A item 1): REMOVED a placeholder-account TB transfer
+      // that lived here — debitAccountId "1" / creditAccountId "2" (not real
+      // accounts), amount in NAIRA units passed as kobo (no ×100), zero
+      // when refundAmount was undefined, and errors swallowed by the
+      // catch-log. Arbitration ADJUDICATES; the real refund moves through
+      // disputeRefund.processPayout (withTbCompensation, W3-B).
       try {
         await fluvioProduce("pos.txdisputearbitration", {
           value: JSON.stringify({
