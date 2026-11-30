@@ -310,81 +310,105 @@ describe("5. NPNC corrected join (naicomCompliance bulkNPNCScan)", () => {
   });
 });
 
-describe("6. endorsement TB compensation saga (W3-A fix cycle 1, FLAG 2)", () => {
+describe("6. endorsement TB compensation saga (W3-A fix cycles 1-2, FLAG 2)", () => {
   it("post-TB DB failure posts the compensating reversal — no orphan, honest error", async () => {
-    // REAL local HTTP sidecar recording every POSTed transfer (this is the
-    // external ledger endpoint our REAL tbClient talks to — the function
-    // under test is unmodified production code).
-    const received: Array<Record<string, unknown>> = [];
-    const { createServer } = await import("node:http");
-    const srv = createServer((rq, rs) => {
-      let body = "";
-      rq.on("data", c => { body += c; });
-      rq.on("end", () => {
-        received.push(JSON.parse(body) as Record<string, unknown>);
-        rs.writeHead(200, { "content-type": "application/json" });
-        rs.end(JSON.stringify({ id: `tb-${received.length}` }));
-      });
-    });
-    const port = await new Promise<number>((resolve, reject) => {
-      srv.once("error", reject);
-      srv.listen(0, "127.0.0.1", () => {
-        const a = srv.address();
-        resolve(a && typeof a === "object" ? a.port : 0);
-      });
-    });
-    // ENV (server/_core/env.ts) is captured at module load and FAILS CLOSED
-    // on missing/placeholder credentials — set BEFORE the import. Values are
-    // inert random strings that pass the placeholder screen; they are never
-    // used for a real call (the sidecar URL points at the local recorder).
-    process.env.TB_SIDECAR_URL = `http://127.0.0.1:${port}`;
-    // All requireEnv() names in server/_core/env.ts (grep-verified).
-    process.env.PLATFORM_API_KEY ??= "w3a9f1c7e2b64d08a3f5c1e97b2d4068";
-    process.env.PLATFORM_SERVICE_TOKEN ??= "c8d4e6a1f0b29374856a1c3d5e7f90b2";
-    process.env.KEYCLOAK_CLIENT_SECRET ??= "e7f5a3c9b1d28406f8a2c4e6b0d19375";
-    process.env.MINIO_SECRET_KEY ??= "b6d8f0a2c4e69173b5d7f9a1c3e50284";
-    process.env.APISIX_ADMIN_KEY ??= "a4c6e8f0b2d49617583a5c7e9f1b3d62";
-    const { withTbCompensation } = await import("../../server/tbClient");
+    // FIX CYCLE 2 (2026-11-30): the first version of this leg spawned its
+    // own recorder and repointed process.env.TB_SIDECAR_URL — the mutation
+    // LEAKED into other integration files sharing the CI vitest process
+    // (ECONNREFUSED to the dead recorder port in agentOnboardingI +
+    // journey-idempotency) and the recorder assertions raced module-level
+    // URL capture (tbClient caches ENV.tbSidecarUrl at import). Now the leg
+    // follows the repo idiom: the SHARED job ledger that globalSetup owns
+    // (protocol-faithful mini-TigerBeetle, or the real sidecar when CI
+    // provides TB_SIDECAR_URL) — ZERO env mutation, and observation via the
+    // ledger's own double-entry balances instead of a private recorder.
+    //
+    // Standalone runs (no globalSetup): spawn the repo's own mini-TB,
+    // scoped set+RESTORE of TB_SIDECAR_URL around this leg only.
+    const spawned = process.env.TB_SIDECAR_URL
+      ? null
+      : await (await import("./setup/miniTigerBeetle")).startMiniTigerBeetle(0);
+    const savedUrl = process.env.TB_SIDECAR_URL;
+    if (spawned) process.env.TB_SIDECAR_URL = spawned.url;
 
-    // The exact request shape approveEndorsement now builds.
-    const tbReq = {
-      debitAccountId: "customer-42",
-      creditAccountId: "insurer-premium-pool",
-      amount: 12_345,
-      ref: "ENDORSEMENT-END-TEST-0001",
-      txType: "endorsement_premium",
-    };
-
-    // The pgEffect: a REAL write against the REAL (PGlite) database that
-    // REALLY fails (duplicate primary key) — simulating the post-TB DB
-    // transaction failure the saga must compensate.
-    await client.query("CREATE TABLE IF NOT EXISTS endorsement_comp_probe (id integer PRIMARY KEY)");
-    await client.query("INSERT INTO endorsement_comp_probe VALUES (1)");
-    let caught: Error | null = null;
     try {
-      await withTbCompensation("insuranceWorkflows.approveEndorsement", tbReq, async () => {
-        await client.query("INSERT INTO endorsement_comp_probe VALUES (1)"); // real PK violation
+      const ledgerUrl = process.env.TB_SIDECAR_URL;
+      if (!ledgerUrl) throw new Error("TB_SIDECAR_URL must be set by globalSetup for this saga test");
+      const { tbCreateTransfer, withTbCompensation } = await import("../../server/tbClient");
+
+      // Float-prefixed ids so the ledger's own /agent/{id}/balance route
+      // can observe them; pid suffix isolates this leg from any other run.
+      const tag = `w3a-comp-${process.pid}`;
+      const debitAcct = `float-${tag}-debit`;
+      const creditAcct = `float-${tag}-credit`;
+      const tbReq = {
+        debitAccountId: debitAcct,
+        creditAccountId: creditAcct,
+        amount: 12_345,
+        ref: `ENDORSEMENT-${tag.toUpperCase()}`,
+        txType: "endorsement_premium",
+      };
+      const balanceOf = async (agentId: string): Promise<number> => {
+        const r = await fetch(`${ledgerUrl}/agent/${agentId}/balance`);
+        if (!r.ok) throw new Error(`balance lookup failed for ${agentId}: HTTP ${r.status}`);
+        const b = (await r.json()) as { balanceKobo: number };
+        return b.balanceKobo;
+      };
+
+      // 1. The original TB leg posts FIRST (exactly as approveEndorsement
+      //    does before entering the saga). Awaited → durable; no races.
+      await tbCreateTransfer({ ...tbReq });
+      expect(await balanceOf(`${tag}-debit`)).toBe(-12_345);
+      expect(await balanceOf(`${tag}-credit`)).toBe(12_345);
+
+      // 2. The pgEffect: a REAL write against the REAL (PGlite) database
+      //    that REALLY fails (duplicate primary key) — the post-TB DB
+      //    transaction failure the saga must compensate.
+      await client.query("CREATE TABLE IF NOT EXISTS endorsement_comp_probe (id integer PRIMARY KEY)");
+      await client.query("INSERT INTO endorsement_comp_probe VALUES (1)");
+      let caught: Error | null = null;
+      try {
+        await withTbCompensation("insuranceWorkflows.approveEndorsement", tbReq, async () => {
+          await client.query("INSERT INTO endorsement_comp_probe VALUES (1)"); // real PK violation
+        });
+      } catch (e) {
+        caught = e as Error;
+      }
+
+      // 3. Honest audit: original error rethrown, ANNOTATED with the
+      //    compensation outcome (the saga annotates with the ORIGINAL ref;
+      //    the reversal's own -REV ref is proven via balances below).
+      expect(caught).toBeTruthy();
+      expect(caught!.message).toContain("duplicate key");
+      expect(caught!.message).toContain("[TB compensation posted:");
+
+      // 4. No orphan — proven by the ledger's OWN double-entry balances:
+      //    the reversal (swapped accounts, same amount) nets both accounts
+      //    back to exactly zero. An orphaned charge would leave ±12_345.
+      expect(await balanceOf(`${tag}-debit`)).toBe(0);
+      expect(await balanceOf(`${tag}-credit`)).toBe(0);
+
+      // 5. The reversal is durable by ref: reposting the same reversal
+      //    payload is an idempotent replay, NOT a second money movement.
+      const replay = await tbCreateTransfer({
+        debitAccountId: creditAcct,
+        creditAccountId: debitAcct,
+        amount: 12_345,
+        ref: `${tbReq.ref}-REV`,
+        txType: "endorsement_premium_reversal",
       });
-    } catch (e) {
-      caught = e as Error;
+      expect(replay).toBeTruthy();
+      expect(await balanceOf(`${tag}-debit`)).toBe(0); // still zero — replay moved nothing
+      expect(await balanceOf(`${tag}-credit`)).toBe(0);
+    } finally {
+      // Scoped restore: standalone runs hand the env back untouched; in the
+      // full CI job this leg never mutated the env at all.
+      if (spawned) {
+        if (savedUrl === undefined) delete process.env.TB_SIDECAR_URL;
+        else process.env.TB_SIDECAR_URL = savedUrl;
+        await spawned.close();
+      }
     }
-    await new Promise<void>(r => srv.close(() => r()));
-
-    // Honest audit: original error rethrown, ANNOTATED with compensation.
-    expect(caught).toBeTruthy();
-    expect(caught!.message).toContain("duplicate key");
-    // withTbCompensation annotates with the ORIGINAL ref; the reversal's own
-    // -REV ref is asserted against the ledger recording below.
-    expect(caught!.message).toContain("[TB compensation posted: ENDORSEMENT-END-TEST-0001]");
-
-    // No orphan: the reversal hit the ledger — swapped accounts, same
-    // amount, -REV ref, reversal txType.
-    const rev = received.find(t => t.ref === "ENDORSEMENT-END-TEST-0001-REV");
-    expect(rev).toBeTruthy();
-    expect(rev!.debitAccountId).toBe("insurer-premium-pool");
-    expect(rev!.creditAccountId).toBe("customer-42");
-    expect(rev!.amount).toBe(12_345);
-    expect(rev!.txType).toBe("endorsement_premium_reversal");
   });
 
   it("approveEndorsement source routes its DB tx through withTbCompensation", () => {
