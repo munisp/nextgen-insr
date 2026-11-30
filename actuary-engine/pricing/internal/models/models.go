@@ -21,6 +21,11 @@ const (
 	ReasonAccumUnavailable  = "ACCUM_UNAVAILABLE"     // accumulation store down — fail-closed refer
 	ReasonLimitSumInsured   = "LIMIT_SUM_INSURED"     // per-risk sum-insured ceiling breached
 	ReasonLimitMaxPremium   = "LIMIT_MAX_PREMIUM"     // per-policy premium ceiling breached
+	// 2026-11-30 (W5-A item 5): a managed line with NO act_exposure_limits
+	// row is now fail-closed (refer), never silently unbounded — see
+	// service.go step 4a.
+	ReasonExposureLimitsMissing = "EXPOSURE_LIMITS_MISSING" // no limits row for a managed line — refer
+
 	ReasonRateVersionAbsent = "RATE_VERSION_ABSENT"   // no approved version for a managed line (503)
 	ReasonModelDomain       = "MODEL_OUT_OF_DOMAIN"   // variable level outside the rating model
 	ReasonKernelError       = "KERNEL_ERROR"          // numeric failure in the compute kernel

@@ -39,7 +39,10 @@ from ..reserving.triangles import (
 
 logger = logging.getLogger(__name__)
 
-RUN_STATUSES = ("computed", "approved", "retired")
+# 2026-11-30 (W5-A item 3): PG contract alignment. The enum act_run_status
+# (drizzle/0096) is ('draft','running','completed','approved','failed') — a
+# computed run persists as 'completed' ('computed' was never persistable).
+RUN_STATUSES = ("completed", "approved", "retired")
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,7 @@ class PgReserveRunStore:
                 """
                 INSERT INTO act_reserve_runs
                     ("productLineId", "asOf", method, "ultimateByOrigin", ibnr,
-                     "mackSd", "assumptionSetId", status, "tenantId")
+                     "mackSe", "assumptionSetId", status, "tenantId")
                 VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s, %s)
                 RETURNING id
                 """,
@@ -252,7 +255,7 @@ def run_monthly_reserve(
         "ibnr": result["total_ibnr"],
         "mack_sd": mack_sd,
         "assumption_set_id": assumption_set_id,
-        "status": "computed",
+        "status": "completed",
         "data_source": source,
     }
     run_id = store.insert_run(record)
@@ -276,7 +279,7 @@ def run_monthly_reserve(
         ibnr=result["total_ibnr"],
         mack_sd=mack_sd,
         assumption_set_id=assumption_set_id,
-        status="computed",
+        status="completed",
         data_source=source,
         triangle=triangle_dict,
     )

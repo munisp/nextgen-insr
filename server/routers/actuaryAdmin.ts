@@ -60,7 +60,7 @@
 import { z } from "zod";
 import { router } from "../_core/trpc";
 import { TRPCError } from "@trpc/server";
-import { eq, and, asc, ne } from "drizzle-orm";
+import { eq, and, asc, ne, sql } from "drizzle-orm";
 import { getDb } from "../db";
 import {
   actProductLines,
@@ -69,6 +69,7 @@ import {
   actReserveRuns,
   actCapitalRuns,
   actReferralRules,
+  actExposureLimits,
 } from "@schema";
 import { writeAuditLog } from "../lib/auditLogger";
 import { actuaryAdminProcedure } from "./actuaryRoleGuard";
@@ -603,6 +604,165 @@ export const actuaryAdminRouter = router({
 
   // Read-back for the RateAdmin page: versions + rules listings belong to
   // the admin surface (gated like the mutations above).
+  // 2026-11-30 (W5-A item 5): product-line + exposure-limit admin. The
+  // act_product_lines registry was unseeded with no admin surface (nothing
+  // could become a managed line); limits are administered here because the
+  // Go pricing service now REFUSES to rate a managed line that has no
+  // limits row (fail-closed, pricing/internal/service/service.go step 4a).
+  upsertProductLine: actuaryAdminProcedure("manage_rates")
+    .input(
+      z.object({
+        // PG enum act_product_line enforces the code set (fail-closed —
+        // single source of truth; do not duplicate the list here).
+        code: productLineSchema,
+        name: z.string().min(1).max(128),
+        ratingStyle: z.enum([
+          "frequency_severity", "burning_cost", "mortality_based", "exposure_based", "parametric",
+        ]),
+        isActive: z.boolean().default(true),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireRealDb();
+      const [row] = await db
+        .insert(actProductLines)
+        .values({
+          code: input.code as typeof actProductLines.$inferInsert.code,
+          name: input.name,
+          ratingStyle: input.ratingStyle,
+          isActive: input.isActive,
+        })
+        .onConflictDoUpdate({
+          target: actProductLines.code,
+          set: { name: input.name, ratingStyle: input.ratingStyle, isActive: input.isActive, updatedAt: new Date() },
+        })
+        .returning();
+      await audit({
+        action: "actuary_product_line_upsert",
+        resourceId: input.code,
+        metadata: { userId: ctx.user!.id, code: input.code, isActive: input.isActive },
+      });
+      return row;
+    }),
+
+  upsertExposureLimits: actuaryAdminProcedure("manage_rates")
+    .input(
+      z.object({
+        productLine: productLineSchema,
+        maxSumInsured: z.number().positive().optional(),
+        maxPremium: z.number().positive().optional(),
+        maxAggregateExposure: z.number().positive().optional(),
+        geoAccumulationLimit: z.record(z.string(), z.number().positive()).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireRealDb();
+      // The line must exist (managed registry) — limits on an unknown line
+      // fail closed via the FK, surfaced honestly.
+      const [line] = await db
+        .select({ id: actProductLines.id })
+        .from(actProductLines)
+        .where(eq(actProductLines.code, input.productLine as typeof actProductLines.$inferSelect.code))
+        .limit(1);
+      if (!line) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: `act_product_lines has no line '${input.productLine}' — create it (upsertProductLine) before setting limits`,
+        });
+      }
+      if (
+        input.maxSumInsured == null && input.maxPremium == null &&
+        input.maxAggregateExposure == null && input.geoAccumulationLimit == null
+      ) {
+        // A limits row with ALL fields null would leave the line bounded
+        // in name only — the fail-closed step 4a would pass while nothing
+        // is actually limited. Refuse.
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "at least one limit field is required (an all-null limits row is a false bound)",
+        });
+      }
+      const [row] = await db
+        .insert(actExposureLimits)
+        .values({
+          productLineId: line.id,
+          maxSumInsured: input.maxSumInsured != null ? String(input.maxSumInsured) : null,
+          maxPremium: input.maxPremium != null ? String(input.maxPremium) : null,
+          maxAggregateExposure: input.maxAggregateExposure != null ? String(input.maxAggregateExposure) : null,
+          geoAccumulationLimit: input.geoAccumulationLimit ?? null,
+        })
+        .onConflictDoUpdate({
+          target: actExposureLimits.productLineId,
+          set: {
+            maxSumInsured: input.maxSumInsured != null ? String(input.maxSumInsured) : null,
+            maxPremium: input.maxPremium != null ? String(input.maxPremium) : null,
+            maxAggregateExposure: input.maxAggregateExposure != null ? String(input.maxAggregateExposure) : null,
+            geoAccumulationLimit: input.geoAccumulationLimit ?? null,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      await audit({
+        action: "actuary_exposure_limits_upsert",
+        resourceId: input.productLine,
+        metadata: { userId: ctx.user!.id, productLine: input.productLine },
+      });
+      return row;
+    }),
+
+  // 2026-11-30 (W5-A item 6): DUAL REGISTRY RECONCILIATION (read-only,
+  // honest). rating_tables (legacy resolveRating) and act_rate_versions
+  // (actuary engine) are two registries for the same money question
+  // (actuary-audit Q2 defect 4) — the "future consolidation ticket" is
+  // still open and a forced migration this wave would be the risky kind
+  // of scope. What this wave DOES fix is the drift being INVISIBLE: this
+  // procedure reports, from real rows, where the registries disagree.
+  // Routing authority meanwhile is explicit (pricingRouter.ts): a line
+  // that is actuary-managed prices ONLY through the actuary engine.
+  reconcileRatingRegistries: actuaryAdminProcedure("manage_rates")
+    .query(async () => {
+      const db = await requireRealDb();
+      const legacy = await db.execute(sql`
+        SELECT "productCode", "coverageClass", id, version, status
+        FROM rating_tables WHERE status = 'active'
+      `);
+      const actuary = await db.execute(sql`
+        SELECT pl.code AS line, rv.id, rv.version, rv.status
+        FROM act_rate_versions rv JOIN act_product_lines pl ON pl.id = rv."productLineId"
+        WHERE rv.status = 'approved'
+      `);
+      const managed = await db.execute(sql`
+        SELECT code FROM act_product_lines WHERE "isActive" = true
+      `);
+      const rows = <T,>(r: unknown): T[] =>
+        Array.isArray(r) ? (r as T[]) : (((r as { rows?: T[] }).rows ?? []) as T[]);
+      const legacyRows = rows<{ productCode: string | null; coverageClass: string | null; id: number; version: number }>(legacy);
+      const actuaryRows = rows<{ line: string; id: number; version: string }>(actuary);
+      const managedLines = rows<{ code: string }>(managed).map(r => r.code);
+
+      const approvedLines = new Set(actuaryRows.map(r => r.line));
+      return {
+        // Managed lines with NO approved actuary version — the Go service
+        // fails closed 503 for these until a version is approved (honest:
+        // they are managed in name but unrateable today).
+        managedWithoutApprovedVersion: managedLines.filter(l => !approvedLines.has(l)),
+        // Coverage classes that still price on the LEGACY registry while a
+        // mapped actuary line exists — pricingRouter keeps these on the
+        // actuary engine for mapped lines, so a legacy table active for
+        // the same class is drift to retire, not a live authority.
+        legacyActiveForMappedClass: legacyRows.filter(r =>
+          r.coverageClass != null &&
+          ["motor", "health", "property", "group_life", "annuity", "credit", "micro", "liability"]
+            .includes(r.coverageClass)
+        ),
+        counts: {
+          legacyActiveTables: legacyRows.length,
+          approvedActuaryVersions: actuaryRows.length,
+          managedLines: managedLines.length,
+        },
+      };
+    }),
+
   listRateVersions: actuaryAdminProcedure("manage_rates")
     .input(z.object({ productLine: productLineSchema.optional() }).optional())
     .query(async ({ input }) => {

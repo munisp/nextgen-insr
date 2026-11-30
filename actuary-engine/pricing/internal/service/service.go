@@ -159,6 +159,16 @@ func (s *Service) Rate(ctx context.Context, req models.RateRequest) (models.Rate
 		ReasonCodes: []string{},
 	}
 
+	// Step 4a (2026-11-30, W5-A item 5): a managed line without an
+	// act_exposure_limits row is UNBOUNDED BY CONSTRUCTION (exposure.go
+	// header). That is no longer acceptable on the accept path: refer for
+	// limit configuration instead of rating an unbounded risk. The
+	// exposure-check endpoint keeps its advisory semantics (it reports
+	// limits absent rather than blocking).
+	if limits == nil {
+		return s.refer(ctx, req, resp, models.ReasonExposureLimitsMissing)
+	}
+
 	// Step 4: per-risk exposure ceiling (hard decline).
 	if breaches := exposure.CheckPreRates(limits, sumInsuredKobo); len(breaches) > 0 {
 		resp.Decision = models.DecisionDecline

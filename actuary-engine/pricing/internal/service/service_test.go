@@ -11,6 +11,7 @@ import (
 	"github.com/unified-insurance/actuary-engine/pricing/internal/kernels"
 	"github.com/unified-insurance/actuary-engine/pricing/internal/models"
 	"github.com/unified-insurance/actuary-engine/pricing/internal/reinsurance"
+	"github.com/unified-insurance/actuary-engine/pricing/internal/exposure"
 	"github.com/unified-insurance/actuary-engine/pricing/internal/service"
 )
 
@@ -166,6 +167,23 @@ func TestExposureDecline(t *testing.T) {
 	}
 	if resp.Decision != models.DecisionDecline || resp.ReasonCodes[0] != models.ReasonLimitSumInsured {
 		t.Fatalf("decision = %s %v, want decline LIMIT_SUM_INSURED", resp.Decision, resp.ReasonCodes)
+	}
+}
+
+// TestFailClosedNoLimits (2026-11-30, W5-A item 5): a managed line with an
+// approved version but NO act_exposure_limits row must REFER
+// EXPOSURE_LIMITS_MISSING (never silently accept an unbounded line).
+// Proven by swapping in an EMPTY limits set on top of the full fixture —
+// independent of any fixture gap.
+func TestFailClosedNoLimits(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	svc.Limits.Swap(exposure.NewSet(map[string]*exposure.Limits{}))
+	resp, err := svc.Rate(context.Background(), baseRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Decision != models.DecisionRefer || resp.ReasonCodes[0] != models.ReasonExposureLimitsMissing {
+		t.Fatalf("decision = %s %v, want refer EXPOSURE_LIMITS_MISSING", resp.Decision, resp.ReasonCodes)
 	}
 }
 
