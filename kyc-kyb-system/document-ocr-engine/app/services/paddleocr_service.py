@@ -13,8 +13,8 @@ from PIL import Image
 
 from app.models.schemas import (
     DocumentType,
-    ExtractionStatus,
     ExtractedField,
+    ExtractionStatus,
     OCRRequest,
     OCRResponse,
     OCRTextBlock,

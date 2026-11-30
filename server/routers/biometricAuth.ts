@@ -226,7 +226,10 @@ export const biometricAuthRouter = router({
         }
 
         return {
-          isReal: result.is_real ?? true,
+          // 2026-12-01 (W7-B, lead-applied F3): fail-closed on missing field —
+          // matches the strict adjudication in kycClient.ts:348 (isReal ===
+          // true only). Was `result.is_real ?? true` (fail-OPEN).
+          isReal: result.is_real === true,
           confidence: result.confidence ?? 0,
           deepfakeProbability: result.deepfake_probability ?? 0,
           deepfakeType: result.deepfake_type ?? "unknown",

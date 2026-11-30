@@ -3,7 +3,6 @@
 import base64
 import io
 import time
-from typing import Optional
 
 import numpy as np
 import structlog
@@ -22,6 +21,10 @@ from app.models.schemas import (
     LivenessResult,
     VerificationStatus,
 )
+
+# 2026-11-30 (W7-B fix1, verifier B2): bbox mapping lives in facial_area.py
+# (pure module, unit-testable without TensorFlow).
+from app.services.facial_area import facial_area_of as _facial_area_of
 
 logger = structlog.get_logger(__name__)
 
@@ -170,6 +173,10 @@ async def detect_liveness(request: LivenessRequest) -> LivenessResponse:
                 "multi_signal": spoof_details,
                 "quality_score": quality,
                 "challenge_type": request.challenge_type,
+                # 2026-11-30 (W7-B fix1, verifier B2): expose the retinaface
+                # bbox so multi-frame challenge callers can derive yaw/pitch
+                # movement evidence across frames.
+                "facial_area": _facial_area_of(faces),
             },
         )
 

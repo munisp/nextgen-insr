@@ -1,0 +1,14 @@
+# 2026-11-30 (W7-B): keep build context minimal and reproducible.
+.git
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+tests/
+*.md
+!README.md
+Dockerfile
+.dockerignore

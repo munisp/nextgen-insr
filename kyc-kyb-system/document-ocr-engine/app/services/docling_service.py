@@ -1,9 +1,7 @@
 """Docling integration for structured document parsing (PDF, complex layouts)."""
 
 import base64
-import io
 import time
-from typing import Optional
 
 import structlog
 
@@ -27,8 +25,8 @@ async def parse_document(request: DoclingParseRequest) -> DoclingParseResponse:
         converter = DocumentConverter()
 
         # Write temp file for Docling processing
-        import tempfile
         import os
+        import tempfile
 
         suffix = ".pdf" if request.file_type == "pdf" else ".png"
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:

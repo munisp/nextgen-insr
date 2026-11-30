@@ -1,11 +1,16 @@
 [project]
 name = "deepface-liveness-engine"
 version = "1.0.0"
-description = "World-class liveness detection and face verification engine using DeepFace"
+# 2026-11-30 (W7-B): "World-class" marketing claim removed.
+description = "Liveness detection and face verification engine using DeepFace"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
+    # 2026-11-30 (W7-B fix2, verifier N7): docling/deepface pull opencv 5.x
+    # TRANSITIVELY. No code path in this service calls cv2.CascadeClassifier
+    # (removed in cv2 5.x), so this is benign TODAY — if a cv2-dependent path
+    # is ever added here, pin opencv<5 like deepfake-detection-service does.
     "deepface>=0.0.93",
     "tf-keras>=2.16.0",
     "numpy>=1.26.0",
@@ -17,6 +22,14 @@ dependencies = [
     "structlog>=24.0.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
 [build-system]
 requires = ["setuptools>=68.0"]
-build-backend = "setuptools.backends._legacy:_Backend"
+# 2026-11-30 (W7-B fix1, verifier B1): the previous backend
+# ("setuptools.backends._legacy:_Backend") does not exist in ANY setuptools
+# version (verified 68-84) — pip install died with BackendUnavailable.
+build-backend = "setuptools.build_meta"

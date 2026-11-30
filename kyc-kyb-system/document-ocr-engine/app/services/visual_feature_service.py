@@ -1,10 +1,26 @@
-"""Vision Language Model service for intelligent document understanding."""
+"""Classical computer-vision visual-feature service for document analysis.
+
+2026-11-30 (W7-B): HONESTY RENAME. This module was previously named
+``vlm_service.py`` and described itself as a "Vision Language Model". It is
+NOT a VLM and never was: there is no neural network, no learned weights, and
+no layout-aware model here. What it actually is:
+
+  * a hand-crafted visual-feature extractor (aspect ratio, color-channel
+    ratios, edge/text density, skin-tone ratio, background uniformity), and
+  * a heuristic tamper detector (block-variance uniformity + FFT-based
+    double-compression artifact analysis, see ``_check_tampering``).
+
+These heuristics are REAL code but WEAK signals: they are one signal among
+several and must not be treated as authoritative document authentication.
+The real document-understanding path for PDF business documents (memart,
+CAC certificates) is Docling (``docling_service.py``). If a genuine
+layout-aware model is integrated in future, its provenance must be
+documented and this comment updated.
+"""
 
 import base64
 import io
-import re
 import time
-from typing import Optional
 
 import numpy as np
 import structlog
@@ -22,7 +38,9 @@ from app.models.schemas import (
 
 logger = structlog.get_logger(__name__)
 
-# VLM-based document classification using visual features
+# Classical-CV document classification using hand-crafted visual features.
+# 2026-11-30 (W7-B): renamed from "VLM-based" — no learned model is involved;
+# these signatures are manually chosen heuristics with known weak accuracy.
 DOCUMENT_VISUAL_SIGNATURES: dict[DocumentType, dict[str, float]] = {
     DocumentType.NATIONAL_ID: {"aspect_min": 1.4, "aspect_max": 1.8, "green_dominant": 0.3},
     DocumentType.DRIVERS_LICENSE: {"aspect_min": 1.4, "aspect_max": 1.7, "has_photo_region": 0.8},
