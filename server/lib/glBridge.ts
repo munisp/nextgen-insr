@@ -26,7 +26,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { koboToNaira } from "./moneyKobo";
 import { glBridgeMap, glEntries, glPostingOutbox } from "../../drizzle/schema";
-import logger from "../_core/logger";
+import { logger } from "../_core/logger"; // 2026-11-30 (W4-A fix1, CI ratchet): named import — the default import shadowed the named export (import/no-named-as-default)
 
 /** Max drain attempts before a row is parked as 'dead' (loud, queryable). */
 const MAX_ATTEMPTS = 10;

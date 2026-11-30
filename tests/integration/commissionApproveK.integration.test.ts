@@ -13,6 +13,7 @@
  */
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { spawn, type ChildProcess } from "child_process";
+import fs from "fs";
 import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -214,6 +215,19 @@ describe("K-wave: commission approvePayout hardening (real PGlite DB)", () => {
     mountedEngine = mkRouter({ commissionEngine: commissionEngineRouter });
     const db = (await getDb())!;
     await db.execute(DDL as never);
+    // 2026-11-30 (W4-A fix1): approvePayout now also enqueues a TB→GL
+    // bridge posting (gl_posting_outbox) atomically inside the approval
+    // transaction. Apply the REAL migration SQL from disk (0100 creates
+    // gl_bridge_map + gl_posting_outbox and seeds the CoA mapping) — not a
+    // hand-drawn projection.
+    const bridgeSql = fs.readFileSync(
+      path.join(REPO_ROOT, "drizzle", "0100_gl_bridge.sql"),
+      "utf8"
+    );
+    for (const stmt of bridgeSql.split("--> statement-breakpoint")) {
+      const sqlText = stmt.trim();
+      if (sqlText) await db.execute(sqlText as never);
+    }
   }, 120_000);
 
   afterAll(async () => {
@@ -294,13 +308,53 @@ describe("K-wave: commission approvePayout hardening (real PGlite DB)", () => {
     // an approve that DID persist (retry → CONFLICT; dishonest contract).
     // No audit row either: the audit insert is in the same transaction
     // (T-C3-8), so it rolls back with the approval.
-    await expectTrpcCode(caller.approvePayout({ id: cpId }), "INTERNAL_SERVER_ERROR");
+    // 2026-11-30 (W4-A item 1, contract change): approvePayout is now
+    // PAY-1 — the TigerBeetle commission credit commits FIRST (before the
+    // PG transaction) and the approval tx (approve + audit + GL-bridge
+    // outbox intent + Kafka publish) runs under withTbCompensation. The
+    // publish failure still rolls the WHOLE PG transaction back and the
+    // client still gets an honest ISE — but the already-committed TB
+    // credit is now explicitly REVERSED (`${cpId}-REV`) instead of
+    // orphaned (pre-W4-A the TB post lived inside the tx, so a rollback
+    // stranded the credit). Equal-or-stronger assertions below: the
+    // compensation is visible in the error AND nets the agent commission
+    // account to zero, and the outbox intent rolls back WITH the tx.
+    let leg1Err: unknown;
+    try {
+      await caller.approvePayout({ id: cpId });
+      throw new Error("expected approvePayout to throw, but it succeeded");
+    } catch (e) {
+      leg1Err = e;
+    }
+    expect((leg1Err as { code?: string })?.code).toBe("INTERNAL_SERVER_ERROR");
+    expect(String(leg1Err)).toContain(`TB compensation posted: ${cpId}`);
     const db = (await getDb())!;
     const st = (await db.execute(
       `SELECT status FROM commission_payouts WHERE id = ${pid}` as never
     )) as unknown as { rows?: Array<{ status: string }> };
     expect(st.rows?.[0]?.status).toBe("pending"); // rolled back, NOT approved
     expect((await auditRowsFor(cpId)).length).toBe(0);
+    // PAY-1 atomicity: the GL-bridge outbox intent was enqueued INSIDE the
+    // rolled-back transaction — no row may survive the rollback.
+    const ob1 = (await db.execute(
+      `SELECT COUNT(*)::int AS n FROM gl_posting_outbox WHERE tb_ref = '${cpId}'` as never
+    )) as unknown as { rows?: Array<{ n: number }> };
+    expect(ob1.rows?.[0]?.n).toBe(0);
+    // PAY-1 compensation on the REAL ledger: the credit landed (5000.00
+    // naira = 500000 kobo) and was then reversed — net zero (was: orphan).
+    const tbUrl = process.env.TB_SIDECAR_URL;
+    expect(tbUrl).toBeTruthy();
+    // commissionPayouts.agentId carries the AGENT CODE (seed: 'AG-KWAVE'),
+    // so the ledger account is agent-commission-AG-KWAVE (the helper's
+    // contract: "numeric FK or string agent code").
+    const acctRes = await fetch(`${tbUrl}/accounts/agent-commission-AG-KWAVE`);
+    expect(acctRes.status).toBe(200);
+    const acct = (await acctRes.json()) as {
+      credits_posted: string;
+      debits_posted: string;
+    };
+    expect(BigInt(acct.credits_posted)).toBe(500000n); // credit happened
+    expect(BigInt(acct.credits_posted) - BigInt(acct.debits_posted)).toBe(0n); // reversed
 
     // ── Leg 2: atomic commit path (TB + approve + audit in one tx) ────────
     // COMMISSION_AUDIT_FAIL_OPEN=true is the middleware's own documented
@@ -333,6 +387,21 @@ describe("K-wave: commission approvePayout hardening (real PGlite DB)", () => {
     expect(rows[0].new_value?.makerChecker).toEqual({
       requestedBy: null,
       approvedBy: 940011,
+    });
+
+    // 2026-11-30 (W4-A item 2): the commit path also enqueues the TB→GL
+    // bridge posting ATOMICALLY in the same transaction (outbox pattern —
+    // the bridge worker posts the gl_entries journal asynchronously, so no
+    // journal exists inline). Assert the durable intent landed.
+    const ob2 = (await db.execute(
+      `SELECT transfer_class, amount_kobo::text, status FROM gl_posting_outbox WHERE tb_ref = '${cpId}'` as never
+    )) as unknown as {
+      rows?: Array<{ transfer_class: string; amount_kobo: string; status: string }>;
+    };
+    expect(ob2.rows?.[0]).toEqual({
+      transfer_class: "commission_payout",
+      amount_kobo: "500000",
+      status: "pending",
     });
 
     // Re-approval: pre-transaction check → CONFLICT (idempotent refusal);
