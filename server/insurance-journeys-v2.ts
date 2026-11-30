@@ -499,6 +499,36 @@ export async function J03_ClaimsSettlementWorkflow(input: J03Input) {
       userId: input.customerId, amount: input.claimedAmount,
       transactionType: "claim_payout", traceId: input.paymentRef,
     });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "rust-fraud-gate",
+      metadata: { allowed: fraudGate.allowed, riskScore: fraudGate.riskScore, riskLevel: fraudGate.riskLevel, flags: fraudGate.flags, velocitySource: fraudGate.velocitySource } });
+
+    // 2026-12-01 (W5-B item 2): HONOR the fraud-gate verdict. Previously
+    // fraudGate.allowed was computed and then DISCARDED — velocity-blocked
+    // (or gate-unavailable, which fails closed with allowed=false) customers
+    // were scored but never stopped; only the Ollama flag + combinedScore>70
+    // branch could hold a claim. Now a block routes the claim to the staff
+    // adjudication queue with an honest status + audit row (the queue
+    // activity writes CLAIM_ROUTED_TO_ADJUDICATION) and the journey ends.
+    if (!fraudGate.allowed) {
+      currentStep = "pending_adjudication";
+      await routeClaimToAdjudicationQueue({
+        claimId: claim.claimId,
+        reason:
+          `Rust fraud-gate blocked the claim (riskScore ${fraudGate.riskScore}, riskLevel ${fraudGate.riskLevel}, ` +
+          `flags: ${fraudGate.flags.join(", ") || "none"}, velocitySource: ${fraudGate.velocitySource}) — ` +
+          `the gate's block verdict is honoured, never discarded`,
+        triggeredBy: input.triggeredBy,
+      });
+      await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "postgresql",
+        metadata: { claimId: claim.claimId, queue: "staff_adjudication", fraudGateBlocked: true } });
+      await emitInsuranceEvent({
+        topic: "claim.fraud.gate_blocked", eventType: "claim.fraud.gate_blocked", entityId: String(claim.claimId),
+        payload: { claimId: claim.claimId, riskScore: fraudGate.riskScore, flags: fraudGate.flags, velocitySource: fraudGate.velocitySource },
+      });
+      await recordJourneyComplete({ executionId, workflowId: `J03-${Date.now()}`, status: "completed",
+        resultSnapshot: { claimId: claim.claimId, decision: "pending_adjudication", fraudGateBlocked: true } });
+      return { success: true, claimId: claim.claimId, decision: "pending_adjudication" };
+    }
 
     // Step 4: Combined fraud check
     currentStep = "fraud_adjudication";

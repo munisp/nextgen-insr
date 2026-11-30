@@ -28,6 +28,7 @@ import { daprPublish } from "./daprClient";
 import { getDb } from "./db";
 import { fluvioProduce } from "./fluvio";
 // M-wave (2026-09-19): import group re-ordered to satisfy import/order.
+import { settleClaimPaymentCore } from "./lib/claimSettlement";
 import { J03_AUTO_ADJUDICATION_CAP_NGN } from "./lib/claimsJourneyPolicy";
 import { nairaToKobo, koboToNaira } from "./lib/moneyKobo";
 import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
@@ -37,13 +38,13 @@ import { resolveRating, RatingUnavailableError } from "./lib/ratingEngine";
 import { acquireLock, releaseLock, getRedisClient } from "./lib/redisClient";
 import { tbCreateTransfer, tbEnsureAgentAccount, tbGetAgentBalance } from "./tbClient";
 import {
-  customers, agents, policies, claims, policyQuotes, transactions,
+  customers, agents, policies, claims, claimWorkflowEvents, policyQuotes, transactions,
   kycVerifications, fraudAlerts, auditLog, notifications,
   insuranceProducts, underwritingApplications as underwritingApps,
   complianceChecks, policyRenewals, reinsuranceTreaties,
   posTerminals, idempotencyRecords, beneficiaries,
 } from "../drizzle/schema";
-import { premiums, claimsPayments, commissions } from "../drizzle/schema.additions";
+import { premiums, commissions } from "../drizzle/schema.additions";
 
 // ─── Helper: get DB instance ─────────────────────────────────────────────────
 async function db() {
@@ -1078,11 +1079,46 @@ export async function adjudicateClaim(input: {
     updatedAt: new Date(),
   }).where(eq(claims.id, input.claimId));
 
+  // 2026-12-01 (W5-B item 3): write the adjudication PROVENANCE row the
+  // hardened settlement core audits (claim_workflow_events —
+  // claim.approved/partially_approved). Previously this activity decided
+  // claims with no workflow event at all. triggeredBy is null because the
+  // journey auto-tier is a SYSTEM decision (the activity is server-trusted
+  // and capped above); the assigned adjuster id is recorded in the payload.
+  await d.insert(claimWorkflowEvents).values({
+    claimId: input.claimId,
+    eventType: `claim.${input.decision}`,
+    toStatus: statusMap[input.decision],
+    triggeredBy: null,
+    payload: {
+      source: "journey_auto_adjudication",
+      adjusterId: input.adjusterId,
+      approvedAmount: input.approvedAmount ?? null,
+    },
+  });
+
   await emit("claims-events", { eventType: `claim.${input.decision}`, claimId: input.claimId, approvedAmount: input.approvedAmount });
   await audit("CLAIM_ADJUDICATED", "claims", String(input.claimId), { decision: input.decision, approvedAmount: input.approvedAmount });
   return { decision: input.decision, approvedAmount: input.approvedAmount ?? null };
 }
 
+// 2026-12-01 (W5-B items 1+3): this activity previously re-implemented
+// settlement as a WEAKER parallel path — float `Math.round(amount*100)`
+// money math, no distributed lock, no withTbCompensation (a PG failure after
+// the TB leg orphaned a committed pool→claimant credit), no GL outbox, no
+// deductible/arrears netting (journeys paid approvedAmount GROSS), and an
+// UNGUARDED status flip. It now delegates to the SAME hardened core as the
+// staff router (server/lib/claimSettlement.ts): exact integer-kobo netting,
+// Redis lock, TB compensation, atomic guarded flip, claim_payout GL intent,
+// RBNS reserve close — plus the W5-B pre-settlement FRAUD GATE (blocked →
+// claim held to 'investigation', settlement refuses).
+//
+// SoD note: a journey/parametric settlement runs as a SYSTEM actor — the
+// settler/adjudicator principal split is N/A here; the compensating controls
+// are the journey auto-adjudication tier cap (J03_AUTO_ADJUDICATION_CAP_NGN,
+// staff-context only) and verified parametric trigger events. Caller-map at
+// change time: insurance-journeys-v2.ts (J03 step 9), insurance-journeys.ts
+// (J03 v1), server/lib/parametricEngine.ts (auto-payout).
 export async function settleClaimPayment(input: {
   claimId: number;
   approvedAmount: number;
@@ -1092,83 +1128,21 @@ export async function settleClaimPayment(input: {
   paymentRef: string;
 }): Promise<{ settled: boolean; tbTransferId: string | null; paymentId: number }> {
   const d = await db();
-
-  // Idempotency
-  const [existing] = await d.select().from(claimsPayments).where(eq(claimsPayments.paymentRef, input.paymentRef)).limit(1);
-  if (existing) return { settled: true, tbTransferId: existing.tbTransferId ?? null, paymentId: existing.id };
-
-  const [claim] = await d.select().from(claims).where(eq(claims.id, input.claimId)).limit(1);
-  if (!claim) throw new Error(`Claim ${input.claimId} not found`);
-  if (!["approved", "partially_approved"].includes(claim.status ?? "")) throw new Error(`Claim not approved for settlement`);
-
-  // M-wave (W1, 2026-09-19): defense in depth — this ACTIVITY (not just the
-  // trigger) enforces the same contract as the hardened router path
-  // (insuranceWorkflows.settleClaimPayment, L-S-3):
-  //   1. The settled amount is the server-side adjudicated
-  //      claim.approvedAmount — a caller/workflow-supplied figure that
-  //      disagrees with it is rejected, never paid.
-  //   2. The payout beneficiary resolves from the beneficiaries table
-  //      (beneficiary OF RECORD for the claim's policy). Caller-supplied
-  //      beneficiaryAccount/beneficiaryBank inputs are NEVER honoured; a
-  //      conflicting supplied account is rejected, and a claim with no
-  //      beneficiary of record fails closed.
-  const recordedAmount = Number(claim.approvedAmount ?? NaN);
-  if (!Number.isFinite(recordedAmount) || recordedAmount <= 0) {
-    throw new Error(`Claim ${input.claimId} has no recorded approvedAmount — adjudicate before settling (fail-closed)`);
-  }
-  if (Number(input.approvedAmount) !== recordedAmount) {
-    throw new Error(
-      `settleClaimPayment: supplied amount ${input.approvedAmount} does not match the adjudicated amount ${recordedAmount} for claim ${input.claimId}`
-    );
-  }
-
-  const [bene] = await d.select().from(beneficiaries)
-    .where(eq(beneficiaries.policyId, claim.policyId))
-    .orderBy(desc(beneficiaries.percentage)).limit(1);
-  if (!bene) {
-    throw new Error(
-      `Policy ${claim.policyId} has no beneficiary of record — settlement refused (fail-closed; caller-supplied accounts are never accepted)`
-    );
-  }
-  if (bene.isMinor && !bene.guardianName) {
-    throw new Error("Beneficiary is a minor with no guardian on record — assign a guardian before settlement");
-  }
-  const beneficiaryAccount = bene.nationalId ?? null;
-  if (input.beneficiaryAccount && input.beneficiaryAccount !== beneficiaryAccount) {
-    throw new Error(
-      `settleClaimPayment: beneficiaryAccount does not match the recorded beneficiary for policy ${claim.policyId}`
-    );
-  }
-  const beneficiaryBank = input.beneficiaryBank ?? null;
-
-  // TigerBeetle: insurer-claims-pool → claimant
-  const tbResult = await tbCreateTransfer({
-    debitAccountId: "insurer-claims-pool",
-    creditAccountId: `claimant-${claim.claimantId}`,
-    amount: Math.round(recordedAmount * 100),
-    ledger: 4000,
-    code: 800,
-    ref: input.paymentRef,
-    txType: "claim_settlement",
-  });
-
-  const [payment] = await d.insert(claimsPayments).values({
+  const result = await settleClaimPaymentCore(d, {
     claimId: input.claimId,
-    paymentRef: input.paymentRef,
-    amount: String(recordedAmount),
-    currency: "NGN",
     paymentMethod: input.paymentMethod,
-    beneficiaryAccount,
-    beneficiaryBank,
-    status: "processed",
-    tbTransferId: tbResult?.id ?? null,
-    processedAt: new Date(),
-  }).returning();
-
-  await d.update(claims).set({ status: "paid", paidAmount: String(recordedAmount), settlementDate: new Date(), updatedAt: new Date() }).where(eq(claims.id, input.claimId));
-  await emit("payment-events", { eventType: "claim.settled", claimId: input.claimId, amount: recordedAmount, tbTransferId: tbResult?.id });
-  await audit("CLAIM_SETTLED", "claims", String(input.claimId), { amount: recordedAmount, tbTransferId: tbResult?.id ?? null });
-  return { settled: true, tbTransferId: tbResult?.id ?? null, paymentId: payment.id };
+    paymentRef: input.paymentRef,
+    expectedApprovedAmount: input.approvedAmount,
+    beneficiaryAccount: input.beneficiaryAccount,
+    beneficiaryBank: input.beneficiaryBank,
+    actor: { kind: "system", label: "journey-activities.settleClaimPayment" },
+    source: "journey-activities.settleClaimPayment",
+  });
+  return {
+    settled: true,
+    tbTransferId: result.tbTransferId,
+    paymentId: Number((result.payment as { id: number }).id),
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

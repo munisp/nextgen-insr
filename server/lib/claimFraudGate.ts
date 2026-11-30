@@ -1,0 +1,205 @@
+/**
+ * claimFraudGate.ts — 2026-12-01 (W5-B item 1)
+ *
+ * Pre-settlement fraud gate for the claims payout path. Before ANY money
+ * moves (staff router or journey/parametric activity), the claim is scored
+ * through the REAL in-repo fraud pipeline:
+ *
+ *   - model: heuristic-v1 (server/lib/claimRiskScorer.ts) — the same
+ *     transparent weighted formula + system_config weights the W2-C
+ *     mlScoringService uses; weights load FAILS LOUD when unset.
+ *   - ledger: every gate evaluation appends a REAL row to
+ *     fraud_assessments (migration 0098) and stamps claims."fraudScore",
+ *     so the previously write-only fraud columns now drive a control.
+ *   - block threshold: system_config key
+ *     'claims.fraud.settleBlockThreshold' (seeded by migration 0102),
+ *     parsed fail-loud — no hidden magic constant.
+ *
+ * FAIL-CLOSED CONTRACT (funds path): ANY failure to score — weights config
+ * missing/malformed, threshold config missing/malformed, claim/policy rows
+ * unreadable — throws PRECONDITION_FAILED and the settlement does NOT
+ * proceed. A fraud-scoring outage can never produce a silent settle.
+ *
+ * A claim is BLOCKED (held for review) when:
+ *   1. claims."isFraudSuspected" is already true (flag written by the
+ *      journey Ollama/ML checks — previously never read), or
+ *   2. the freshly computed heuristic-v1 score >= the configured threshold.
+ * Blocking is performed by the caller (claimSettlement.ts), which moves the
+ * claim to 'investigation' with a workflow event + audit row.
+ */
+import { TRPCError } from "@trpc/server";
+import { and, count, eq } from "drizzle-orm";
+
+import { claims, fraudAssessments, policies, systemConfig } from "../../drizzle/schema";
+import type { getDb } from "../db";
+import {
+  computeClaimRiskScore,
+  loadClaimRiskWeights,
+  type ClaimRiskRawFeatures,
+} from "./claimRiskScorer";
+
+type GateDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+/** system_config key holding the settlement block threshold (migration 0102). */
+export const SETTLE_FRAUD_THRESHOLD_CONFIG_KEY = "claims.fraud.settleBlockThreshold";
+
+export interface ClaimFraudAssessment {
+  decision: "allowed" | "blocked";
+  reason: string;
+  /** heuristic-v1 score in [0,1]; for a pre-flagged claim the recorded score (or 1). */
+  score: number;
+  riskBand: "low" | "medium" | "high";
+  threshold: number | null;
+  modelType: string;
+}
+
+/** Validate the configured block threshold. Throws (fail-loud) on malformed. */
+export function parseSettleFraudThreshold(raw: string): number {
+  const t = Number(raw);
+  if (!Number.isFinite(t) || t <= 0 || t > 1) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        `settle_fraud_threshold_malformed: system_config '${SETTLE_FRAUD_THRESHOLD_CONFIG_KEY}' ` +
+        `must be a number in (0,1] (got '${raw}')`,
+    });
+  }
+  return t;
+}
+
+/**
+ * Load the settlement block threshold from system_config. FAILS LOUD when
+ * unset — the gate never falls back to an embedded default.
+ */
+export async function loadSettleFraudThreshold(db: GateDb): Promise<number> {
+  const [row] = await db
+    .select()
+    .from(systemConfig)
+    .where(eq(systemConfig.key, SETTLE_FRAUD_THRESHOLD_CONFIG_KEY))
+    .limit(1);
+  if (!row) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        `settle_fraud_threshold_unset: system_config '${SETTLE_FRAUD_THRESHOLD_CONFIG_KEY}' is not configured ` +
+        `(migration 0102 seeds the documented default) — settlement refuses to score (fail-closed)`,
+    });
+  }
+  return parseSettleFraudThreshold(row.value);
+}
+
+/**
+ * Extract the real heuristic-v1 features for a claim. Same semantics as
+ * mlScoringService.extractClaimFeatures (W2-C) — kept in this lib so the
+ * settlement path does not import a router module. Fail-loud on missing
+ * policy / unusable premium.
+ */
+async function extractSettlementFraudFeatures(
+  db: GateDb,
+  claim: typeof claims.$inferSelect,
+): Promise<ClaimRiskRawFeatures> {
+  const [policy] = await db
+    .select()
+    .from(policies)
+    .where(eq(policies.id, claim.policyId))
+    .limit(1);
+  if (!policy) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: `claim_policy_missing: claims row ${claim.id} references policies id ${claim.policyId} which does not exist`,
+    });
+  }
+  const claimedAmount = Number(claim.claimedAmount);
+  const annualPremium = Number(policy.annualPremium);
+  if (!Number.isFinite(annualPremium) || annualPremium <= 0) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: `policy_premium_invalid: policies id ${policy.id} annualPremium is '${policy.annualPremium}' — cannot compute amountToPremiumRatio`,
+    });
+  }
+  const [historyRow] = await db
+    .select({ total: count() })
+    .from(claims)
+    .where(eq(claims.claimantId, claim.claimantId));
+  const [fraudRow] = await db
+    .select({ total: count() })
+    .from(claims)
+    .where(
+      and(eq(claims.claimantId, claim.claimantId), eq(claims.isFraudSuspected, true)),
+    );
+  const policyAgeDays =
+    policy.startDate && claim.reportedDate
+      ? Math.floor((claim.reportedDate.getTime() - policy.startDate.getTime()) / 86_400_000)
+      : null;
+  return {
+    amountToPremiumRatio: claimedAmount / annualPremium,
+    claimantHistoryCount: Number(historyRow?.total ?? 0),
+    policyAgeDays,
+    priorFraudFlag: Number(fraudRow?.total ?? 0) > 0,
+  };
+}
+
+/**
+ * Score a claim for settlement. Persists a REAL fraud_assessments row and
+ * stamps claims."fraudScore" for allowed claims (blocked claims are stamped
+ * by the caller's hold path). Any scoring failure throws (fail-closed).
+ */
+export async function assessClaimForSettlement(
+  db: GateDb,
+  claim: typeof claims.$inferSelect,
+): Promise<ClaimFraudAssessment> {
+  // A claim a journey/ML check already flagged is never settled without a
+  // human review — the flag is finally READ (was write-only before W5-B).
+  if (claim.isFraudSuspected) {
+    return {
+      decision: "blocked",
+      reason: "pre_existing_fraud_flag: claims.isFraudSuspected is true",
+      score: claim.fraudScore != null ? Number(claim.fraudScore) : 1,
+      riskBand: "high",
+      threshold: null,
+      modelType: "flag",
+    };
+  }
+
+  // Fail-closed scoring: unset weights/threshold throw before any money moves.
+  const weights = await loadClaimRiskWeights(db);
+  const threshold = await loadSettleFraudThreshold(db);
+  const features = await extractSettlementFraudFeatures(db, claim);
+  const result = computeClaimRiskScore(features, weights);
+
+  // Real ledger write (migration 0098) — one row per gate evaluation.
+  await db.insert(fraudAssessments).values({
+    claimId: claim.id,
+    policyId: claim.policyId,
+    score: result.score.toFixed(5),
+    riskBand: result.riskBand,
+    modelVersion: result.modelType,
+    features: result.featureBreakdown,
+  });
+
+  if (result.score >= threshold) {
+    return {
+      decision: "blocked",
+      reason: `heuristic-v1 score ${result.score.toFixed(4)} >= settle block threshold ${threshold}`,
+      score: result.score,
+      riskBand: result.riskBand,
+      threshold,
+      modelType: result.modelType,
+    };
+  }
+
+  // Allowed: stamp the claim's (previously write-only) fraud score.
+  await db
+    .update(claims)
+    .set({ fraudScore: result.score.toFixed(4), updatedAt: new Date() })
+    .where(eq(claims.id, claim.id));
+
+  return {
+    decision: "allowed",
+    reason: "score below settle block threshold",
+    score: result.score,
+    riskBand: result.riskBand,
+    threshold,
+    modelType: result.modelType,
+  };
+}

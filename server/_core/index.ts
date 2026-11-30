@@ -50,6 +50,7 @@ import { createContext } from "./context";
 import { registerKeycloakAuthRoutes, KC_SESSION_COOKIE } from "./keycloakAuth";
 import { serveStatic, setupVite } from "./vite";
 import { loadVaultSecrets } from "../_core/vault";
+import { runClaimSlaSweep } from "../cron/claimSlaSweep";
 import { runDisputeAutoEscalation } from "../cron/disputeAutoEscalation";
 import { runKycExpiryCheck } from "../cron/kycExpiryCheck";
 import { runPolicyLifecycleSweep } from "../cron/policyLifecycleSweep";
@@ -983,6 +984,18 @@ async function startServer() {
   // ── Sprint 70: Cron Jobs ──────────────────────────────────────────
   cron.schedule("*/15 * * * *", runDisputeAutoEscalation); // Every 15 min
   cron.schedule("0 6 * * *", runKycExpiryCheck); // Daily at 6 AM
+  // 2026-12-01 (W5-B item 4, lead merge-time registration): claims SLA breach
+  // sweep on the dispute-escalation cadence (every 15 min). Uses the named
+  // `scheduleCron` import — new `cron.schedule` call sites trip
+  // import/no-named-as-default-member (see the note at the import block).
+  // The sweep is idempotent (UNIQUE(claim_id, sla_type)) and error-logged.
+  scheduleCron("*/15 * * * *", () => {
+    runClaimSlaSweep().catch(err =>
+      logger.error(
+        `[Cron] claimSlaSweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Every 15 min
   // H-wave (2026-09): the INS-1 lapse/expiry sweeper existed but was never
   // scheduled — wire it onto the same node-cron pattern, daily at 3 AM.
   // The sweep is idempotent and error-logged (see cron/policyLifecycleSweep).
