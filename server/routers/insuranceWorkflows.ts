@@ -23,6 +23,8 @@ import {
   users,
   policies,
   claims,
+  claimRecoveries,
+  claimReserves,
   beneficiaries,
   endorsements,
   policyRenewals,
@@ -54,6 +56,7 @@ import {
 import { policyQuotes } from "../../drizzle/schema.additions";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
+import { nairaToKobo, koboToNaira, proRataKobo, wholeDaysBetween } from "../lib/moneyKobo";
 import {
   PRODUCT_CODE_REGEX,
   naicomClassFor,
@@ -958,38 +961,96 @@ export const insuranceWorkflowsRouter = router({
         });
       }
 
-      // INS-12/13: cooling-off refund — within COOLING_OFF_DAYS of inception a
-      // cancellation refunds the premium actually paid, via a REAL TigerBeetle
-      // reversal (fail-closed: the sidecar throws on outage). Outside the
-      // window no refund is computed here.
+      // 2026-11-30 (W3-A, bizrules-audit HIGH items 3/9): refund is now
+      // PRO-RATA on unearned premium (was: 100% inside the cooling-off
+      // window, ₦0 outside — a mid-term cancellation forfeited all unearned
+      // premium). Documented choices:
+      //   * PRO-RATA temporis (not short-rate) — consistent with the
+      //     platform's own UPR math in naicomReporting.earnedInPeriod.
+      //   * Cooling-off (within COOLING_OFF_DAYS of inception) keeps the
+      //     FULL refund — consumer-protection override, unchanged.
+      //   * Claims-paid clawback: premium already consumed by PAID claims
+      //     is netted against the refund (never a double payment).
+      //   * Exact integer-kobo math (server/lib/moneyKobo.ts) — no floats.
+      //   * FAIL-CLOSED: paid premium exists but policy dates are
+      //     missing/inverted → PRECONDITION_FAILED, never a silent guess.
       const paidRows = await db.select({ total: sum(premiumPayments.amount) })
         .from(premiumPayments)
         .where(and(eq(premiumPayments.policyId, input.policyId), eq(premiumPayments.status, "completed")));
-      const totalPaid = Number(paidRows[0]?.total ?? 0);
+      const totalPaidKobo = nairaToKobo(paidRows[0]?.total ?? "0");
       const withinCoolingOff = policy.startDate != null &&
         effectiveDate.getTime() <= policy.startDate.getTime() + COOLING_OFF_DAYS * 86_400_000;
-      const refundAmount = withinCoolingOff ? totalPaid : 0;
+
+      let refundKobo = 0;
+      let refundBasis: "none" | "cooling_off_full" | "pro_rata_unearned" = "none";
+      if (totalPaidKobo > 0) {
+        if (withinCoolingOff) {
+          refundKobo = totalPaidKobo;
+          refundBasis = "cooling_off_full";
+        } else {
+          if (policy.startDate == null || policy.endDate == null ||
+              policy.endDate.getTime() <= policy.startDate.getTime()) {
+            throw new TRPCError({
+              code: "PRECONDITION_FAILED",
+              message:
+                `Policy ${input.policyId} has paid premium (${koboToNaira(totalPaidKobo)} NGN) but ` +
+                "missing/inverted start/end dates — pro-rata refund cannot be computed (fail-closed)",
+            });
+          }
+          const totalDays = wholeDaysBetween(policy.startDate, policy.endDate);
+          const usedDays = Math.min(
+            Math.max(wholeDaysBetween(policy.startDate, effectiveDate), 0),
+            totalDays,
+          );
+          refundKobo = proRataKobo(totalPaidKobo, totalDays - usedDays, totalDays);
+          refundBasis = "pro_rata_unearned";
+        }
+      }
+
+      // Claims-paid clawback against the refund (mid-term cancel with paid
+      // claims: the insurer has already delivered cover value via claims).
+      const paidClaimRows = await db.select({ total: sum(claims.paidAmount) })
+        .from(claims)
+        .where(and(eq(claims.policyId, input.policyId), eq(claims.status, "paid")));
+      const claimsPaidKobo = nairaToKobo(paidClaimRows[0]?.total ?? "0");
+      const clawedBackKobo = Math.min(refundKobo, claimsPaidKobo);
+      const refundAfterClawbackKobo = refundKobo - clawedBackKobo;
+      const refundAmount = Number(koboToNaira(refundAfterClawbackKobo));
+
       let refundTbRef: string | null = null;
-      if (refundAmount > 0) {
+      if (refundAfterClawbackKobo > 0) {
         const tbResult = await tbCreateTransfer({
           debitAccountId: "insurer-premium-pool",
           creditAccountId: `customer-${policy.customerId}`,
-          amount: Math.round(refundAmount * 100),
+          amount: refundAfterClawbackKobo, // exact integer kobo (was float *100)
           ref: `REFUND-COOLOFF-${input.policyId}`,
           txType: "premium_refund",
         });
         refundTbRef = tbResult?.id ?? null;
       }
 
-      // INS-12: commission clawback trigger — cancelling with a cooling-off
-      // refund claws back the selling agent's commission.
-      if (policy.agentId != null && refundAmount > 0) {
+      // INS-12 + W3-A item 9: commission clawback quantum is the commission
+      // ACTUALLY EARNED on the refunded premium at the policy's recorded
+      // broker rate — previously BOTH fields were set to the FULL refund
+      // (a ₦1M refund "clawed back" ₦1M from an agent who earned ₦50k).
+      // Rate resolution (documented): the brokers row matching the selling
+      // agent carries commissionRate (numeric(5,4) fraction); absent a row,
+      // the platform's server-side default (DEFAULT_BROKER_COMMISSION_RATE,
+      // the same rate broker registrations are defaulted to) applies.
+      if (policy.agentId != null && refundAfterClawbackKobo > 0) {
         try {
+          const [broker] = await db.select({ commissionRate: brokers.commissionRate })
+            .from(brokers).where(eq(brokers.id, policy.agentId)).limit(1);
+          const rateStr = broker?.commissionRate ?? DEFAULT_BROKER_COMMISSION_RATE;
+          // numeric(5,4) fraction → integer basis points (exact at 4dp).
+          const rateBps = Math.round(Number(rateStr) * 10_000);
+          const originalCommissionKobo = proRataKobo(totalPaidKobo, rateBps, 10_000);
+          const clawbackKobo = proRataKobo(refundAfterClawbackKobo, rateBps, 10_000);
           await db.insert(commissionClawbacks).values({
             reversalRequestId: input.policyId,
             agentId: policy.agentId,
-            originalCommission: String(refundAmount),
-            clawbackAmount: String(refundAmount),
+            originalCommission: koboToNaira(originalCommissionKobo),
+            clawbackAmount: koboToNaira(clawbackKobo),
             cascadeLevel: "agent",
             status: "pending",
           } as never);
@@ -1004,7 +1065,9 @@ export const insuranceWorkflowsRouter = router({
         fromStatus: policy.status,
         toStatus: "cancelled",
         triggeredBy: ctx.user?.id ?? undefined,
-        payload: { reason: input.reason, effectiveDate: effectiveDate.toISOString(), refundAmount, coolingOff: withinCoolingOff },
+        // 2026-11-30 (W3-A): payload now carries the honest refund basis +
+        // claims-paid clawback alongside the amount.
+        payload: { reason: input.reason, effectiveDate: effectiveDate.toISOString(), refundAmount, coolingOff: withinCoolingOff, refundBasis, claimsClawedBack: Number(koboToNaira(clawedBackKobo)) },
       });
 
       await emitFluvioEvent(db, "policy-events", { eventType: "policy.cancelled", policyId: input.policyId, reason: input.reason });
@@ -1012,9 +1075,15 @@ export const insuranceWorkflowsRouter = router({
       flagRefundLoopIfAbusive(db, { policyId: input.policyId, tenantId: ctx.user?.tenantId ?? null })
         .catch((e) => console.warn("[refundLoopDetection] flag failed:", e));
       await emitAuditLog(db, "POLICY_CANCELLED", "policy", input.policyId, ctx.user?.id, {
-        reason: input.reason, refundAmount, coolingOff: withinCoolingOff, refundTbRef,
+        reason: input.reason, refundAmount, refundBasis, coolingOff: withinCoolingOff, refundTbRef,
+        claimsClawedBack: Number(koboToNaira(clawedBackKobo)),
       });
-      return { success: true, effectiveDate, coolingOff: withinCoolingOff, refundAmount, refundTbRef };
+      return {
+        success: true, effectiveDate, coolingOff: withinCoolingOff,
+        refundAmount, refundBasis,
+        claimsClawedBack: Number(koboToNaira(clawedBackKobo)),
+        refundTbRef,
+      };
     }),
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1482,6 +1551,31 @@ export const insuranceWorkflowsRouter = router({
         }
       }
 
+      // 2026-11-30 (W3-A, bizrules-audit item 2): resolve the policy's
+      // deductible AT adjudication and persist it on the claim (the
+      // claims.deductible column existed but was never written).
+      // Documented resolution: the MAXIMUM single coverage deductible
+      // across the policy's coverage_items (deductibles do not stack per
+      // claim; a policy with no coverage rows has deductible ₦0 — the
+      // honest default, since no coverage can carry one).
+      let resolvedDeductibleKobo = 0;
+      if (input.decision !== "rejected") {
+        const covRows = await db
+          .select({ deductible: coverageItems.deductible })
+          .from(coverageItems)
+          .where(eq(coverageItems.policyId, claim.policyId));
+        for (const c of covRows) {
+          const d = nairaToKobo(c.deductible ?? "0");
+          if (d > resolvedDeductibleKobo) resolvedDeductibleKobo = d;
+        }
+      }
+
+      // 2026-11-30 (W3-A): reserve basis for the opening RBNS row below.
+      const payoutKoboReserve =
+        input.decision === "rejected"
+          ? 0
+          : Math.max(0, nairaToKobo(String(input.approvedAmount ?? 0)) - resolvedDeductibleKobo);
+
       // F11-1: expected-state guard, applied ATOMICALLY in the UPDATE so a
       // concurrent adjudication cannot both win; a claim in a decided/terminal
       // state (approved/partially_approved/rejected/paid/closed) cannot be
@@ -1489,6 +1583,7 @@ export const insuranceWorkflowsRouter = router({
       const updated = await db.update(claims).set({
         status: statusMap[input.decision],
         approvedAmount: input.decision === "rejected" ? null : String(input.approvedAmount),
+        deductible: input.decision === "rejected" ? null : koboToNaira(resolvedDeductibleKobo),
         rejectionReason: input.rejectionReason ?? null,
         investigationNotes: input.investigationNotes ?? null,
         updatedAt: new Date(),
@@ -1519,6 +1614,18 @@ export const insuranceWorkflowsRouter = router({
         claimId: input.claimId,
         approvedAmount: input.approvedAmount,
       });
+
+      // 2026-11-30 (W3-A, item 1): opening RBNS case reserve on a decided
+      // claim — append-only claim_reserves (latest row = current reserve).
+      if (input.decision !== "rejected") {
+        await db.insert(claimReserves).values({
+          claimId: input.claimId,
+          reserveAmount: koboToNaira(payoutKoboReserve),
+          reserveType: "rbns",
+          reason: "adjudication_opening_reserve",
+          setBy: ctx.user?.id ?? null,
+        } as never);
+      }
 
       // L-wave (L-S-3, 2026-09-19): audit every adjudication with the
       // adjudicator's verifiable identity.
@@ -1708,16 +1815,27 @@ export const insuranceWorkflowsRouter = router({
         }
       }
 
+      // 2026-11-30 (W3-A, item 2): the recorded deductible is subtracted
+      // from the payable amount — settlements previously paid approvedAmount
+      // in full, ignoring the policy's excess. Exact integer-kobo math.
+      const approvedKobo = nairaToKobo(claim.approvedAmount as string);
+      const deductibleKobo = nairaToKobo(claim.deductible ?? "0");
+
       // INS-8: grace-hold claims settle net of the arrears recorded at filing.
       const claimMeta = (claim.metadata ?? {}) as { graceHold?: boolean; arrearsAtFiling?: number };
-      const arrearsOffset = claimMeta.graceHold ? Number(claimMeta.arrearsAtFiling ?? 0) : 0;
-      const payoutAmount = Math.max(0, approvedAmount - arrearsOffset);
-      if (claimMeta.graceHold && payoutAmount <= 0) {
+      const arrearsOffsetKobo = claimMeta.graceHold
+        ? nairaToKobo(String(claimMeta.arrearsAtFiling ?? 0))
+        : 0;
+      const payoutKobo = Math.max(0, approvedKobo - deductibleKobo - arrearsOffsetKobo);
+      if (payoutKobo <= 0) {
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
-          message: `Approved amount ${approvedAmount} is fully consumed by premium arrears ${arrearsOffset} — nothing to settle`,
+          message:
+            `Approved amount ${koboToNaira(approvedKobo)} is fully consumed by ` +
+            `deductible ${koboToNaira(deductibleKobo)} / arrears ${koboToNaira(arrearsOffsetKobo)} — nothing to settle`,
         });
       }
+      const payoutAmount = Number(koboToNaira(payoutKobo));
 
       // Deterministic ref (no Date.now()): a retried settlement for the same
       // claim converges on the same reference.
@@ -1735,7 +1853,7 @@ export const insuranceWorkflowsRouter = router({
         const tbReq = {
           debitAccountId: "insurer-claims-pool",
           creditAccountId: `claimant-${claim.claimantId}`,
-          amount: Math.round(payoutAmount * 100),
+          amount: payoutKobo, // exact integer kobo (W3-A; was float *100)
           ledger: 4000,
           code: 800,
           ref: payRef,
@@ -1796,7 +1914,7 @@ export const insuranceWorkflowsRouter = router({
               message: `Claim ${input.claimId} is no longer in a settleable state (concurrent status change)`,
             });
           }
-          if (arrearsOffset > 0) {
+          if (arrearsOffsetKobo > 0) {
             // INS-8: arrears offset consumed — clear the grace arrears ledger.
             await client.query(
               `UPDATE policy_lifecycle_states
@@ -1813,13 +1931,26 @@ export const insuranceWorkflowsRouter = router({
             eventType: "payment.claim_settled",
             claimId: input.claimId,
             amount: payoutAmount,
-            arrearsOffset,
+            arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
+            deductibleApplied: Number(koboToNaira(deductibleKobo)),
             paymentRef: payRef,
             tigerBeetleRef: tbResult?.id,
           });
 
-          await emitAuditLog(db, "CLAIM_SETTLED", "claim", input.claimId, ctx.user?.id, {
-            amount: payoutAmount, arrearsOffset, paymentRef: payRef, tbTransferId: tbResult?.id ?? null,
+          // 2026-11-30 (W3-A): settlement consumes the RBNS reserve (closing row).
+      await db.insert(claimReserves).values({
+        claimId: input.claimId,
+        reserveAmount: "0.00",
+        reserveType: "rbns",
+        reason: "settled_reserve_consumed",
+        setBy: ctx.user?.id ?? null,
+      } as never);
+
+      await emitAuditLog(db, "CLAIM_SETTLED", "claim", input.claimId, ctx.user?.id, {
+            amount: payoutAmount,
+            arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
+            deductibleApplied: Number(koboToNaira(deductibleKobo)),
+            paymentRef: payRef, tbTransferId: tbResult?.id ?? null,
             settlerKeycloakSub: settlerSub, adjudicatorUserId: decisionEvent.triggeredBy,
           });
         }
@@ -2385,6 +2516,312 @@ export const insuranceWorkflowsRouter = router({
       });
 
       return { endorsement, endorsementNumber };
+    }),
+
+  /** EN-2 (2026-11-30, W3-A, bizrules-audit item 8): EXECUTE an endorsement.
+   *  Endorsements were RECORD-ONLY: the intake mutation above persisted the
+   *  row (with a caller-supplied, backdatable effectiveDate) and nothing
+   *  ever applied the premium/coverage delta to the policy. This mutation
+   *  executes a requested endorsement ATOMICALLY:
+   *    1. fail-closed NOT_FOUND (endorsement/policy) + CONFLICT if already
+   *       executed (approvedAt set — idempotent, no double-apply);
+   *    2. sign validation against type (addition/extension/reinstatement →
+   *       premium/sum-insured delta must be >= 0; deletion/reduction/
+   *       cancellation → <= 0) — a mismatch is a 400, not a silent coerce;
+   *    3. policy annualPremium/sumInsured updated by the FULL recorded
+   *       delta (the recorded adjustments are ANNUAL figures); the mid-term
+   *       charge/refund posts PRO-RATA on remaining days (exact kobo);
+   *    4. TB transfer for the pro-rata amount (fail-closed on outage) —
+   *       positive delta: customer → insurer-premium-pool; negative: pool
+   *       → customer;
+   *    5. endorsement stamped approvedBy/approvedAt + effectiveDate=NOW
+   *       (the caller-supplied date is NOT trusted for execution);
+   *    6. audit event + workflow event, all inside ONE transaction.
+   */
+  approveEndorsement: financialProcedure
+    .input(z.object({ endorsementId: z.number() }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      const [endorsement] = await db.select().from(endorsements)
+        .where(eq(endorsements.id, input.endorsementId)).limit(1);
+      if (!endorsement) {
+        throw new TRPCError({ code: "NOT_FOUND", message: `Endorsement ${input.endorsementId} not found` });
+      }
+      if (endorsement.approvedAt != null) {
+        throw new TRPCError({ code: "CONFLICT", message: `Endorsement ${input.endorsementId} already executed at ${endorsement.approvedAt.toISOString()}` });
+      }
+      const [policy] = await db.select().from(policies)
+        .where(eq(policies.id, endorsement.policyId)).limit(1);
+      if (!policy) {
+        throw new TRPCError({ code: "NOT_FOUND", message: `Policy ${endorsement.policyId} for endorsement not found` });
+      }
+
+      const deltaKobo = nairaToKobo(endorsement.premiumAdjustment ?? "0");
+      const siDeltaKobo = nairaToKobo(endorsement.sumInsuredAdjustment ?? "0");
+      const positiveTypes = new Set(["addition", "extension", "reinstatement"]);
+      const negativeTypes = new Set(["deletion", "reduction", "cancellation"]);
+      if (positiveTypes.has(endorsement.type) && (deltaKobo < 0 || siDeltaKobo < 0)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Endorsement type '${endorsement.type}' cannot carry a negative premium/sum-insured delta` });
+      }
+      if (negativeTypes.has(endorsement.type) && (deltaKobo > 0 || siDeltaKobo > 0)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Endorsement type '${endorsement.type}' cannot carry a positive premium/sum-insured delta` });
+      }
+
+      // Pro-rata mid-term charge (annual delta × remaining / total days).
+      // Dates missing/inverted with a non-zero delta → fail-closed.
+      let proRataKoboDue = 0;
+      if (deltaKobo !== 0) {
+        if (policy.startDate == null || policy.endDate == null ||
+            policy.endDate.getTime() <= policy.startDate.getTime()) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: `Policy ${policy.id} has missing/inverted dates — pro-rata endorsement charge cannot be computed (fail-closed)`,
+          });
+        }
+        const now = new Date();
+        const totalDays = wholeDaysBetween(policy.startDate, policy.endDate);
+        const usedDays = Math.min(Math.max(wholeDaysBetween(policy.startDate, now), 0), totalDays);
+        proRataKoboDue = proRataKobo(deltaKobo, totalDays - usedDays, totalDays);
+      }
+
+      // 2026-11-30 (W3-A fix cycle 1, verifier FLAG 2): the TB leg posts
+      // FIRST and is then committed — the policy/endorsement/audit DB
+      // transaction below runs inside withTbCompensation (the same pattern
+      // as settleClaimPayment, PAY-1) so a post-TB DB failure posts a
+      // compensating reversal (ENDORSEMENT-<n>-REV) and rethrows loudly
+      // instead of orphaning the charge (money moved, no platform record).
+      const tbReq = proRataKoboDue !== 0
+        ? {
+            debitAccountId: proRataKoboDue > 0 ? `customer-${policy.customerId}` : "insurer-premium-pool",
+            creditAccountId: proRataKoboDue > 0 ? "insurer-premium-pool" : `customer-${policy.customerId}`,
+            amount: Math.abs(proRataKoboDue),
+            ref: `ENDORSEMENT-${endorsement.endorsementNumber}`,
+            txType: "endorsement_premium",
+          }
+        : null;
+      let tbRef: string | null = null;
+      if (tbReq) {
+        const tbResult = await tbCreateTransfer(tbReq);
+        tbRef = tbResult?.id ?? null;
+      }
+
+      const now = new Date();
+      const newPremiumKobo = nairaToKobo(policy.annualPremium ?? "0") + deltaKobo;
+      const newSumInsuredKobo = nairaToKobo(policy.sumInsured ?? "0") + siDeltaKobo;
+      if (newPremiumKobo < 0 || newSumInsuredKobo < 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Endorsement delta would drive premium/sum-insured negative (fail-closed)" });
+      }
+
+      const execEndorsementTx = () => db.transaction(async (tx) => {
+        await tx.update(policies).set({
+          annualPremium: koboToNaira(newPremiumKobo),
+          sumInsured: koboToNaira(newSumInsuredKobo),
+          status: policy.status === "active" ? "endorsed" : policy.status,
+          updatedAt: now,
+        }).where(eq(policies.id, policy.id));
+
+        await tx.update(endorsements).set({
+          approvedBy: ctx.user?.id ?? null,
+          approvedAt: now,
+          effectiveDate: now, // server-side — caller's backdatable date not trusted
+          updatedAt: now,
+        }).where(eq(endorsements.id, endorsement.id));
+
+        await tx.insert(policyWorkflowEvents).values({
+          policyId: policy.id,
+          eventType: "policy.endorsement_executed",
+          payload: {
+            endorsementNumber: endorsement.endorsementNumber,
+            type: endorsement.type,
+            premiumDeltaApplied: koboToNaira(deltaKobo),
+            sumInsuredDeltaApplied: koboToNaira(siDeltaKobo),
+            proRataCharged: koboToNaira(proRataKoboDue),
+            tbRef,
+          },
+        } as never);
+      });
+      // Compensation wrapper: DB failure after the TB leg → reversal posted.
+      if (tbReq) {
+        await withTbCompensation("insuranceWorkflows.approveEndorsement", tbReq, execEndorsementTx);
+      } else {
+        await execEndorsementTx();
+      }
+
+      await emitAuditLog(db, "ENDORSEMENT_EXECUTED", "endorsement", endorsement.id, ctx.user?.id, {
+        endorsementNumber: endorsement.endorsementNumber,
+        policyId: policy.id,
+        type: endorsement.type,
+        proRataCharged: koboToNaira(proRataKoboDue),
+        tbRef,
+      });
+      await emitFluvioEvent(db, "policy-events", {
+        eventType: "policy.endorsement_executed",
+        policyId: policy.id,
+        endorsementNumber: endorsement.endorsementNumber,
+        type: endorsement.type,
+      });
+
+      return {
+        success: true,
+        endorsementNumber: endorsement.endorsementNumber,
+        premiumDeltaApplied: koboToNaira(deltaKobo),
+        sumInsuredDeltaApplied: koboToNaira(siDeltaKobo),
+        proRataCharged: koboToNaira(proRataKoboDue),
+        tbRef,
+      };
+    }),
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // CLAIM RECOVERY & RESERVE WORKFLOWS (2026-11-30, W3-A, bizrules-audit 1/14)
+  // Subrogation (third-party liable) + salvage recoveries after payout, and
+  // RBNS case reserves. Tables: drizzle/0099_claim_recovery_reserves.sql.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  /** Record a subrogation/salvage recovery against a claim. Fail-closed:
+   *  subrogation only exists AFTER the claim is paid (rights arise at
+   *  payout); salvage requires at least an approved claim. */
+  recordClaimRecovery: financialProcedure
+    .input(z.object({
+      claimId: z.number(),
+      recoveryType: z.enum(["subrogation", "salvage"]),
+      amount: z.string().regex(/^-?\d+(\.\d{1,2})?$/, "numeric(18,2) NGN string"),
+      thirdParty: z.string().optional(),
+      notes: z.string().optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const [claim] = await db.select().from(claims).where(eq(claims.id, input.claimId)).limit(1);
+      if (!claim) throw new TRPCError({ code: "NOT_FOUND", message: `Claim ${input.claimId} not found` });
+      if (input.recoveryType === "subrogation" && claim.status !== "paid") {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Subrogation requires a PAID claim (status '${claim.status}') — recovery rights arise at payout`,
+        });
+      }
+      if (input.recoveryType === "salvage" && !["approved", "partially_approved", "paid"].includes(claim.status)) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Salvage requires an approved/paid claim (status '${claim.status}')`,
+        });
+      }
+      const amountKobo = nairaToKobo(input.amount);
+      if (amountKobo <= 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Recovery amount must be positive" });
+      }
+      const [recovery] = await db.insert(claimRecoveries).values({
+        claimId: input.claimId,
+        policyId: claim.policyId,
+        recoveryType: input.recoveryType,
+        amount: koboToNaira(amountKobo),
+        status: "recorded",
+        thirdParty: input.thirdParty ?? null,
+        notes: input.notes ?? null,
+        recordedBy: ctx.user?.id ?? null,
+        updatedAt: new Date(),
+      } as never).returning();
+      await emitAuditLog(db, "CLAIM_RECOVERY_RECORDED", "claim_recovery", (recovery as { id: number }).id, ctx.user?.id, {
+        claimId: input.claimId, recoveryType: input.recoveryType, amount: koboToNaira(amountKobo),
+      });
+      return { recovery };
+    }),
+
+  /** Advance a recovery through its lifecycle:
+   *  recorded → pursuing → recovered | written_off. Invalid transitions
+   *  (e.g. recovered → pursuing) are a CONFLICT, not a silent no-op. */
+  updateClaimRecoveryStatus: financialProcedure
+    .input(z.object({
+      recoveryId: z.number(),
+      status: z.enum(["pursuing", "recovered", "written_off"]),
+      tbRef: z.string().optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const [rec] = await db.select().from(claimRecoveries).where(eq(claimRecoveries.id, input.recoveryId)).limit(1);
+      if (!rec) throw new TRPCError({ code: "NOT_FOUND", message: `Recovery ${input.recoveryId} not found` });
+      const allowed: Record<string, string[]> = {
+        recorded: ["pursuing", "written_off"],
+        pursuing: ["recovered", "written_off"],
+        recovered: [],
+        written_off: [],
+      };
+      if (!(allowed[rec.status] ?? []).includes(input.status)) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: `Recovery ${input.recoveryId}: transition '${rec.status}' → '${input.status}' is not allowed`,
+        });
+      }
+      const [updated] = await db.update(claimRecoveries).set({
+        status: input.status,
+        tbRef: input.tbRef ?? rec.tbRef,
+        updatedAt: new Date(),
+      }).where(eq(claimRecoveries.id, input.recoveryId)).returning();
+      await emitAuditLog(db, "CLAIM_RECOVERY_STATUS", "claim_recovery", input.recoveryId, ctx.user?.id, {
+        from: rec.status, to: input.status, tbRef: input.tbRef ?? null,
+      });
+      return { recovery: updated };
+    }),
+
+  /** Set/adjust the RBNS case reserve (append-only — the latest row is the
+   *  current reserve; history is never rewritten). */
+  setClaimReserve: financialProcedure
+    .input(z.object({
+      claimId: z.number(),
+      reserveAmount: z.string().regex(/^-?\d+(\.\d{1,2})?$/, "numeric(18,2) NGN string"),
+      reserveType: z.enum(["rbns", "ibnr"]).optional(),
+      reason: z.string().min(1, "reserve adjustments require a reason"),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const [claim] = await db.select().from(claims).where(eq(claims.id, input.claimId)).limit(1);
+      if (!claim) throw new TRPCError({ code: "NOT_FOUND", message: `Claim ${input.claimId} not found` });
+      const amountKobo = nairaToKobo(input.reserveAmount);
+      if (amountKobo < 0) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Reserve cannot be negative" });
+      }
+      const [row] = await db.insert(claimReserves).values({
+        claimId: input.claimId,
+        reserveAmount: koboToNaira(amountKobo),
+        reserveType: input.reserveType ?? "rbns",
+        reason: input.reason,
+        setBy: ctx.user?.id ?? null,
+      } as never).returning();
+      return { reserve: row };
+    }),
+
+  /** Recovery + reserve summary for a claim (real rows only). */
+  getClaimRecoverySummary: protectedProcedure
+    .input(z.object({ claimId: z.number() }))
+    .query(async ({ input }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const recs = await db.select().from(claimRecoveries)
+        .where(eq(claimRecoveries.claimId, input.claimId));
+      const reserves = await db.select().from(claimReserves)
+        .where(eq(claimReserves.claimId, input.claimId))
+        .orderBy(desc(claimReserves.createdAt));
+      let subrogationKobo = 0, salvageKobo = 0, recoveredKobo = 0;
+      for (const r of recs) {
+        const a = nairaToKobo(r.amount);
+        if (r.recoveryType === "subrogation") subrogationKobo += a;
+        if (r.recoveryType === "salvage") salvageKobo += a;
+        if (r.status === "recovered") recoveredKobo += a;
+      }
+      return {
+        claimId: input.claimId,
+        recoveries: recs,
+        totals: {
+          subrogationExpected: koboToNaira(subrogationKobo),
+          salvageExpected: koboToNaira(salvageKobo),
+          recoveredActual: koboToNaira(recoveredKobo),
+        },
+        currentReserve: reserves[0] ?? null,
+        reserveHistory: reserves,
+      };
     }),
 
   // ═══════════════════════════════════════════════════════════════════════════

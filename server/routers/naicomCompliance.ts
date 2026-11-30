@@ -192,15 +192,24 @@ export const naicomComplianceRouter = router({
       const nonLifeCutoff = new Date();
       nonLifeCutoff.setDate(nonLifeCutoff.getDate() - graceDaysNonLife);
 
-      // Get policies with no payment in grace period
+      // 2026-11-30 (W3-A, bizrules-audit HIGH): the scan previously joined
+      // premium_payments.policy_id DIRECTLY to insurance_products.id —
+      // policy ids matched against PRODUCT ids (and used pp.policy_id,
+      // a column that does not exist — the table's column is "policyId"),
+      // so the overdue set was garbage. Correct chain:
+      // premium_payments."policyId" → policies.id, product metadata via
+      // policies."productId" → insurance_products.id. Restricted to
+      // in-force policies (cancelled/lapsed are not NPNC-suspendable).
       const overdueRows = await db.execute(sql`
-        SELECT DISTINCT pp.policy_id,
+        SELECT pp."policyId" AS policy_id,
                ip.coverage_type,
                MAX(pp.created_at) as last_payment_date
         FROM premium_payments pp
-        JOIN insurance_products ip ON pp.policy_id = ip.id
+        JOIN policies p ON pp."policyId" = p.id
+        JOIN insurance_products ip ON p."productId" = ip.id
         WHERE pp.status = 'completed'
-        GROUP BY pp.policy_id, ip.coverage_type
+          AND p.status IN ('active', 'endorsed')
+        GROUP BY pp."policyId", ip.coverage_type
         HAVING MAX(pp.created_at) < NOW() - INTERVAL '${sql.raw(String(graceDaysNonLife))} days'
         LIMIT ${sql.raw(String(input.limit))}
       `);
@@ -212,14 +221,32 @@ export const naicomComplianceRouter = router({
         errors: [] as string[],
       };
 
-      for (const row of overdueRows.rows as any[]) {
+      // 2026-11-30 (W3-A): the report previously incremented `suspended`
+      // WITHOUT suspending anything ("In production: trigger ...") — it
+      // claimed actions never taken. Now the scan performs the REAL status
+      // flip via a guarded UPDATE and counts only actually-updated rows.
+      // Typed row shapes (no `any`) — the scanned row and the RETURNING row.
+      interface OverdueRow { policy_id: number; coverage_type: string; last_payment_date: string }
+      interface FlippedRow { id: number }
+      for (const row of overdueRows.rows as unknown as OverdueRow[]) {
         try {
-          // In production: trigger policy suspension workflow via Temporal
-          results.suspended++;
-          logger.warn(
-            { policyId: row.policy_id, lastPayment: row.last_payment_date },
-            "[NAICOM NPNC] Policy cover suspended due to premium non-payment"
-          );
+          const flipped = await db.execute(sql`
+            UPDATE policies SET status = 'suspended', "updatedAt" = NOW()
+            WHERE id = ${row.policy_id}
+              AND status IN ('active', 'endorsed')
+            RETURNING id
+          `);
+          if ((flipped.rows as unknown as FlippedRow[]).length === 1) {
+            results.suspended++;
+            logger.warn(
+              { policyId: row.policy_id, lastPayment: row.last_payment_date },
+              "[NAICOM NPNC] Policy cover suspended due to premium non-payment"
+            );
+          } else {
+            results.errors.push(
+              `Policy ${row.policy_id}: not suspended (status changed concurrently — honest skip)`
+            );
+          }
         } catch (e) {
           results.errors.push(`Policy ${row.policy_id}: ${(e as Error).message}`);
         }
