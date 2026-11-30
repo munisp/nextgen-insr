@@ -36,6 +36,37 @@ create_topic() {
     && echo "[Kafka] ✓ Topic: ${TOPIC} (${PARTITIONS} partitions, retention: ${RETENTION_MS}ms)"
 }
 
+# 2026-11-30 (W4-A item 5, infra-audit 96-partition tuning): create_topic
+# --if-not-exists is a NO-OP on existing topics — it can never raise the
+# partition count of an already-provisioned cluster. ensure_topic creates
+# when absent and ALTERs when the existing count is lower (partitions only
+# scale UP — the audit target is a floor, never reduced).
+ensure_topic() {
+  local TOPIC=$1
+  local PARTITIONS=$2
+  local RETENTION_MS=$3
+  local CLEANUP_POLICY="${4:-delete}"
+  local CURRENT
+  CURRENT=$(kafka-topics.sh --bootstrap-server "${KAFKA_BROKERS}" --describe --topic "${TOPIC}" 2>/dev/null \
+    | grep -c "Partition: " || true)
+  if [ "${CURRENT}" = "0" ]; then
+    create_topic "${TOPIC}" "${PARTITIONS}" "${RETENTION_MS}" "${CLEANUP_POLICY}"
+  elif [ "${CURRENT}" -lt "${PARTITIONS}" ]; then
+    kafka-topics.sh \
+      --bootstrap-server "${KAFKA_BROKERS}" \
+      --alter \
+      --topic "${TOPIC}" \
+      --partitions "${PARTITIONS}" \
+      && echo "[Kafka] up-scaled: ${TOPIC} partitions ${CURRENT} -> ${PARTITIONS} (2026-11-30 audit target)"
+  else
+    echo "[Kafka] ok: ${TOPIC} already at ${CURRENT} partitions (>= target ${PARTITIONS})"
+  fi
+}
+
+# Hot topics (2026-11-30, infra-audit): transaction lifecycle + fraud
+# firehose → the audited 96-partition target. Cold topics unchanged
+# (partitions can't be reduced; idle partitions waste broker resources).
+
 echo ""
 echo "[Kafka] ═══════════════════════════════════════════════════════════"
 echo "[Kafka] Creating InsureTech Platform Topics"
@@ -43,9 +74,9 @@ echo "[Kafka] ══════════════════════
 
 # ── Core Transaction Topics ──
 echo "[Kafka] Creating transaction topics..."
-create_topic "insuretech.transactions.created"     12  604800000
-create_topic "insuretech.transactions.completed"   12  604800000
-create_topic "insuretech.transactions.failed"      12  604800000
+ensure_topic "insuretech.transactions.created"     96  604800000
+ensure_topic "insuretech.transactions.completed"     96  604800000
+ensure_topic "insuretech.transactions.failed"     96  604800000
 create_topic "insuretech.transactions.reversed"    6   604800000
 
 # ── Claims & Adjudication Topics ──
@@ -58,7 +89,7 @@ create_topic "insuretech.claims.paid"              6   2592000000  # 30 days
 
 # ── Fraud Detection Topics ──
 echo "[Kafka] Creating fraud topics..."
-create_topic "insuretech.fraud.events"             12  2592000000  # 30 days
+ensure_topic "insuretech.fraud.events"     96  2592000000  # 30 days
 create_topic "insuretech.fraud.alerts"             6   2592000000
 create_topic "insuretech.fraud.decisions"          6   2592000000
 

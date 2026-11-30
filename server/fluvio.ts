@@ -148,6 +148,21 @@ const INFRA_TOPICS = [
 
 const ALL_TOPICS = [...OPERATIONAL_TOPICS, ...INFRA_TOPICS] as const;
 
+// 2026-11-30 (W4-A item 5, infra-audit): hot fluvio topics (the payment /
+// claims / policy / fraud event firehoses) provision at the audited
+// 96-partition target; everything else stays at the infra/business
+// defaults below. NOTE: this HTTP provisioning path only CREATES topics
+// (409 = exists) — on clusters that already have these topics, the raise
+// is applied by the fluvio CLI (`fluvio topic update` is not supported;
+// recreate per ops runbook) — the target is documented here as the
+// provisioning floor for fresh clusters.
+const HOT_TOPICS = [
+  "payment-events",
+  "claims-events",
+  "policy-events",
+  "fraud-events",
+] as const;
+
 // ── Produce ───────────────────────────────────────────────────────────────────
 
 export async function publishToFluvio(
@@ -409,11 +424,12 @@ export async function ensureFluvioTopics(): Promise<void> {
     ALL_TOPICS.map(async (topic) => {
       try {
         const isInfra = (INFRA_TOPICS as readonly string[]).includes(topic);
+        const isHot = (HOT_TOPICS as readonly string[]).includes(topic);
         const res = await fetch(`${FLUVIO_HTTP_URL}/topics/${topic}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            partitions: isInfra ? 6 : 3,
+            partitions: isHot ? 96 : isInfra ? 6 : 3,
             replicationFactor: isInfra ? 3 : 1,
             retentionMs: 7 * 24 * 60 * 60 * 1000,
             compression: "lz4",

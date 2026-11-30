@@ -3616,6 +3616,37 @@ export const workflowInstances = pgTable(
   })
 );
 
+// 2026-11-30 (W4-A item 2): TB→GL bridge — mapping + outbox.
+// glBridgeMap: the chart-of-accounts mapping for TB transfer classes is
+// DATA (this table, seeded by migration 0100), not inline literals.
+export const glBridgeMap = pgTable("gl_bridge_map", {
+  transferClass: text("transfer_class").primaryKey(),
+  debitAccountCode: text("debit_account_code").notNull(),
+  debitAccountName: text("debit_account_name").notNull(),
+  creditAccountCode: text("credit_account_code").notNull(),
+  creditAccountName: text("credit_account_name").notNull(),
+  description: text("description"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+// glPostingOutbox: durable GL-posting intent, enqueued ATOMICALLY with the
+// business record (same PG transaction), drained by the bridge worker.
+// Idempotent on tbRef (unique — the RECOVERY-<id>-style deterministic TB
+// refs dedupe replays by construction).
+export const glPostingOutbox = pgTable("gl_posting_outbox", {
+  id: serial("id").primaryKey(),
+  tbRef: text("tb_ref").notNull().unique(),
+  transferClass: text("transfer_class").notNull(),
+  amountKobo: bigint("amount_kobo", { mode: "number" }).notNull(),
+  memo: text("memo"),
+  status: text("status").notNull().default("pending"), // pending | posted | dead
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  journalRef: text("journal_ref"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  postedAt: timestamp("posted_at"),
+});
+
 // F16: General Ledger
 export const glEntries = pgTable(
   "gl_entries",

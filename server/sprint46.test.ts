@@ -442,7 +442,14 @@ describe("Sprint 46: Data Integrity", () => {
     // applies 0099 verbatim from disk and asserts both tables present in
     // information_schema BASE TABLE (plus idempotence/rollback legs).
     // 294 + 2 = 296.
-    expect(stats.totalTables).toBe(296);
+    // 2026-11-30 (W4-A item 2, migration 0100): +2 tables gl_bridge_map
+    // (TB→GL CoA mapping as DATA) + gl_posting_outbox (durable GL posting
+    // intent, drained by the bridge worker). Measured 298 on 2026-11-30
+    // against a real PGlite after `drizzle-kit push` of the full root
+    // schema (the assertion below first failed "expected 298 to be 296" —
+    // the measurement precedes the bump, not the reverse).
+    // 296 + 2 = 298.
+    expect(stats.totalTables).toBe(298);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

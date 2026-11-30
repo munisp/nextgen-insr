@@ -18,7 +18,6 @@ import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import {
   publishCommissionEvent,
-  tbRecordCommissionCredit,
 } from "../middleware/commissionMiddleware";
 
 export const agentCommissionCalcRouter = router({
@@ -125,11 +124,15 @@ export const agentCommissionCalcRouter = router({
           commission,
           tier: tier.name,
         } as any);
-        await tbRecordCommissionCredit({
-          agentId: parseInt(input.agentId.replace(/\D/g, "")) || 0,
-          amount: commission,
-          referenceId: `CALC-${Date.now()}`,
-        } as any);
+        // 2026-11-30 (W4-A item 1): REMOVED the tbRecordCommissionCredit
+        // call that lived here — this is a CALCULATION PREVIEW endpoint,
+        // yet every call posted a REAL commission credit to the ledger with
+        // a broken param (referenceId is not a helper field — the `as any`
+        // hid it, so the TB ref was undefined/auto-generated and every
+        // recalculation minted a NEW non-idempotent phantom credit).
+        // Calculation must not move money; real credits post at payout
+        // approval (commissionEngine.approvePayout, PAY-1 wrapped).
+        void commission; // computed above and returned below
       } catch (e) {
         logger.warn(
           `[AgentCommCalc] Middleware event failed: ${e instanceof Error ? e.message : String(e)}`

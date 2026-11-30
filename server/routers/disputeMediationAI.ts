@@ -13,7 +13,6 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import {
   publishDisputeEvent,
-  tbRecordRefundReversal,
 } from "../middleware/disputeMiddleware";
 
 function generateAIRecommendation(d: {
@@ -206,11 +205,11 @@ export const disputeMediationAIRouter = router({
             eventType: "dispute.ai.accepted" as any,
             disputeId: did,
           } as any);
-          await tbRecordRefundReversal({
-            amount: 0,
-            // @ts-expect-error middleware type mismatch
-            type: "ai_resolution",
-          });
+          // 2026-11-30 (W4-A item 1): REMOVED a zero-amount placeholder
+          // tbRecordRefundReversal call (params didn't even match the
+          // helper's shape — hidden by @ts-expect-error). AI mediation
+          // records the resolution; any real refund moves through
+          // disputeRefund.processPayout (withTbCompensation, W3-B).
         } catch (e) {
           logger.warn("[DisputeMediation]: " + e);
         }
