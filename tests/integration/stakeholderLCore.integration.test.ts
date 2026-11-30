@@ -19,7 +19,7 @@
  *
  * 2026-09-19. Ids 970xxx / policy numbers L-CORE-* are unique to this file.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, it, beforeAll, afterAll } from "vitest";
 
 import {
@@ -120,6 +120,19 @@ async function seedClaim(policyId: number, suffix: string, status = "submitted")
 beforeAll(async () => {
   resetAssertionCount();
   const db = (await getDb())!;
+  // 2026-12-01 (W5-B item 1, honest-contract): the settle path now runs the
+  // pre-settlement FRAUD GATE, which loads the heuristic-v1 scorer weights
+  // (production seed: migration 0059) and the settle block threshold
+  // (production seed: migration 0102) from system_config, fail-closed.
+  // PGlite is pushed from schema.ts (no SQL migrations run in tests), so
+  // the documented production seeds are applied here verbatim.
+  await db.execute(sql`
+    INSERT INTO system_config (key, value, description, "updatedBy") VALUES
+      ('mlScoring.claimRisk.weights', '{"amountToPremiumRatio":0.40,"claimantHistoryCount":0.20,"policyAgeDays":0.15,"priorFraudFlag":0.25}', 'heuristic-v1 weights (migration 0059 seed)', 'w5b-test-seed'),
+      ('claims.fraud.settleBlockThreshold', '0.66', 'pre-settlement fraud block threshold (migration 0102 seed)', 'w5b-test-seed')
+    ON CONFLICT (key) DO NOTHING
+  `);
+
 
   const [prod] = await db.insert(insuranceProducts).values({
     productCode: "L-CORE-1",

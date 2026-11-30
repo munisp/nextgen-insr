@@ -7537,3 +7537,68 @@ export type InsertActModelRegistryEntry = typeof actModelRegistry.$inferInsert;
 // 2026-12-01 (W5-C fix1): this file is rebased onto W5-A-fix1's schema.ts
 // (7-value act_reserve_method enum preserved) — ONLY this tail block is added.
 export * from "./schema.uw";
+
+// ─── 2026-12-01 (W5-B): claims SLA engine + exclusions framework ────────────
+// Mirrors migration drizzle/0102_w5b_claims.sql (drizzle-kit push consumes
+// this file in tests; production applies the SQL migration). Raw-SQL engines
+// (server/lib/claimSla.ts, server/lib/claimExclusions.ts) own the behavior.
+export const claimSlaTargets = pgTable(
+  "claim_sla_targets",
+  {
+    id: serial("id").primaryKey(),
+    lob: varchar("lob", { length: 32 }).notNull(),
+    ackSlaHours: integer("ack_sla_hours").notNull(),
+    firstResponseSlaHours: integer("first_response_sla_hours").notNull(),
+    settlementSlaDays: integer("settlement_sla_days").notNull(),
+    escalateToRole: varchar("escalate_to_role", { length: 64 }).default("supervisor").notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    lobUniq: uniqueIndex("claim_sla_targets_lob_uniq").on(t.lob),
+  })
+);
+export type ClaimSlaTargetRow = typeof claimSlaTargets.$inferSelect;
+export type InsertClaimSlaTargetRow = typeof claimSlaTargets.$inferInsert;
+
+export const claimSlaBreaches = pgTable(
+  "claim_sla_breaches",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    slaType: varchar("sla_type", { length: 32 }).notNull(),
+    deadlineAt: timestamp("deadline_at").notNull(),
+    breachedAt: timestamp("breached_at").defaultNow().notNull(),
+    escalated: boolean("escalated").default(false).notNull(),
+    resolvedAt: timestamp("resolved_at"),
+    metadata: json("metadata"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    claimTypeUniq: uniqueIndex("claim_sla_breaches_claim_type_uniq").on(t.claimId, t.slaType),
+    claimIdx: index("csb_claim_idx").on(t.claimId),
+    breachedAtIdx: index("csb_breached_at_idx").on(t.breachedAt),
+  })
+);
+export type ClaimSlaBreachRow = typeof claimSlaBreaches.$inferSelect;
+export type InsertClaimSlaBreachRow = typeof claimSlaBreaches.$inferInsert;
+
+export const claimExclusions = pgTable(
+  "claim_exclusions",
+  {
+    id: serial("id").primaryKey(),
+    productId: integer("product_id"),
+    exclusionCode: varchar("exclusion_code", { length: 128 }).notNull(),
+    description: text("description").notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    productIdx: index("claim_exclusions_product_idx").on(t.productId),
+  })
+);
+export type ClaimExclusionRow = typeof claimExclusions.$inferSelect;
+export type InsertClaimExclusionRow = typeof claimExclusions.$inferInsert;

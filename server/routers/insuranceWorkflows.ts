@@ -57,11 +57,19 @@ import { policyQuotes, underwritingApplications } from "../../drizzle/schema.add
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { publishInsuranceEvent } from "../daprClient";
-import { getDb, withClientTransaction } from "../db";
+import { getDb } from "../db";
 // 2026-11-30 (W5-A): canonical pricing + underwriting gate for getQuote/
 // bindPolicy (items 1-2) — import/order-sorted (W5-A fix1, R3).
 import { runUnderwritingCheck } from "../journey-activities";
-import { enqueueGlPosting, enqueueGlPostingRaw } from "../lib/glBridge";
+import { enqueueGlPosting } from "../lib/glBridge";
+// 2026-12-01 (W5-B items 1+3): the single hardened claim-settlement core —
+// this router's settleClaimPayment and the journey/parametric activity both
+// delegate to it (see server/lib/claimSettlement.ts header).
+import { settleClaimPaymentCore } from "../lib/claimSettlement";
+// 2026-12-01 (W5-B items 4+6): claims SLA engine surface + exclusions
+// enforcement (adjudicateClaim).
+import { checkClaimExclusions } from "../lib/claimExclusions";
+import { loadClaimSlaTargets, sweepClaimSlaBreaches } from "../lib/claimSla";
 import { nairaToKobo, koboToNaira, proRataKobo, wholeDaysBetween } from "../lib/moneyKobo";
 import {
   PRODUCT_CODE_REGEX,
@@ -1700,6 +1708,32 @@ export const insuranceWorkflowsRouter = router({
 
       const [claim] = await db.select().from(claims).where(eq(claims.id, input.claimId)).limit(1);
       if (!claim) throw new TRPCError({ code: "NOT_FOUND", message: "Claim not found" });
+
+      // 2026-12-01 (W5-B item 6): EXCLUSIONS enforcement. An approval
+      // matching an active exclusion (claim_exclusions table — product or
+      // platform-wide — or the policy's underwriting-assessment exclusions)
+      // is refused; rejections are always allowed. Fail-closed: a rules
+      // load failure blocks the approval (never approve with the exclusion
+      // state unknown). See server/lib/claimExclusions.ts.
+      if (input.decision !== "rejected") {
+        const [claimPolicy] = await db.select({ productId: policies.productId })
+          .from(policies).where(eq(policies.id, claim.policyId)).limit(1);
+        const exclusion = await checkClaimExclusions(db, {
+          productId: claimPolicy?.productId ?? null,
+          policyId: claim.policyId,
+          claimType: claim.claimType,
+        });
+        if (exclusion.excluded) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              `Claim ${input.claimId} is excluded (${exclusion.matched!.source}: ` +
+              `'${exclusion.matched!.exclusionCode}'${exclusion.matched!.description ? ` — ${exclusion.matched!.description}` : ""}) ` +
+              `matches claimType '${claim.claimType}' — approval refused; adjudicate as rejected with the exclusion as the reason`,
+          });
+        }
+      }
+
       const fromStatus = claim.status;
 
       // L-wave (L-S-3, 2026-09-19): segregation of duties — the adjudicator
@@ -1909,7 +1943,18 @@ export const insuranceWorkflowsRouter = router({
       return { success: true, appeal: appeal ?? null, slaDeadline, queue: "appeals" };
     }),
 
-  /** CA-3: Process claim settlement payment via TigerBeetle */
+  /**
+   * CA-3: Process claim settlement payment via TigerBeetle.
+   *
+   * 2026-12-01 (W5-B items 1+3): this mutation is now a THIN WRAPPER over
+   * the single hardened settlement core (server/lib/claimSettlement.ts),
+   * shared with the journey/parametric activity. The core adds the W5-B
+   * pre-settlement FRAUD GATE (server/lib/claimFraudGate.ts — real
+   * heuristic-v1 scoring via fraud_assessments, fail-closed on any scoring
+   * outage, over-threshold/flagged claims held to 'investigation'). The
+   * previous in-router implementation (which had ZERO fraud screening) is
+   * preserved verbatim inside the core; no control was dropped.
+   */
   settleClaimPayment: financialProcedure
     .input(z.object({
       claimId: z.number().int().positive(),
@@ -1923,259 +1968,28 @@ export const insuranceWorkflowsRouter = router({
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
 
-      const { claimsPayments } = await import("../../drizzle/schema.additions");
-
-      // F11-3: idempotency is keyed on the CLAIM, not on a caller-supplied
-      // (or timestamped) paymentRef — a claim settles exactly once, no
-      // matter how many times the caller retries with fresh refs.
-      const existingPayment = await db.select().from(claimsPayments)
-        .where(eq(claimsPayments.claimId, input.claimId)).limit(1);
-      if (existingPayment.length > 0) return { idempotent: true, payment: existingPayment[0] };
-
-      const [claim] = await db.select().from(claims).where(eq(claims.id, input.claimId)).limit(1);
-      if (!claim) throw new TRPCError({ code: "NOT_FOUND", message: "Claim not found" });
-      // Expected-state guard: settlement is only reachable from an approved
-      // decision state, before any money moves.
-      if (!(SETTLEABLE_CLAIM_STATUSES as readonly string[]).includes(claim.status)) {
-        throw new TRPCError({ code: "BAD_REQUEST", message: `Claim status '${claim.status}' not approved for settlement` });
+      // Fail-closed identity: SoD requires a verifiable staff principal.
+      if (ctx.user?.id == null) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "settleClaimPayment: caller identity is not verifiable — refusing (fail-closed SoD)" });
       }
-      // F11-3: the settled amount comes from the server-side adjudicated
-      // claim row — the client cannot name its own payout figure.
-      const approvedAmount = Number(claim.approvedAmount ?? NaN);
-      if (!Number.isFinite(approvedAmount) || approvedAmount <= 0) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: "Claim has no recorded approvedAmount — adjudicate the claim before settling it",
-        });
-      }
-
-      // L-wave (L-S-3, 2026-09-19): segregation of duties — the SETTLER must
-      // be a different principal than the ADJUDICATOR. The adjudicator is the
-      // recorded claim.approved / claim.partially_approved workflow event
-      // actor; if none exists the claim's approval provenance is unverifiable
-      // and settlement fails closed.
       const settlerSub = callerKeycloakSub(ctx, "settleClaimPayment");
-      const [decisionEvent] = await db
-        .select({ triggeredBy: claimWorkflowEvents.triggeredBy })
-        .from(claimWorkflowEvents)
-        .where(and(
-          eq(claimWorkflowEvents.claimId, input.claimId),
-          inArray(claimWorkflowEvents.eventType, ["claim.approved", "claim.partially_approved"]),
-        ))
-        .orderBy(desc(claimWorkflowEvents.id))
-        .limit(1);
-      if (decisionEvent?.triggeredBy == null) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: "Claim approval provenance is unverifiable (no adjudication event) — settlement refused (fail-closed SoD)",
-        });
-      }
-      if (decisionEvent.triggeredBy === ctx.user?.id) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Segregation of duties: the adjudicator cannot settle the same claim",
-        });
-      }
-      {
-        const [adjudicator] = await db.select({ keycloakSub: users.keycloakSub })
-          .from(users).where(eq(users.id, decisionEvent.triggeredBy)).limit(1);
-        if (adjudicator && adjudicator.keycloakSub === settlerSub) {
-          throw new TRPCError({
-            code: "FORBIDDEN",
-            message: "Segregation of duties: the adjudicator cannot settle the same claim (Keycloak identity match)",
-          });
-        }
-      }
 
-      // INS-13: the payout beneficiary resolves from the beneficiaries table,
-      // never from caller-supplied free text. A minor beneficiary pays out to
-      // the recorded guardian only.
-      // L-wave (L-S-3, 2026-09-19): a beneficiary OF RECORD is REQUIRED and
-      // the caller-supplied-account fallback is DELETED — previously any
-      // caller could name their own account when no beneficiaries row
-      // existed. Settlement without a beneficiary row now fails closed.
-      let beneficiaryName = input.beneficiaryName ?? null;
-      let beneficiaryAccount: string | null = null;
-      const beneficiaryBank = input.beneficiaryBank ?? null;
-      const [bene] = await db.select().from(beneficiaries)
-        .where(eq(beneficiaries.policyId, claim.policyId))
-        .orderBy(desc(beneficiaries.percentage)).limit(1);
-      if (!bene) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message: `Policy ${claim.policyId} has no beneficiary of record — settlement refused (fail-closed; caller-supplied accounts are never accepted)`,
-        });
-      }
-      {
-        if (bene.isMinor && !bene.guardianName) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: "Beneficiary is a minor with no guardian on record — assign a guardian before settlement",
-          });
-        }
-        beneficiaryName = bene.isMinor ? (bene.guardianName ?? null) : bene.name;
-        beneficiaryAccount = bene.nationalId ?? null;
-        if (input.beneficiaryName && input.beneficiaryName !== beneficiaryName) {
-          throw new TRPCError({
-            code: "BAD_REQUEST",
-            message: `beneficiaryName '${input.beneficiaryName}' does not match the recorded beneficiary for policy ${claim.policyId}`,
-          });
-        }
-      }
-
-      // 2026-11-30 (W3-A, item 2): the recorded deductible is subtracted
-      // from the payable amount — settlements previously paid approvedAmount
-      // in full, ignoring the policy's excess. Exact integer-kobo math.
-      const approvedKobo = nairaToKobo(claim.approvedAmount as string);
-      const deductibleKobo = nairaToKobo(claim.deductible ?? "0");
-
-      // INS-8: grace-hold claims settle net of the arrears recorded at filing.
-      const claimMeta = (claim.metadata ?? {}) as { graceHold?: boolean; arrearsAtFiling?: number };
-      const arrearsOffsetKobo = claimMeta.graceHold
-        ? nairaToKobo(String(claimMeta.arrearsAtFiling ?? 0))
-        : 0;
-      const payoutKobo = Math.max(0, approvedKobo - deductibleKobo - arrearsOffsetKobo);
-      if (payoutKobo <= 0) {
-        throw new TRPCError({
-          code: "PRECONDITION_FAILED",
-          message:
-            `Approved amount ${koboToNaira(approvedKobo)} is fully consumed by ` +
-            `deductible ${koboToNaira(deductibleKobo)} / arrears ${koboToNaira(arrearsOffsetKobo)} — nothing to settle`,
-        });
-      }
-      const payoutAmount = Number(koboToNaira(payoutKobo));
-
-      // Deterministic ref (no Date.now()): a retried settlement for the same
-      // claim converges on the same reference.
-      const payRef = input.paymentRef ?? `CLM-SETTLE-${input.claimId}`;
-
-      // Distributed lock to prevent double-payment (fail-closed on Redis
-      // outage — see server/lib/redisClient.ts)
-      const { acquireLock, releaseLock } = await import("../lib/redisClient");
-      const lockKey = `claim-settle:${input.claimId}`;
-      const locked = await acquireLock(lockKey, 30_000);
-      if (!locked) throw new TRPCError({ code: "CONFLICT", message: "Settlement already in progress" });
-
-      try {
-        // TigerBeetle: insurer-claims-pool → claimant (CLAIMS_PAYOUTS ledger, code 800)
-        const tbReq = {
-          debitAccountId: "insurer-claims-pool",
-          creditAccountId: `claimant-${claim.claimantId}`,
-          amount: payoutKobo, // exact integer kobo (W3-A; was float *100)
-          ledger: 4000,
-          code: 800,
-          ref: payRef,
-          txType: "claim_settlement",
-        };
-        const tbResult = await tbCreateTransfer(tbReq);
-
-        // Payment record + claim state flip in ONE real transaction on a
-        // single connection (withClientTransaction). The claim flip carries
-        // the expected-state guard atomically; the claims_payments.claimId
-        // unique index (migration 0053) makes a lost race idempotent instead
-        // of a double-pay.
-        // PAY-1 (orphan transfer): the TB leg above is committed. If the PG
-        // transaction fails, post a compensating reversal (payRef-REV) and
-        // rethrow loudly — previously a PG rollback left the TB leg posted.
-        const settleResult = await withTbCompensation("insuranceWorkflows.settleClaimPayment", tbReq, () => withClientTransaction(async (client) => {
-          const ins = await client.query(
-            `INSERT INTO claims_payments
-               ("claimId", "paymentRef", amount, currency, "paymentMethod",
-                "beneficiaryName", "beneficiaryAccount", "beneficiaryBank",
-                status, "tbTransferId", "processedAt", "approvedBy")
-             VALUES ($1, $2, $3, 'NGN', $4, $5, $6, $7, 'processed', $8, now(), $9)
-             ON CONFLICT ("claimId") DO NOTHING
-             RETURNING *`,
-            [
-              input.claimId,
-              payRef,
-              String(payoutAmount),
-              input.paymentMethod,
-              beneficiaryName,
-              beneficiaryAccount,
-              beneficiaryBank,
-              tbResult?.id ?? null,
-              ctx.user?.id ?? null,
-            ]
-          );
-          if ((ins.rowCount ?? 0) === 0) {
-            // Lost the race: another request settled this claim first —
-            // return the winner's payment row (idempotent replay).
-            const winner = await client.query(
-              `SELECT * FROM claims_payments WHERE "claimId" = $1 LIMIT 1`,
-              [input.claimId]
-            );
-            return { payment: winner.rows[0], replayed: true };
-          }
-          const flip = await client.query(
-            `UPDATE claims
-                SET status = 'paid', "paidAmount" = $1, "settlementDate" = now(), "updatedAt" = now()
-              WHERE id = $2 AND status IN ('approved', 'partially_approved')
-              RETURNING id`,
-            [String(payoutAmount), input.claimId]
-          );
-          if ((flip.rowCount ?? 0) === 0) {
-            // Claim moved out of a settleable state between our read and the
-            // write — roll back the payment row with the whole transaction.
-            throw new TRPCError({
-              code: "CONFLICT",
-              message: `Claim ${input.claimId} is no longer in a settleable state (concurrent status change)`,
-            });
-          }
-          if (arrearsOffsetKobo > 0) {
-            // INS-8: arrears offset consumed — clear the grace arrears ledger.
-            await client.query(
-              `UPDATE policy_lifecycle_states
-                  SET "arrearsAmount" = 0, "updatedAt" = now()
-                WHERE "policyId" = $1`,
-              [claim.policyId]
-            );
-          }
-          // 2026-11-30 (W4-A item 2): claim_payout GL intent enqueued
-          // atomically with the settlement transaction (idempotent on the
-          // deterministic payRef — replays never double-post).
-          await enqueueGlPostingRaw(client, {
-            tbRef: payRef,
-            transferClass: "claim_payout",
-            amountKobo: tbReq.amount,
-            memo: `claim ${input.claimId} settlement payout`,
-          });
-          return { payment: ins.rows[0], replayed: false };
-        }));
-
-        if (!settleResult.replayed) {
-          await emitFluvioEvent(db, "payment-events", {
-            eventType: "payment.claim_settled",
-            claimId: input.claimId,
-            amount: payoutAmount,
-            arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
-            deductibleApplied: Number(koboToNaira(deductibleKobo)),
-            paymentRef: payRef,
-            tigerBeetleRef: tbResult?.id,
-          });
-
-          // 2026-11-30 (W3-A): settlement consumes the RBNS reserve (closing row).
-      await db.insert(claimReserves).values({
+      const result = await settleClaimPaymentCore(db, {
         claimId: input.claimId,
-        reserveAmount: "0.00",
-        reserveType: "rbns",
-        reason: "settled_reserve_consumed",
-        setBy: ctx.user?.id ?? null,
-      } as never);
-
-      await emitAuditLog(db, "CLAIM_SETTLED", "claim", input.claimId, ctx.user?.id, {
-            amount: payoutAmount,
-            arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
-            deductibleApplied: Number(koboToNaira(deductibleKobo)),
-            paymentRef: payRef, tbTransferId: tbResult?.id ?? null,
-            settlerKeycloakSub: settlerSub, adjudicatorUserId: decisionEvent.triggeredBy,
-          });
-        }
-
-        return { idempotent: settleResult.replayed, payment: settleResult.payment, tigerBeetleRef: tbResult?.id ?? null, tbSyncStatus: tbResult?.syncStatus ?? "pending" };
-      } finally {
-        await releaseLock(lockKey);
-      }
+        paymentMethod: input.paymentMethod,
+        paymentRef: input.paymentRef,
+        beneficiaryName: input.beneficiaryName,
+        beneficiaryAccount: input.beneficiaryAccount,
+        beneficiaryBank: input.beneficiaryBank,
+        actor: { kind: "staff", userId: ctx.user.id, keycloakSub: settlerSub },
+        source: "insuranceWorkflows.settleClaimPayment",
+      });
+      return {
+        idempotent: result.replayed,
+        payment: result.payment,
+        tigerBeetleRef: result.tbTransferId,
+        tbSyncStatus: result.tbSyncStatus,
+      };
     }),
 
 
@@ -2191,6 +2005,81 @@ export const insuranceWorkflowsRouter = router({
       const result = await sweepPolicyLifecycle(db);
       await emitAuditLog(db, "POLICY_LIFECYCLE_SWEEP", "policy", 0, ctx.user?.id, result);
       await emitFluvioEvent(db, "policy-events", { eventType: "policy.lifecycle_sweep", ...result });
+      return result;
+    }),
+
+  /**
+   * 2026-12-01 (W5-B item 4): claims SLA engine — admin surface.
+   * claimSlaOverview: active per-LoB targets + open breach counts.
+   * claimSlaBreaches: paginated breach ledger (staff dashboard).
+   * runClaimSlaSweep: run the breach/escalation sweep on demand (the same
+   * engine the cron entry point server/cron/claimSlaSweep.ts runs).
+   */
+  claimSlaOverview: protectedProcedure.query(async ({ ctx }) => {
+    if ((ctx.user as { role?: string } | undefined)?.role !== "admin") {
+      throw new TRPCError({ code: "FORBIDDEN", message: "Only admins can view the claims SLA overview" });
+    }
+    const db = await getDb();
+    if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+    const targets = await loadClaimSlaTargets(db); // fail-loud when unseeded
+    const counts = await db.execute(sql`
+      SELECT sla_type AS "slaType", COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE resolved_at IS NULL)::int AS open,
+             COUNT(*) FILTER (WHERE escalated)::int AS escalated
+      FROM claim_sla_breaches
+      GROUP BY sla_type
+    `);
+    const escalatedClaims = await db.execute(sql`
+      SELECT COUNT(*)::int AS n FROM claims WHERE status = 'escalated'
+    `);
+    return {
+      targets,
+      breaches: counts.rows,
+      escalatedClaims: Number((escalatedClaims.rows[0] as { n: number } | undefined)?.n ?? 0),
+    };
+  }),
+
+  claimSlaBreaches: protectedProcedure
+    .input(z.object({
+      limit: z.number().int().min(1).max(200).default(50),
+      offset: z.number().int().min(0).default(0),
+      slaType: z.enum(["ack", "first_response", "settlement"]).optional(),
+      openOnly: z.boolean().default(true),
+    }).optional())
+    .query(async ({ input, ctx }) => {
+      if ((ctx.user as { role?: string } | undefined)?.role !== "admin") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only admins can view claims SLA breaches" });
+      }
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const limit = input?.limit ?? 50;
+      const offset = input?.offset ?? 0;
+      const rows = await db.execute(sql`
+        SELECT b.id, b.claim_id AS "claimId", b.sla_type AS "slaType",
+               b.deadline_at AS "deadlineAt", b.breached_at AS "breachedAt",
+               b.escalated, b.resolved_at AS "resolvedAt", b.metadata,
+               c."claimNumber", c.status AS "claimStatus", c."claimType"
+        FROM claim_sla_breaches b
+        JOIN claims c ON c.id = b.claim_id
+        WHERE (${input?.slaType ?? null}::text IS NULL OR b.sla_type = ${input?.slaType ?? null})
+          AND (${input?.openOnly ?? true} = false OR b.resolved_at IS NULL)
+        ORDER BY b.breached_at DESC
+        LIMIT ${limit} OFFSET ${offset}
+      `);
+      return { items: rows.rows, limit, offset };
+    }),
+
+  runClaimSlaSweep: protectedProcedure
+    .input(z.object({ limit: z.number().int().min(1).max(5000).optional() }).optional())
+    .mutation(async ({ input, ctx }) => {
+      if ((ctx.user as { role?: string } | undefined)?.role !== "admin") {
+        throw new TRPCError({ code: "FORBIDDEN", message: "Only admins can run the claims SLA sweep" });
+      }
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const result = await sweepClaimSlaBreaches(db, { limit: input?.limit });
+      await emitAuditLog(db, "CLAIM_SLA_SWEEP", "claim", 0, ctx.user?.id, { ...result });
+      await emitFluvioEvent(db, "claims-events", { eventType: "claims.sla_sweep", ...result });
       return result;
     }),
 

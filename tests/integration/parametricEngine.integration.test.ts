@@ -20,7 +20,7 @@
  * Ids 973xxx / codes QW2-* are unique to this file.
  */
 import { describe, it, beforeAll, afterAll } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import {
   auditLog,
@@ -51,6 +51,15 @@ const NOW = Date.now();
 const DAY = 86_400_000;
 
 const CUST = 973021;
+// 2026-12-01 (W5-B item 1, honest-contract): the unified settlement core now
+// fraud-gates EVERY payout (heuristic-v1). One feature is the claimant's
+// claim-history count — with all three products' policies on ONE customer,
+// incidental claim accumulation across tests pushed resB's score to 0.6977
+// (≥ the 0.66 block threshold) and the gate CORRECTLY held the payout. The
+// products now have distinct policyholders (the realistic arrangement);
+// every assertion is unchanged and the gate still runs on every settle.
+const CUST_HIGH = 973022;
+const CUST_FRAUD = 973023;
 const admin = () => callerFor(adminUser);
 const admin2 = () => callerFor(approverUser); // second staff identity (dual control)
 
@@ -61,12 +70,12 @@ let policyLowId: number;
 let policyHighId: number;
 let policyFraudId: number;
 
-async function seedPolicy(productId: number, policyNumber: string): Promise<number> {
+async function seedPolicy(productId: number, policyNumber: string, customerId: number = CUST): Promise<number> {
   const db = (await getDb())!;
   const [p] = await db.insert(policies).values({
     policyNumber,
     productId,
-    customerId: CUST,
+    customerId,
     coverageType: "agriculture",
     status: "active",
     sumInsured: "1000000.00",
@@ -87,13 +96,28 @@ async function seedPolicy(productId: number, policyNumber: string): Promise<numb
 beforeAll(async () => {
   resetAssertionCount();
   const db = (await getDb())!;
-  await db.insert(customers).values({
-    id: CUST,
+  // 2026-12-01 (W5-B item 1, honest-contract): parametric auto-payouts run
+  // through the unified settlement core, which now enforces the
+  // pre-settlement FRAUD GATE — it loads the heuristic-v1 scorer weights
+  // (production seed: migration 0059) and the settle block threshold
+  // (production seed: migration 0102) from system_config, fail-closed.
+  // PGlite is pushed from schema.ts (no SQL migrations run in tests), so
+  // the documented production seeds are applied here verbatim. Setup-only;
+  // no assertions changed.
+  await db.execute(sql`
+    INSERT INTO system_config (key, value, description, "updatedBy") VALUES
+      ('mlScoring.claimRisk.weights', '{"amountToPremiumRatio":0.40,"claimantHistoryCount":0.20,"policyAgeDays":0.15,"priorFraudFlag":0.25}', 'heuristic-v1 weights (migration 0059 seed)', 'w5b-test-seed'),
+      ('claims.fraud.settleBlockThreshold', '0.66', 'pre-settlement fraud block threshold (migration 0102 seed)', 'w5b-test-seed')
+    ON CONFLICT (key) DO NOTHING
+  `);
+
+  await db.insert(customers).values([973021, 973022, 973023].map((id) => ({
+    id,
     firstName: "QW2",
     lastName: "Farmer",
-    phone: `+234973${String(CUST).slice(-6)}`,
+    phone: `+234973${String(id).slice(-6)}`,
     status: "active",
-  }).onConflictDoNothing();
+  }))).onConflictDoNothing();
   // 2026-09-25: explicit high ids — several sibling suites insert products
   // with literal small ids without bumping the serial sequence, so a
   // serial-allocated product id can collide with THEIR seeded policies on
@@ -112,8 +136,8 @@ beforeAll(async () => {
   productHighId = await mkProduct("QW2-RAIN-HIGH", 973102);
   productFraudId = await mkProduct("QW2-RAIN-FRAUD", 973103);
   policyLowId = await seedPolicy(productLowId, "QW2-POL-LOW");
-  policyHighId = await seedPolicy(productHighId, "QW2-POL-HIGH");
-  policyFraudId = await seedPolicy(productFraudId, "QW2-POL-FRAUD");
+  policyHighId = await seedPolicy(productHighId, "QW2-POL-HIGH", CUST_HIGH);
+  policyFraudId = await seedPolicy(productFraudId, "QW2-POL-FRAUD", CUST_FRAUD);
 });
 
 afterAll(() => {
