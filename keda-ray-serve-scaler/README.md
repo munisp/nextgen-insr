@@ -1,5 +1,14 @@
 # KEDA Ray Serve External Scaler
 
+> **STATUS (2026-11-30, W2-D): NO LIVE TARGET.** This scaler monitors a Ray
+> Serve deployment, and **Ray Serve is not deployed** on this platform —
+> the deployed Ray footprint is a single-node `ray-head` used for
+> distributed *training* only (see `ai-ml-platform/RAY.md`); inference is
+> served by the FastAPI `ai-ml-inference` service. This scaler is therefore
+> dormant infrastructure-as-code: real, buildable, and correct against a
+> Ray Serve target, but it scales nothing today. It becomes live if/when a
+> Ray Serve deployment is introduced.
+
 Custom KEDA external scaler for Ray Serve that monitors model queue length and inference latency metrics for intelligent autoscaling.
 
 ## Features

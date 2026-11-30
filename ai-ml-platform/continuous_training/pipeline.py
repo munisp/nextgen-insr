@@ -15,6 +15,7 @@ Supports both scheduled (cron) and event-driven (drift) triggers.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -238,6 +239,28 @@ class ContinuousTrainingPipeline:
             ingestion_results = self.ingester.ingest_all(self.config.ingestion_dir)
             run.ingestion_results = [r.to_dict() for r in ingestion_results]
 
+            # Step 1b (2026-11-30, W2-D): fraud-ring graph sync — ANALYSIS
+            # sidecar, env-gated (CT_GRAPH_SYNC_ENABLED=true in the ai-ml-ct
+            # compose entry). Never blocks training; a skipped/failed sync is
+            # recorded loudly and honestly in the run record.
+            import os as _os
+            if _os.environ.get("CT_GRAPH_SYNC_ENABLED", "").lower() == "true":
+                print("\n  STEP 1b: Fraud-ring graph sync (Neo4j)...")
+                try:
+                    from fraud_graph.graph_sync import FraudRingGraphSync  # W2-D: renamed from neo4j/ (shadowed the real driver)
+                    sync_result = FraudRingGraphSync(
+                        ingestion_config=self.ingester.config,
+                    ).run()
+                except Exception as exc:  # data-read failure: recorded, run continues
+                    sync_result = {"status": "error",
+                                   "reason": f"{type(exc).__name__}: {exc}"}
+                print(f"  [GraphSync] {sync_result.get('status')}: "
+                      f"{sync_result.get('loaded') or sync_result.get('reason')}")
+                run.errors.extend(
+                    [f"graph_sync: {sync_result['reason']}"]
+                    if sync_result.get("status") == "error" else []
+                )
+
             # Step 2: Check drift for each model
             print("\n  STEP 2: Checking data drift...")
             models_needing_retrain = self._check_all_drift(run)
@@ -419,6 +442,25 @@ class ContinuousTrainingPipeline:
             model_kwargs = config["model_kwargs"].copy()
             if model_name == "churn_prediction":
                 model_kwargs["n_features"] = len(available)
+
+            # 2026-11-30 (W2-D): optional REAL distributed-training backend.
+            # CT_RAY_ENABLED=true routes binary retraining through the
+            # canonical Ray trainer (ray_distributed/distributed_trainer.py)
+            # on the SAME prepared train/val data; a Ray failure falls back
+            # to the standard trainer with a LOUD record in run.errors.
+            import os as _os
+            ray_metrics: dict | None = None
+            if _os.environ.get("CT_RAY_ENABLED", "").lower() == "true":
+                ray_metrics = self._retrain_binary_ray(
+                    model_name, config, model_kwargs,
+                    train_loader, val_loader, run,
+                )
+
+            if ray_metrics is not None:
+                metrics = ray_metrics
+                self._register_and_mark(model_name, run, df, available, data_path, metrics)
+                return
+
             model = config["model_class"](**model_kwargs)
 
             result = train_binary_classifier(
@@ -531,6 +573,121 @@ class ContinuousTrainingPipeline:
             f"  [{model_name}] Retrained — "
             f"{primary}={metrics.get(primary, 'N/A')}"
         )
+
+    def _retrain_binary_ray(
+        self,
+        model_name: str,
+        config: dict,
+        model_kwargs: dict,
+        train_loader,
+        val_loader,
+        run: "PipelineRun",
+    ) -> dict | None:
+        """2026-11-30 (W2-D): train one binary model on the canonical Ray
+        backend using the SAME prepared train/val batches the standard
+        trainer would see. Returns real metrics, or None when the standard
+        trainer should take over (reason recorded in run.errors — nothing
+        is silently faked as "distributed").
+        """
+        try:
+            from ray_distributed.distributed_trainer import (
+                DistributedTrainConfig,
+                RayDistributedTrainer,
+            )
+        except ImportError as exc:
+            run.errors.append(
+                f"{model_name}: CT_RAY_ENABLED=true but ray is not installed "
+                f"({exc}) — using the standard local trainer"
+            )
+            print(f"  [{model_name}] RAY UNAVAILABLE → standard trainer ({exc})")
+            return None
+
+        def _loader_to_arrays(loader):
+            xs, ys = [], []
+            for xb, yb in loader:
+                xs.append(xb.numpy())
+                ys.append(yb.numpy())
+            return np.concatenate(xs), np.concatenate(ys)
+
+        X_train, y_train = _loader_to_arrays(train_loader)
+        X_val, y_val = _loader_to_arrays(val_loader)
+
+        trainer = RayDistributedTrainer(storage_dir=self.config.weights_dir)
+        try:
+            trainer.initialize()
+            result = trainer.distributed_train_loop(
+                config["model_class"], model_kwargs,
+                X_train, y_train, X_val, y_val,
+                DistributedTrainConfig(
+                    model_name=model_name,
+                    n_workers=int(os.environ.get("CT_RAY_WORKERS", "2")),
+                    n_epochs=self.config.n_epochs,
+                    batch_size=self.config.batch_size,
+                    lr=self.config.learning_rate,
+                ),
+            )
+        except Exception as exc:
+            run.errors.append(
+                f"{model_name}: ray training failed ({type(exc).__name__}: "
+                f"{exc}) — using the standard local trainer"
+            )
+            print(f"  [{model_name}] RAY FAILED → standard trainer ({exc})")
+            return None
+        finally:
+            trainer.shutdown()
+
+        if result.get("mode") != "ray_distributed":
+            run.errors.append(
+                f"{model_name}: ray ran in '{result.get('mode')}' mode — "
+                "using the standard local trainer instead (not double-training)"
+            )
+            return None
+        if result.get("artifact_status") != "best_checkpoint" or not result.get("artifact_path"):
+            run.errors.append(
+                f"{model_name}: ray distributed run produced no weight "
+                "artifact (metrics_only) — using the standard local trainer"
+            )
+            return None
+
+        # Real artifact: the best-epoch state_dict from the distributed
+        # workers, saved at the registry-expected weights path.
+        state = torch.load(result["artifact_path"], map_location="cpu", weights_only=True)
+        weights_path = self.config.weights_dir / f"{model_name}.pt"
+        torch.save(state["state_dict"], weights_path)
+        # Honest metrics: AUC only — the distributed loop does not compute
+        # F1; the registry entry says exactly what was measured.
+        return {"auc": result["best_auc"], "backend": "ray_distributed",
+                "ray_workers": result["n_workers"]}
+
+    def _register_and_mark(
+        self, model_name: str, run: "PipelineRun", df, available: list,
+        data_path: Path, metrics: dict,
+    ) -> None:
+        """Shared register+challenger tail for the ray-routed binary path
+        (mirrors the standard retrain tail at the end of _retrain_model)."""
+        weights_path = self.config.weights_dir / f"{model_name}.pt"
+        training_config = {
+            "n_epochs": self.config.n_epochs,
+            "batch_size": self.config.batch_size,
+            "lr": self.config.learning_rate,
+            "patience": self.config.patience,
+            "n_features": len(available),
+            "n_samples": len(df),
+            "data_path": str(data_path),
+            "backend": metrics.get("backend", "local"),
+        }
+        self.registry.register_model(
+            model_name=model_name,
+            weights_path=weights_path,
+            metrics=metrics,
+            training_config=training_config,
+            tags=["continuous_training", run.run_id],
+        )
+        versions = self.registry.list_versions(model_name)
+        if versions:
+            self.registry.set_challenger(model_name, versions[-1]["version"])
+        run.models_retrained.append(model_name)
+        print(f"  [{model_name}] Retrained (ray_distributed) — auc={metrics.get('auc')}")
 
     # 2026-11-30 (W2-C): model → ingestion output-prefix mapping. The
     # ingester writes `<prefix>_ingested_<epoch>.parquet` with prefixes
