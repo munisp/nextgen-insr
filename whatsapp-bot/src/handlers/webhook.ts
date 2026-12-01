@@ -57,7 +57,22 @@ export class WhatsAppWebhookHandler {
                 text;
             }
 
-            const response = await this.engine.processMessage(from, userInput);
+            // 2026-12-01 (W8-A item 3, audit #11): forward document photos so
+            // the KYC capture flow can submit them to the REAL memberChannel
+            // surface (whatsapp-claims-bot photo_upload idiom — mediaUrl).
+            const media =
+              messageType === "image"
+                ? {
+                    url:
+                      (message.image as { link?: string; url?: string } | undefined)
+                        ?.link ??
+                      (message.image as { link?: string; url?: string } | undefined)
+                        ?.url,
+                    kind: "image",
+                  }
+                : undefined;
+
+            const response = await this.engine.processMessage(from, userInput, media);
             await this.client.sendMessage(from, response);
           }
         }

@@ -83,6 +83,10 @@ const CustomerPortal = lazy(() => import("./pages/CustomerPortal"));
 // Member portal (/member/*) — member-facing pages wired to the member* tRPC
 // routers (W7-B1). Auth-gated inside MemberLayout.
 const MemberQuotes = lazy(() => import("./pages/member/MemberQuotes"));
+// 2026-12-01 (W8-A): member quote->bind checkout page. Lead-applied.
+const MemberCheckout = lazy(
+  () => import("./pages/member/MemberCheckout")
+);
 const MemberPolicies = lazy(() => import("./pages/member/MemberPolicies"));
 const MemberClaims = lazy(() => import("./pages/member/MemberClaims"));
 const MemberPayments = lazy(() => import("./pages/member/MemberPayments"));
@@ -1417,6 +1421,8 @@ function AuthenticatedApp() {
           <Redirect to="/member/quotes" />
         </Route>
         <Route path="/member/quotes" component={MemberQuotes} />
+        {/* 2026-12-01 (W8-A): /member/checkout?quoteId=<id> — lead-applied */}
+        <Route path="/member/checkout" component={MemberCheckout} />
         <Route path="/member/policies" component={MemberPolicies} />
         <Route path="/member/policies/:id" component={MemberPolicyDetail} />
         <Route path="/member/renewals" component={MemberRenewals} />

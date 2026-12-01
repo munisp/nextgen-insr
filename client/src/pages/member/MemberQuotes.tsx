@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/table";
 import { toast } from "sonner";
 import { ShoppingCart, Trash2 } from "lucide-react";
+import { Link } from "wouter";
 
 const fmtNgn = (n: number) =>
   new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(
@@ -174,6 +175,13 @@ export default function MemberQuotes() {
                         <Badge variant="secondary">{q.status}</Badge>
                       </TableCell>
                       <TableCell>
+                        {/* 2026-12-01 (W8-A item 1): real quote→bind→pay
+                            checkout entry point (memberCheckout glue). */}
+                        <Button asChild variant="outline" size="sm" className="mr-2">
+                          <Link href={`/member/checkout?quoteId=${q.id}`}>
+                            Checkout
+                          </Link>
+                        </Button>
                         <Button
                           variant="ghost"
                           size="icon"

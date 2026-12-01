@@ -20,7 +20,11 @@ import { getDb } from "../db";
 
 
 export const whiteLabelOnboardingRouter = router({
-  getStats: protectedProcedure.query(async () => {
+  // 2026-12-01 (W8-A, T-W7A-3): was `protectedProcedure` — ANY authenticated
+  // user could read aggregate white-label application/tenant stats. Promoted
+  // to adminProcedure (same W7-A pattern as the 5 conversions below: approve/
+  // reject/configure/... in this router family).
+  getStats: adminProcedure.query(async () => {
     const db = await getDb();
     if (!db)
       return {
@@ -52,7 +56,10 @@ export const whiteLabelOnboardingRouter = router({
       avgOnboardingDays: 3,
     };
   }),
-  listApplications: protectedProcedure
+  // 2026-12-01 (W8-A, T-W7A-3): was `protectedProcedure` — ANY authenticated
+  // user could enumerate white-label tenant applications. Promoted to
+  // adminProcedure (read-only, but tenant application data is ops-internal).
+  listApplications: adminProcedure
     .input(
       z
         .object({
