@@ -1,0 +1,118 @@
+# 2026-12-01 (W9-A): End-to-end browser test suite.
+# Runs the Playwright insurance golden-path specs against the real dev server.
+#
+# Design principles:
+#   - Fail-closed: any step failure aborts the job (no artifact upload masking).
+#   - No mocks on production paths: the dev server uses real DB (PGlite in
+#     test mode), real tRPC routers, and real client builds.
+#   - Artifacts: traces + screenshots on failure are uploaded for debugging.
+#   - pnpm pinned to 10.4.1 (matching packageManager in package.json).
+#   - Parallelism limited to 1 worker for determinism against shared PGlite.
+name: E2E Browser Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Playwright Insurance Golden Path
+    runs-on: ubuntu-latest
+    # 2026-12-02 (W9-A lead CI fix 5): 20m was enough when tests failed fast
+    # against a schema-less DB; with fix 4 seeding real data, passing flows
+    # take longer (full page journeys + 2 retries) and the job hit the
+    # timeout at ~20:15 and was CANCELLED, not failed. 45m headroom.
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        # 2026-12-02 (W9-A lead CI fix): no explicit version here — the
+        # packageManager field in package.json pins pnpm@10.4.1; specifying
+        # both makes pnpm/action-setup fail with "Multiple versions of pnpm".
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Seed test database
+        env:
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
+        run: |
+          # 2026-12-02 (W9-A lead CI fix 4): the previous no-op echo left the
+          # pg service with NO schema ("relation does not exist" on every
+          # DB-backed page; 15 admin-nav E2E failures). The app does not
+          # auto-migrate. Push the drizzle schema, then run the idempotent
+          # demo seed (deterministic ids + ON CONFLICT DO NOTHING).
+          pnpm db:push
+          pnpm db:seed
+
+      - name: Run E2E tests
+        env:
+          NODE_ENV: development
+          CI: true
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
+          REDIS_URL: redis://localhost:6379
+          PERMIFY_FAIL_OPEN: "true"
+          # 2026-12-02 (W9-A lead CI fix 3): real random values from repo
+          # Actions secrets — no literals (gitleaks), no placeholder-shaped
+          # dummies (server requireEnv suspicious-value guard).
+          JWT_SECRET: ${{ secrets.E2E_JWT_SECRET }}
+          KEYCLOAK_CLIENT_SECRET: ${{ secrets.E2E_KEYCLOAK_CLIENT_SECRET }}
+          PLATFORM_API_KEY: ${{ secrets.E2E_PLATFORM_API_KEY }}
+          PLATFORM_SERVICE_TOKEN: ${{ secrets.E2E_PLATFORM_SERVICE_TOKEN }}
+          MINIO_SECRET_KEY: ${{ secrets.E2E_MINIO_SECRET_KEY }}
+          APISIX_ADMIN_KEY: ${{ secrets.E2E_APISIX_ADMIN_KEY }}
+        run: pnpm exec playwright test --project=chromium --project=chromium-admin --project=chromium-member
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ github.run_id }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "license": "UNLICENSED",
-  "description": "InsurePortal Insurance POS Platform — Production",
+  "description": "InsurePortal Insurance POS Platform \u2014 Production",
   "scripts": {
     "dev": "NODE_ENV=development tsx watch server/_core/index.ts",
     "build": "vite build && esbuild server/_core/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist",
@@ -242,7 +242,7 @@
       "@opentelemetry/core": ">=2.8.0",
       "dompurify": ">=3.4.17",
       "@protobufjs/utf8": ">=1.1.1",
-      "ws": ">=8.20.1",
+      "ws": ">=8.23.0",
       "browserslist@<=4.28.6": ">=4.28.7",
       "nodemailer": ">=10.1.4",
       "maplibre-gl@<=6.4.0": ">=6.4.1",

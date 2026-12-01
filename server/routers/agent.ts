@@ -283,6 +283,15 @@ export const agentRouter = router({
             id: agent.id,
             agentId: agent.agentId,
             name: agent.name,
+            // 2026-12-02 (W9-A e2e cycle 4): include the DB role. AdminPanel's
+            // access guard (`agent.role !== "admin"`) reads this field — its
+            // omission made the admin dashboard unreachable via the POS login
+            // flow for EVERY agent (role undefined → gate), a production
+            // outage found by the W9-A e2e suite. Purely additive (clients
+            // ignore unknown fields). The agent_session JWT's hardcoded
+            // role:"agent" claim is NOT on any authorization path (agentAuth
+            // scopes by sub → agents.id only) and is intentionally untouched.
+            role: agent.role,
             tier: agent.tier,
             phone: agent.phone,
             location: agent.location,
