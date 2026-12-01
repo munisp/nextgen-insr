@@ -589,6 +589,10 @@ import { ussdChannelRouter } from "./routers/ussdChannel";
 // 2026-12-01 (W9-B): ifrs17 (IFRS17 engine proxy) + reinsurance (treaty/cession CRUD, T-W8A-DECON-5)
 import { ifrs17Router } from "./routers/ifrs17";
 import { reinsuranceRouter } from "./routers/reinsurance";
+// 2026-12-02 (W10-B lead merge): partner network + partner API + medical exams
+import { partnerNetworkRouter } from "./routers/partnerNetwork";
+import { partnerApiRouter } from "./routers/partnerApi";
+import { medicalExamsRouter } from "./routers/medicalExams";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1364,6 +1368,11 @@ export const appRouter = router({
   // 497 -> 499 (sprint95 honest count, bumped same PR).
   claimsStaff: claimsStaffRouter,
   ussdChannel: ussdChannelRouter,
+  // 2026-12-02 (W10-B lead merge): partner registry/vetting/lab orders/repair
+  // estimates, API-key partner surface, medical exam verification + bind gate.
+  partnerNetwork: partnerNetworkRouter,
+  partnerApi: partnerApiRouter,
+  medicalExams: medicalExamsRouter,
 });
 
 export type AppRouter = typeof appRouter;

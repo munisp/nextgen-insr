@@ -7744,3 +7744,10 @@ export const claimDocumentFraudVerdicts = pgTable("claim_document_fraud_verdicts
 });
 export type ClaimDocumentFraudVerdictRow = typeof claimDocumentFraudVerdicts.$inferSelect;
 export type InsertClaimDocumentFraudVerdictRow = typeof claimDocumentFraudVerdicts.$inferInsert;
+
+// ─── W10-B Partner Network + Medical Exam Verification tables ──────────────
+// 2026-12-02 (W10-B lead merge): partner_organizations, partner_vetting_cases,
+// partner_capabilities, lab_orders, repair_estimates + 3 more (8 total, see
+// drizzle/0109_w10b_partner_network.sql). Sidecar re-export following the
+// schema.additions/schema.innovations/schema.uw pattern. Append-only.
+export * from "./schema.w10b";

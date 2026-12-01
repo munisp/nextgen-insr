@@ -118,6 +118,22 @@ const MemberCheckout = lazy(
 const MemberPolicies = lazy(() => import("./pages/member/MemberPolicies"));
 const MemberClaims = lazy(() => import("./pages/member/MemberClaims"));
 const MemberPayments = lazy(() => import("./pages/member/MemberPayments"));
+// 2026-12-02 (W10-B lead merge): partner network admin + member lab orders
+const PartnerDirectory = lazy(
+  () => import("./pages/admin/partners/PartnerDirectory")
+);
+const PartnerVetting = lazy(
+  () => import("./pages/admin/partners/PartnerVetting")
+);
+const PartnerLabOrders = lazy(
+  () => import("./pages/admin/partners/LabOrders")
+);
+const RepairEstimates = lazy(
+  () => import("./pages/admin/partners/RepairEstimates")
+);
+const MemberLabOrders = lazy(
+  () => import("./pages/member/MemberLabOrders")
+);
 const MemberProfile = lazy(() => import("./pages/member/MemberProfile"));
 const MemberLogin = lazy(() => import("./pages/member/MemberLogin"));
 // 2026-10-02 (W7-B5): policy servicing pages (detail, renewals,
@@ -1474,6 +1490,9 @@ function AuthenticatedApp() {
         <Route path="/member/beneficiaries" component={MemberBeneficiaries} />
         <Route path="/member/endorsements" component={MemberEndorsements} />
         <Route path="/member/claims" component={MemberClaims} />
+        {/* 2026-12-02 (W10-B lead merge): member lab order statuses
+            (NDPR: status only, no results). Inside MemberLayout via /member. */}
+        <Route path="/member/lab-orders" component={MemberLabOrders} />
         <Route path="/member/payments" component={MemberPayments} />
         {/* 2026-10-03 (W7-B7): wallet/savings/loyalty/referrals — real
             member-scoped routers; no fabricated funds actions. */}
@@ -2378,6 +2397,15 @@ function AuthenticatedApp() {
           <Suspense fallback={<SkeletonDashboard />}><ClaimsDashboard /></Suspense>
         </Route>
         {/* 2026-12-01 (W8-B): claims staff workbench — lead-applied */}
+        {/* 2026-12-02 (W10-B lead merge): partner network admin pages.
+            Covered by the "/admin" ADMIN_DASHBOARD_PREFIXES entry. */}
+        <Route path="/admin/partners" component={PartnerDirectory} />
+        <Route path="/admin/partners/vetting" component={PartnerVetting} />
+        <Route path="/admin/partners/lab-orders" component={PartnerLabOrders} />
+        <Route
+          path="/admin/partners/repair-estimates"
+          component={RepairEstimates}
+        />
         <Route path="/admin/claims" component={ClaimsQueuePage} />
         <Route path="/admin/claims/:id" component={ClaimWorkbenchPage} />
         {/* 2026-12-01 (W8-C): staff-console parity closures — lead-applied.
