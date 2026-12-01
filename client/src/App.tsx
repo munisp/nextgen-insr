@@ -154,6 +154,15 @@ const MemberIdentity = lazy(() => import("./pages/member/MemberIdentity"));
 const MemberAirtime = lazy(() => import("./pages/member/MemberAirtime"));
 const MemberFx = lazy(() => import("./pages/member/MemberFx"));
 const MemberParametric = lazy(() => import("./pages/member/MemberParametric"));
+// 2026-12-02 W9-C lead merge: W9-C member/agent self-service surfaces
+const MemberTelematics = lazy(
+  () => import("./pages/member/MemberTelematics")
+);
+const MemberPools = lazy(() => import("./pages/member/MemberPools"));
+const MemberCompare = lazy(() => import("./pages/member/MemberCompare"));
+const AgentCommissions = lazy(
+  () => import("./pages/agent/AgentCommissions")
+);
 const MemberProducts = lazy(() => import("./pages/member/MemberProducts"));
 const SuperAdminPortal = lazy(() => import("./pages/SuperAdminPortal"));
 const PlatformHub = lazy(() => import("./pages/PlatformHub"));
@@ -1481,6 +1490,11 @@ function AuthenticatedApp() {
         <Route path="/member/airtime" component={MemberAirtime} />
         <Route path="/member/fx" component={MemberFx} />
         <Route path="/member/parametric" component={MemberParametric} />
+        {/* 2026-12-02 W9-C lead merge */}
+        <Route path="/member/telematics" component={MemberTelematics} />
+        <Route path="/member/pools" component={MemberPools} />
+        <Route path="/member/compare" component={MemberCompare} />
+        <Route path="/agent/commissions" component={AgentCommissions} />
         <Route path="/member/products" component={MemberProducts} />
         <Route path="/member/profile" component={MemberProfile} />
         <Route path="/super-admin" component={SuperAdminPortal} />

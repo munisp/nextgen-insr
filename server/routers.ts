@@ -45,6 +45,7 @@ import { agentBankingRouter } from "./routers/agentBanking";
 import { agentBenchmarkingRouter } from "./routers/agentBenchmarking";
 import { agentClusterAnalyticsRouter } from "./routers/agentClusterAnalytics";
 import { agentCommissionCalcRouter } from "./routers/agentCommissionCalc";
+import { agentCommissionsRouter } from "./routers/agentCommissions"; // 2026-12-02 W9-C lead merge
 import { agentCommunicationHubRouter } from "./routers/agentCommunicationHub";
 import { agentDeviceFingerprintRouter } from "./routers/agentDeviceFingerprint";
 import { agentFloatForecastingRouter } from "./routers/agentFloatForecasting";
@@ -351,6 +352,7 @@ import { freemiumTiersRouter } from "./routers/freemiumTiers";
 // R3 batch 1 (2026-10-01, R3): member-scoped surfaces for previously orphaned
 // domains. All caller-scoped (ctx.user.id); admin/agent originals untouched.
 import { memberPoliciesRouter } from "./routers/memberPolicies";
+import { memberTelematicsRouter } from "./routers/memberTelematics"; // 2026-12-02 W9-C lead merge
 import { memberIdentityRouter } from "./routers/memberIdentity";
 import { memberClaimsRouter } from "./routers/memberClaims";
 import { memberHelpDeskRouter } from "./routers/memberHelpDesk";
@@ -960,6 +962,7 @@ export const appRouter = router({
   e2eTestFramework: e2eTestFrameworkRouter,
   dbSchemaPush: dbSchemaPushRouter,
   agentCommissionCalc: agentCommissionCalcRouter,
+  agentCommissions: agentCommissionsRouter, // 2026-12-02 W9-C lead merge
   mccManager: mccManagerRouter,
   settlementBatchProcessor: settlementBatchProcessorRouter,
   cardBinLookup: cardBinLookupRouter,
@@ -1267,6 +1270,7 @@ export const appRouter = router({
   // insuranceWorkflows.fileClaim. Router count 473 -> 478 (sprint95 gate
   // updated with measured value).
   memberPolicies: memberPoliciesRouter,
+  memberTelematics: memberTelematicsRouter, // 2026-12-02 W9-C lead merge
   memberClaims: memberClaimsRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,

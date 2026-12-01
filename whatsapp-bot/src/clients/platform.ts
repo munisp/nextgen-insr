@@ -150,6 +150,62 @@ export class PlatformClient extends CorePlatformClient {
     return result;
   }
 
+  // ── 2026-12-01 (W9-C item 5/F3): channel-scoped savings surface.
+  // Wired to memberChannel.channelSavingsSummary / channelSavingsAccount
+  // (phone→customer resolution, same fail-closed semantics as
+  // channelPremiumDue). save_entry remains honest-unavailable because
+  // memberSavings has no channel-safe deposit initiation procedure.
+
+  /** Returns the member's savings summary (balance, total in/out). */
+  async channelSavingsSummary(phone: string): Promise<{
+    found: boolean;
+    balance: number;
+    totalIn: number;
+    totalOut: number;
+    currency: string;
+    message?: string;
+  }> {
+    const result = await this.query<{
+      found: boolean;
+      balance: number;
+      totalIn: number;
+      totalOut: number;
+      currency: string;
+      message?: string;
+    }>("memberChannel.channelSavingsSummary", { phone });
+    if (!result || typeof result.found !== "boolean") {
+      throw new PlatformUnavailableError(
+        "platform channelSavingsSummary returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  /** Returns the member's savings account metadata. */
+  async channelSavingsAccount(phone: string): Promise<{
+    found: boolean;
+    firstName?: string;
+    lastName?: string;
+    status?: string;
+    kycLevel?: string;
+    message?: string;
+  }> {
+    const result = await this.query<{
+      found: boolean;
+      firstName?: string;
+      lastName?: string;
+      status?: string;
+      kycLevel?: string;
+      message?: string;
+    }>("memberChannel.channelSavingsAccount", { phone });
+    if (!result || typeof result.found !== "boolean") {
+      throw new PlatformUnavailableError(
+        "platform channelSavingsAccount returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
   async channelKycStatus(phone: string): Promise<{ found: boolean; status: string | null }> {
     const result = await this.query<{ found: boolean; status: string | null }>(
       "memberChannel.channelKycStatus",

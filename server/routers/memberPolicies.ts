@@ -37,6 +37,8 @@ import { z } from "zod";
 import { claims, customers, insuranceProducts, policies } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+// 2026-12-01 (W9-C item 2): policy-summarizer sidecar client.
+const POLICY_SUMMARIZER_URL = process.env.POLICY_SUMMARIZER_URL ?? "http://policy-summarizer:8122";
 import type { DrizzleDb } from "../lib/memberGuards";
 // 2026-10-01 (A1b): filed rate-table resolver (stage A1) — fail-closed.
 import {
@@ -304,5 +306,85 @@ export const memberPoliciesRouter = router({
         currency: "NGN",
         validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
+    }),
+
+  /** Explain my policy — plain-language summary via the policy-summarizer
+   * sidecar (services/python/policy-summarizer). Ownership-checked: the
+   * policy must belong to the caller. Fail-closed: sidecar down → honest
+   * unavailable; no document on file → honest "no document" state; never
+   * returns canned summaries. */
+  explainMyPolicy: protectedProcedure
+    .input(z.object({ policyId: z.number() }))
+    .query(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      // Ownership gate (same dual-space pattern as myPolicy).
+      const customerIds: number[] = [ctx.user.id];
+      const [customer] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(eq(customers.keycloakSub, String(ctx.user.id)))
+        .limit(1);
+      if (customer) customerIds.push(customer.id);
+
+      const [policy] = await db
+        .select({ id: policies.id, policyNumber: policies.policyNumber, coverageType: policies.coverageType })
+        .from(policies)
+        .where(and(eq(policies.id, input.policyId), or(...customerIds.map((id) => eq(policies.customerId, id)))))
+        .limit(1);
+      if (!policy) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
+      }
+
+      try {
+        const res = await fetch(`${POLICY_SUMMARIZER_URL}/api/v1/summarize`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            document_id: `policy-${policy.policyNumber}`,
+            num_sentences: 5,
+            language: "en",
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.status === 404) {
+          return {
+            available: false,
+            summary: null,
+            keyTerms: [],
+            coverageHighlights: [],
+            exclusions: [],
+            message: "No policy document on file for summarization.",
+          };
+        }
+        if (!res.ok) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: `Policy summarizer unavailable (${res.status})`,
+          });
+        }
+        const data = (await res.json()) as {
+          summary: string;
+          key_terms: Array<{ term: string; definition: string }>;
+          coverage_highlights: string[];
+          exclusions: string[];
+          readability_score: number;
+        };
+        return {
+          available: true,
+          summary: data.summary,
+          keyTerms: data.key_terms,
+          coverageHighlights: data.coverage_highlights,
+          exclusions: data.exclusions,
+          readabilityScore: data.readability_score,
+        };
+      } catch (err) {
+        if (err instanceof TRPCError) throw err;
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Policy summarizer unavailable — explanation cannot be generated",
+        });
+      }
     }),
 });

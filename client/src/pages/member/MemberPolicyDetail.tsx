@@ -12,6 +12,8 @@
  *
  * Honest states only: loading skeletons, NOT_FOUND/error card, real fields.
  */
+import { useState } from "react";
+
 import { trpc } from "@/lib/trpc";
 import { Link, useParams } from "wouter";
 import MemberLayout, {
@@ -144,7 +146,68 @@ export default function MemberPolicyDetail() {
             </div>
           )}
         </MemberSection>
+
+        {/* 2026-12-01 (W9-C item 2): "Explain my policy" panel */}
+        <MemberSection title="Policy explanation">
+          <ExplainPolicyPanel policyId={policyId} />
+        </MemberSection>
       </div>
     </MemberLayout>
+  );
+}
+
+function ExplainPolicyPanel({ policyId }: { policyId: number }) {
+  const [open, setOpen] = useState(false);
+  const explain = trpc.memberPolicies.explainMyPolicy.useQuery(
+    { policyId },
+    { enabled: open }
+  );
+
+  return (
+    <div className="space-y-3">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => setOpen((v) => !v)}
+        disabled={explain.isLoading}
+      >
+        {open ? "Hide explanation" : "Explain my policy"}
+      </Button>
+      {open && explain.isLoading && <MemberLoading />}
+      {open && explain.isError && (
+        <MemberError message={explain.error.message} />
+      )}
+      {open && explain.data && !explain.data.available && (
+        <p className="text-sm text-muted-foreground">{explain.data.message}</p>
+      )}
+      {open && explain.data && explain.data.available && (
+        <div className="space-y-3">
+          <div className="rounded-lg border p-4">
+            <h4 className="text-sm font-medium mb-1">Summary</h4>
+            <p className="text-sm whitespace-pre-line">{explain.data.summary}</p>
+          </div>
+          {explain.data.coverageHighlights.length > 0 && (
+            <div>
+              <h4 className="text-sm font-medium mb-1">Coverage highlights</h4>
+              <ul className="list-disc list-inside text-sm text-muted-foreground">
+                {explain.data.coverageHighlights.map((h: string, i: number) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {explain.data.exclusions.length > 0 && (
+            <div>
+              <h4 className="text-sm font-medium mb-1">Exclusions</h4>
+              <ul className="list-disc list-inside text-sm text-muted-foreground">
+                {explain.data.exclusions.map((h: string, i: number) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
