@@ -28,6 +28,8 @@
 //      engine risks behavior drift for zero user-visible gain.
 // Trigger to revisit: if a NEW whatsapp flow is added, implement it as a
 // channel-core FlowDefinition and reassess migrating the old ones then.
+import crypto from "node:crypto";
+
 import { InsuranceIntentClassifier, InsuranceIntent } from "./intent";
 import { PlatformClient, PlatformUnavailableError } from "../clients/platform";
 // 2026-10-02 (C2-b11b12, audit B11): state shape + Redis store live in
@@ -94,6 +96,9 @@ const BUTTON_ID_INTENTS: Record<string, InsuranceIntent> = {
   check_policy: "check_policy",
   file_claim: "file_claim",
   pay_premium: "pay_premium",
+  renew_policy: "renew_policy",
+  update_policy: "update_policy",
+  kyc_onboarding: "kyc_onboarding",
   talk_agent: "talk_to_agent",
 };
 
@@ -125,12 +130,32 @@ export class ConversationEngine {
     this.store = store ?? new RedisConversationStore();
   }
 
-  async processMessage(phone: string, text: string): Promise<BotResponse> {
+  // 2026-12-01 (W8-A item 3, audit #11): optional media payload (the
+  // whatsapp-claims-bot photo_upload idiom) so the KYC flow can capture a
+  // document photo — the media URL is forwarded to the REAL memberChannel
+  // KYC surface; nothing is adjudicated on this channel.
+  async processMessage(
+    phone: string,
+    text: string,
+    media?: { url?: string; kind?: string }
+  ): Promise<BotResponse> {
     let state = await this.store.get(phone);
     if (!state || Date.now() - state.lastActive > CONVERSATION_IDLE_TIMEOUT_MS) {
       state = { phone, intent: null, step: 0, data: {}, lastActive: Date.now() };
     }
     state.lastActive = Date.now();
+
+    // A photo arriving mid-KYC-capture is the document — handle before any
+    // text dispatch (the text is empty for media-only messages).
+    if (
+      media?.url &&
+      state.intent === "kyc_onboarding" &&
+      state.step === 2
+    ) {
+      const response = await this.kycFlow(state, text, media.url);
+      await this.store.set(state);
+      return response;
+    }
 
     const response = await this.dispatch(state, text);
     await this.store.set(state);
@@ -182,6 +207,9 @@ export class ConversationEngine {
               { id: "check_policy", title: "Check My Policy" },
               { id: "file_claim", title: "File a Claim" },
               { id: "pay_premium", title: "Pay Premium" },
+              { id: "renew_policy", title: "Renew Policy" },
+              { id: "update_policy", title: "Update My Policy" },
+              { id: "kyc_onboarding", title: "Verify My Identity" },
               { id: "talk_agent", title: "Talk to Agent" },
             ],
           },
@@ -233,14 +261,28 @@ export class ConversationEngine {
         };
 
       case "pay_premium":
-        // 2026-10-01 (R1a): premium amounts and payment initiation previously
-        // fabricated here (hardcoded ₦5,000, fake PAY- refs). There is no
-        // customer-authenticated payment endpoint callable from this channel,
-        // so fail closed immediately rather than collect details we cannot use.
-        state.intent = null;
-        state.step = 0;
-        logLoud("pay_premium", state.phone);
-        return { text: UNAVAILABLE_MESSAGE };
+        // 2026-12-01 (W8-A item 3, audit #3): the fail-closed stub is DEAD —
+        // the member payment surface is now callable from this channel via
+        // memberChannel (phone-scoped, amounts server-derived, REAL Paystack
+        // link issuance). Fail-closed remains ONLY for genuinely unreachable
+        // backends (PlatformUnavailableError → honest UNAVAILABLE_MESSAGE).
+        return this.payPremiumStart(state);
+
+      case "renew_policy":
+        // 2026-12-01 (W8-A item 3, audit #7): real lifecycle surface.
+        return this.policyLifecycleStart(state, "renewal");
+
+      case "update_policy":
+        // 2026-12-01 (W8-A item 3, audit #7): real lifecycle surface; the
+        // endorsement FILING itself stays in the app (structured form +
+        // documents) — the channel shows the real policy state, never a form
+        // that goes nowhere.
+        return this.policyLifecycleStart(state, "endorsement");
+
+      case "kyc_onboarding":
+        // 2026-12-01 (W8-A item 3, audit #11): document capture landing in
+        // the SAME KYC state machine as web — never a channel-local pass.
+        return this.kycStart(state);
 
       case "get_quote":
         // 2026-10-01 (R1a): route generic quote requests into the real
@@ -296,11 +338,9 @@ export class ConversationEngine {
       case "check_policy":
         return this.policyCheckFlow(state, text);
       case "pay_premium":
-        // 2026-10-01 (R1a): fail-closed at entry; no multi-step flow remains.
-        state.intent = null;
-        state.step = 0;
-        logLoud("pay_premium", state.phone);
-        return Promise.resolve({ text: UNAVAILABLE_MESSAGE });
+        return this.payPremiumFlow(state, text);
+      case "kyc_onboarding":
+        return this.kycFlow(state, text);
       case "buy_motor_insurance":
         return this.motorFlow(state, text);
       default:
@@ -425,5 +465,280 @@ export class ConversationEngine {
       logLoud("motor_quote", state.phone, err);
       return { text: UNAVAILABLE_MESSAGE };
     }
+  }
+
+  // ─── 2026-12-01 (W8-A item 3): payPremiumFlow (audit #3) ────────────────
+  // REAL member payments over the memberChannel surface. Step machine:
+  //   1 → list the member's REAL due premiums (amounts server-derived)
+  //   2 → issue a REAL Paystack link (idempotent, ledger-claimed)
+  //   3 → "I've paid" → REAL server-side verify → honest receipt / unpaid
+  // Every backend failure fails closed with UNAVAILABLE_MESSAGE — amounts,
+  // links and statuses are never invented.
+
+  private async payPremiumStart(state: ConversationState): Promise<BotResponse> {
+    if (!this.platform) {
+      logLoud("pay_premium", state.phone);
+      state.intent = null;
+      state.step = 0;
+      return { text: UNAVAILABLE_MESSAGE };
+    }
+    try {
+      const due = await this.platform.channelPremiumDue(state.phone);
+      if (!due.found) {
+        state.intent = null;
+        state.step = 0;
+        return {
+          text:
+            "I couldn't find an account for this number. If you already have a policy, " +
+            `please use the InsurePortal app or ${supportContactLine()}.`,
+        };
+      }
+      if (due.due.length === 0) {
+        state.intent = null;
+        state.step = 0;
+        return {
+          text: "You have no premiums due right now. Type *menu* anytime to see what else I can do.",
+        };
+      }
+      // Real picker rows — premiumId in the row id, amounts from the ledger.
+      state.data.due = due.due.map(d => ({
+        premiumId: d.premiumId,
+        policyNumber: d.policyNumber,
+        amount: d.amount,
+        currency: d.currency,
+      }));
+      state.step = 1;
+      return {
+        text: "Here are your due premiums. Pick one to pay:",
+        list: {
+          title: "Due premiums",
+          sections: [
+            {
+              title: "Premiums",
+              rows: due.due.map(d => ({
+                id: `payprem_${d.premiumId}`,
+                title: `${d.policyNumber ?? "Policy"} — ₦${Number(d.amount).toLocaleString()}`,
+                description: `Due ${d.dueDate ? new Date(d.dueDate).toLocaleDateString("en-NG") : "now"}`,
+              })),
+            },
+          ],
+        },
+      };
+    } catch (err) {
+      logLoud("pay_premium list", state.phone, err);
+      state.intent = null;
+      state.step = 0;
+      return { text: UNAVAILABLE_MESSAGE };
+    }
+  }
+
+  private async payPremiumFlow(
+    state: ConversationState,
+    text: string
+  ): Promise<BotResponse> {
+    if (!this.platform) {
+      logLoud("pay_premium flow", state.phone);
+      state.intent = null;
+      state.step = 0;
+      return { text: UNAVAILABLE_MESSAGE };
+    }
+    if (state.step === 1) {
+      const m = /^payprem_(\d+)$/.exec(text);
+      const premiumId = m ? Number(m[1]) : NaN;
+      const picked = (state.data.due as Array<{ premiumId: number }> | undefined)?.find(
+        d => d.premiumId === premiumId
+      );
+      if (!picked) {
+        return { text: "Please pick one of the listed premiums (or type *menu* to cancel)." };
+      }
+      try {
+        const init = await this.platform.channelInitiatePremiumPayment({
+          phone: state.phone,
+          premiumId,
+          // Per-attempt idempotency key (member portal pattern).
+          idempotencyKey: crypto.randomUUID(),
+        });
+        state.data.reference = init.reference;
+        state.data.amount = init.amount;
+        state.data.currency = init.currency;
+        state.step = 2;
+        return {
+          text:
+            `*Payment link ready* 💳\n\n` +
+            `Policy: ${init.policyNumber}\n` +
+            `Amount: ₦${Number(init.amount).toLocaleString()} ${init.currency}\n\n` +
+            `Pay here: ${init.authorizationUrl}\n\n` +
+            `When you're done, type *paid* and I'll confirm with the gateway.`,
+        };
+      } catch (err) {
+        logLoud("pay_premium initiate", state.phone, err);
+        state.intent = null;
+        state.step = 0;
+        return { text: UNAVAILABLE_MESSAGE };
+      }
+    }
+    if (state.step === 2) {
+      if (!/^(paid|done|confirm)$/i.test(text.trim())) {
+        return {
+          text: "Once you've completed the payment at the link, type *paid* (or *menu* to cancel).",
+        };
+      }
+      try {
+        const verified = await this.platform.channelVerifyPremiumPayment({
+          phone: state.phone,
+          reference: String(state.data.reference),
+        });
+        state.intent = null;
+        state.step = 0;
+        if (verified.status === "success") {
+          // Receipt (payment_confirmation equivalent for this channel):
+          // amount + reference from the REAL gateway verification.
+          return {
+            text:
+              `*Payment confirmed* ✅\n\n` +
+              `Amount: ₦${Number(verified.amount).toLocaleString()} ${verified.currency}\n` +
+              `Reference: ${verified.reference}\n\n` +
+              `Your premium has been credited. Type *menu* anytime.`,
+          };
+        }
+        return {
+          text:
+            `The gateway hasn't confirmed that payment yet (status: ${verified.status || "pending"}). ` +
+            `If you completed it, wait a moment and type *paid* again — nothing is charged twice.`,
+        };
+      } catch (err) {
+        logLoud("pay_premium verify", state.phone, err);
+        state.intent = null;
+        state.step = 0;
+        return { text: UNAVAILABLE_MESSAGE };
+      }
+    }
+    state.intent = null;
+    state.step = 0;
+    return { text: UNAVAILABLE_MESSAGE };
+  }
+
+  // ─── 2026-12-01 (W8-A item 3, audit #7): policy lifecycle ───────────────
+  private async policyLifecycleStart(
+    state: ConversationState,
+    mode: "renewal" | "endorsement"
+  ): Promise<BotResponse> {
+    state.intent = null;
+    state.step = 0;
+    if (!this.platform) {
+      logLoud("policy_lifecycle", state.phone);
+      return { text: UNAVAILABLE_MESSAGE };
+    }
+    try {
+      const life = await this.platform.channelPolicyLifecycle(state.phone);
+      if (!life.found) {
+        return {
+          text:
+            "I couldn't find an account for this number. If you already have a policy, " +
+            `please use the InsurePortal app or ${supportContactLine()}.`,
+        };
+      }
+      if (life.policies.length === 0) {
+        return { text: "You have no policies yet. Type *menu* to browse cover options." };
+      }
+      const lines = life.policies.map(p => {
+        const renewal = p.renewalDate
+          ? new Date(p.renewalDate).toLocaleDateString("en-NG")
+          : "—";
+        const premium = p.annualPremium
+          ? `₦${Number(p.annualPremium).toLocaleString()}/yr`
+          : "premium on file";
+        return `• ${p.policyNumber} (${p.status}) — renewal ${renewal}, ${premium}`;
+      });
+      if (mode === "renewal") {
+        return {
+          text:
+            `*Your policies & renewals* 📄\n\n${lines.join("\n")}\n\n` +
+            `To renew, pay the due premium right here — type *pay premium* and pick the policy. ` +
+            `No premium due yet? The renewal appears automatically when it's time.`,
+        };
+      }
+      return {
+        text:
+          `*Your policies* 📄\n\n${lines.join("\n")}\n\n` +
+          `Changes to cover, beneficiaries or details are endorsements — they need a structured form, ` +
+          `so they start in the InsurePortal app (Member → Policies → Endorsements). ` +
+          `I never record a change I can't verify.`,
+      };
+    } catch (err) {
+      logLoud("policy_lifecycle", state.phone, err);
+      return { text: UNAVAILABLE_MESSAGE };
+    }
+  }
+
+  // ─── 2026-12-01 (W8-A item 3, audit #11): KYC on WhatsApp ───────────────
+  // Document capture lands in the SAME 9-state machine as web (session
+  // "pending" via memberChannel.channelSubmitKycDocument) — adjudication
+  // stays on the standard pipeline; this channel never marks anyone verified.
+  private async kycStart(state: ConversationState): Promise<BotResponse> {
+    state.step = 1;
+    return {
+      text:
+        "Let's verify your identity. Which document will you use?\n\n" +
+        "Reply with one of: *NIN*, *passport*, *drivers license*, *voters card*",
+    };
+  }
+
+  private async kycFlow(
+    state: ConversationState,
+    text: string,
+    mediaUrl?: string
+  ): Promise<BotResponse> {
+    if (state.step === 1) {
+      const doc = text.trim().toLowerCase();
+      const ok = ["nin", "passport", "drivers license", "driver's license", "voters card", "voter's card"];
+      if (!ok.includes(doc)) {
+        return {
+          text: "Please reply with one of: *NIN*, *passport*, *drivers license*, *voters card*",
+        };
+      }
+      state.data.idDocType = doc.replace("'s", "s"); // "driver's" → "drivers"
+      state.step = 2;
+      return {
+        text: `Please send a clear *photo* of your ${state.data.idDocType} now.`,
+      };
+    }
+    if (state.step === 2) {
+      if (!mediaUrl) {
+        return {
+          text: "I need a *photo* of the document — please send it as an image (or type *menu* to cancel).",
+        };
+      }
+      if (!this.platform) {
+        logLoud("kyc_onboarding", state.phone);
+        state.intent = null;
+        state.step = 0;
+        return { text: UNAVAILABLE_MESSAGE };
+      }
+      try {
+        const submitted = await this.platform.channelSubmitKycDocument({
+          phone: state.phone,
+          idDocType: String(state.data.idDocType),
+          idDocUrl: mediaUrl,
+        });
+        state.intent = null;
+        state.step = 0;
+        return {
+          text:
+            `*Document received* 📥\n\n` +
+            `It's queued for the *same verification pipeline* as the app (session ${submitted.sessionId}) — ` +
+            `I don't verify documents here myself. We'll notify you when review completes. ` +
+            `Type *kyc status* anytime to check.`,
+        };
+      } catch (err) {
+        logLoud("kyc_onboarding submit", state.phone, err);
+        state.intent = null;
+        state.step = 0;
+        return { text: UNAVAILABLE_MESSAGE };
+      }
+    }
+    state.intent = null;
+    state.step = 0;
+    return { text: UNAVAILABLE_MESSAGE };
   }
 }

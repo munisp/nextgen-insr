@@ -67,4 +67,139 @@ export class PlatformClient extends CorePlatformClient {
       { productId, sumInsured, durationMonths: 12, coverageType: "motor" }
     );
   }
+
+  // ── 2026-12-01 (W8-A item 3): memberChannel surface (phone-scoped,
+  // non-enumerating; amounts server-derived; REAL Paystack machinery).
+  // Any failure propagates as PlatformUnavailableError — the engine fails
+  // closed, it never invents amounts/links/statuses. ──────────────────────
+
+  async channelPremiumDue(phone: string): Promise<ChannelPremiumDueResult> {
+    const result = await this.query<ChannelPremiumDueResult>(
+      "memberChannel.channelPremiumDue",
+      { phone }
+    );
+    if (!result || typeof result.found !== "boolean" || !Array.isArray(result.due)) {
+      throw new PlatformUnavailableError(
+        "platform channelPremiumDue returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  async channelPolicyLifecycle(phone: string): Promise<ChannelLifecycleResult> {
+    const result = await this.query<ChannelLifecycleResult>(
+      "memberChannel.channelPolicyLifecycle",
+      { phone }
+    );
+    if (!result || typeof result.found !== "boolean" || !Array.isArray(result.policies)) {
+      throw new PlatformUnavailableError(
+        "platform channelPolicyLifecycle returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  async channelInitiatePremiumPayment(params: {
+    phone: string;
+    premiumId: number;
+    idempotencyKey: string;
+  }): Promise<ChannelPaymentInit> {
+    const result = await this.mutate<ChannelPaymentInit>(
+      "memberChannel.channelInitiatePremiumPayment",
+      params
+    );
+    if (!result || typeof result.reference !== "string" || typeof result.authorizationUrl !== "string") {
+      throw new PlatformUnavailableError(
+        "platform channelInitiatePremiumPayment returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  async channelVerifyPremiumPayment(params: {
+    phone: string;
+    reference: string;
+  }): Promise<ChannelPaymentVerify> {
+    const result = await this.mutate<ChannelPaymentVerify>(
+      "memberChannel.channelVerifyPremiumPayment",
+      params
+    );
+    if (!result || typeof result.status !== "string") {
+      throw new PlatformUnavailableError(
+        "platform channelVerifyPremiumPayment returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  async channelSubmitKycDocument(params: {
+    phone: string;
+    idDocType: string;
+    idDocUrl: string;
+    idDocNumber?: string;
+  }): Promise<{ sessionId: number; status: string }> {
+    const result = await this.mutate<{ sessionId: number; status: string }>(
+      "memberChannel.channelSubmitKycDocument",
+      params
+    );
+    if (!result || typeof result.sessionId !== "number") {
+      throw new PlatformUnavailableError(
+        "platform channelSubmitKycDocument returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+
+  async channelKycStatus(phone: string): Promise<{ found: boolean; status: string | null }> {
+    const result = await this.query<{ found: boolean; status: string | null }>(
+      "memberChannel.channelKycStatus",
+      { phone }
+    );
+    if (!result || typeof result.found !== "boolean") {
+      throw new PlatformUnavailableError(
+        "platform channelKycStatus returned an unexpected shape"
+      );
+    }
+    return result;
+  }
+}
+
+// 2026-12-01 (W8-A item 3): response shapes for the memberChannel surface.
+export interface ChannelPremiumDueResult {
+  found: boolean;
+  due: Array<{
+    premiumId: number;
+    policyNumber: string | null;
+    amount: string;
+    currency: string;
+    dueDate: string | Date | null;
+  }>;
+}
+
+export interface ChannelLifecycleResult {
+  found: boolean;
+  policies: Array<{
+    id: number;
+    policyNumber: string;
+    status: string;
+    annualPremium: string | null;
+    renewalDate: string | Date | null;
+    endDate: string | Date | null;
+  }>;
+}
+
+export interface ChannelPaymentInit {
+  reference: string;
+  authorizationUrl: string;
+  amount: string;
+  currency: string;
+  policyNumber: string;
+}
+
+export interface ChannelPaymentVerify {
+  reference: string;
+  status: string;
+  amount: string;
+  currency: string;
+  idempotent: boolean;
 }

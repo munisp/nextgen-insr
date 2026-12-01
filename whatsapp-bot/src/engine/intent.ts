@@ -7,6 +7,9 @@ export type InsuranceIntent =
   | "file_claim"
   | "check_policy"
   | "pay_premium"
+  | "renew_policy"
+  | "update_policy"
+  | "kyc_onboarding"
   | "get_quote"
   | "talk_to_agent"
   | "help"
@@ -68,10 +71,37 @@ export class InsuranceIntentClassifier {
       ],
     },
     {
+      // 2026-12-01 (W8-A item 3, audit #7): policy lifecycle — renewals.
+      intent: "renew_policy",
+      patterns: [
+        /\b(renew|renewal)(s)?\b/i,
+        /\b(extend|continue)\s+(my\s+)?(policy|cover)/i,
+      ],
+    },
+    {
+      // 2026-12-01 (W8-A item 3, audit #7): policy lifecycle — endorsements.
+      intent: "update_policy",
+      patterns: [
+        /\b(endorse|endorsement)(s)?\b/i,
+        /\b(change|update|edit|amend)\s+(my\s+)?(policy|cover|details|beneficiary)/i,
+      ],
+    },
+    {
+      // 2026-12-01 (W8-A item 3, audit #7): "renew" moved OUT of this
+      // pattern — renewals now route to the real policy-lifecycle surface
+      // (renew_policy), whose patterns are checked BEFORE this one.
       intent: "pay_premium",
       patterns: [
-        /\b(pay|payment|renew)\s*(my)?\s*(premium|policy|insurance)/i,
+        /\b(pay|payment)\s*(my)?\s*(premium|policy|insurance)/i,
         /\bhow\s*(much|to)\s*pay/i,
+      ],
+    },
+    {
+      // 2026-12-01 (W8-A item 3, audit #11): KYC document capture.
+      intent: "kyc_onboarding",
+      patterns: [
+        /\b(kyc|verify\s*(my)?\s*(identity|account|me)|identity\s*verification)/i,
+        /\b(submit|upload|send)\s+(my\s+)?(id|identity|document|nin|passport|driver)/i,
       ],
     },
     {
