@@ -86,7 +86,15 @@ jobs:
           POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
           REDIS_URL: redis://localhost:6379
           PERMIFY_FAIL_OPEN: "true"
-          JWT_SECRET: test-secret-for-ci-only
+          # 2026-12-02 (W9-A lead CI fix 3): real random values from repo
+          # Actions secrets — no literals (gitleaks), no placeholder-shaped
+          # dummies (server requireEnv suspicious-value guard).
+          JWT_SECRET: ${{ secrets.E2E_JWT_SECRET }}
+          KEYCLOAK_CLIENT_SECRET: ${{ secrets.E2E_KEYCLOAK_CLIENT_SECRET }}
+          PLATFORM_API_KEY: ${{ secrets.E2E_PLATFORM_API_KEY }}
+          PLATFORM_SERVICE_TOKEN: ${{ secrets.E2E_PLATFORM_SERVICE_TOKEN }}
+          MINIO_SECRET_KEY: ${{ secrets.E2E_MINIO_SECRET_KEY }}
+          APISIX_ADMIN_KEY: ${{ secrets.E2E_APISIX_ADMIN_KEY }}
         run: pnpm exec playwright test --project=chromium --project=chromium-admin --project=chromium-member
 
       - name: Upload Playwright report
