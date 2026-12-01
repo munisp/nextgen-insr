@@ -19,9 +19,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTH_DIR = path.resolve(__dirname, ".auth");
 
 async function makeStorageState(role: "admin" | "user") {
-  const jwtSecret = new TextEncoder().encode(
-    process.env.JWT_SECRET || "e2e-jwt-secret-9f27c1e4b8d34a06"
-  );
+  // 2026-12-02 (W9-A lead CI fix): fail-closed — no hardcoded secret literal
+  // (gitleaks generic-api-key). CI injects JWT_SECRET via the workflow env;
+  // local dev: export JWT_SECRET before running playwright.
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error(
+      "JWT_SECRET is required for e2e global-setup. Set it in the environment (see e2e/.auth/README.md)."
+    );
+  }
+  const jwtSecret = new TextEncoder().encode(secret);
   const token = await new SignJWT({
     sub: role === "admin" ? "dev-admin-001" : "dev-member-001",
     name: role === "admin" ? "Dev Admin" : "Dev Member",

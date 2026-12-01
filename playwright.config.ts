@@ -14,6 +14,16 @@ import { defineConfig, devices } from "@playwright/test";
 import path from "path";
 import { fileURLToPath } from "url";
 
+/* 2026-12-02 (W9-A lead CI fix): JWT_SECRET must come from the environment
+   (gitleaks generic-api-key forbids literals). Fail closed with a clear
+   message; CI injects it via the workflow step env. */
+const e2eJwtSecret = process.env.JWT_SECRET;
+if (!e2eJwtSecret) {
+  throw new Error(
+    "JWT_SECRET is required to run the e2e suite. Set it in the environment (see e2e/.auth/README.md)."
+  );
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
@@ -87,7 +97,7 @@ export default defineConfig({
     env: {
       NODE_ENV: "development",
       TZ: "UTC",
-      JWT_SECRET: "e2e-jwt-secret-9f27c1e4b8d34a06",
+      JWT_SECRET: e2eJwtSecret,
       DEV_AUTH_BYPASS: "true",
       PERMIFY_FAIL_OPEN: "true",
       PERMIFY_URL: "http://127.0.0.1:9",
@@ -109,7 +119,7 @@ export default defineConfig({
       KEYCLOAK_URL: "https://auth.test.insureportal.io",
       KEYCLOAK_REALM: "insureportal",
       KEYCLOAK_CLIENT_ID: "insurance-portal",
-      KEYCLOAK_CLIENT_SECRET: "e2e-keycloak-secret-55aa02d9",
+      KEYCLOAK_CLIENT_SECRET: process.env.KEYCLOAK_CLIENT_SECRET ?? "",
       MINIO_SECRET_KEY: "e2e-minio-secret-6c2b91e0",
       APISIX_ADMIN_KEY: "e2e-apisix-key-a04d77c3",
       REDIS_URL: process.env.REDIS_URL ?? "",
