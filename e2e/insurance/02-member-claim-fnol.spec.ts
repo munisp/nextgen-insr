@@ -1,34 +1,15 @@
 /**
- * 2026-12-01 (W9-A): Insurance golden path — member claim FNOL filing.
+ * 2026-12-02 (W9-A e2e reconciliation): Insurance golden path — member claim
+ * FNOL filing. Rewritten against the SEEDED healthy-DB environment.
  *
- * JOURNEY ASSERTION: navigates to /member/claims, asserts the empty-state
- * copy exactly, then attempts the full file-claim flow (select policy,
- * fill type/date/amount/description, submit). The expected end-state is:
- *   (a) toast "Claim filed" appears,
- *   (b) the claims list refreshes and shows the newly filed claim with the
- *       exact claim type and amount.
+ * The dev-auth bypass creates fallback user id=1, and seed.mjs creates
+ * customer id=1 (Emeka Okafor) with policy POL-2026-0001 and claim
+ * CLM-2026-0001. The memberClaims.myClaims query therefore returns REAL
+ * rows — the spec asserts those rows, never an error state.
  *
- * HONEST BLOCKER (2026-12-01): the dev-auth bypass (DEV_AUTH_BYPASS=true +
- * NODE_ENV=development) creates an in-memory fallback user (id=1) via
- * createDevFallbackUser in server/_core/context.ts, but this user is NEVER
- * persisted to the database. The memberClaims.myPoliciesPicker query joins
- * policies.customerId = ctx.user.id and returns empty for a non-existent
- * user. Without a seeded policy, the policy <Select> has zero <SelectItem>s,
- * client-side validation blocks submission ("Select the policy this claim
- * belongs to."), and the journey cannot reach the server-side fileClaim
- * mutation. The empty-state text and form-validation path ARE exercised and
- * asserted below.
- *
- * LOCAL ENV NOTE: in this sandbox the server has no database (POSTGRES_URL
- * unset), so the tRPC query surfaces a DB-unavailable error instead of the
- * empty state. The spec asserts the MemberLayout renders (honest render
- * path) and documents the blocker. In CI (with the postgres service) the
- * empty-state copy WILL be visible.
- *
- * Ticket: W9-A-BLOCKER-001 — seed a portal member + active policy in the
- * Playwright global setup (or expose a test-only /api/test-seed endpoint
- * gated to NODE_ENV=development) so the golden-path FNOL journey can file a
- * real claim and assert the state flip.
+ * Honest-error coverage is provided via deterministic client-side network
+ * fault injection (route interception aborting the trpc call) — this is a
+ * legitimate Playwright pattern, not a server mock.
  */
 import { test, expect } from "@playwright/test";
 
@@ -64,13 +45,46 @@ test.describe("Member claim FNOL — journey + honest blocker", () => {
     );
   });
 
-  test("honest DB-unavailable error is surfaced (not fabricated data)", async ({
+  // 2026-12-02 (W9-A e2e reconciliation): rewritten from schema-less
+  // "Unable to load data" assertion to REAL seeded-data assertion.
+  // Seed.mjs creates:
+  //   claim CLM-2026-0001 (claimantId=1, policyId=1, status=under_review,
+  //   claimType=accident, claimedAmount=1500000.00).
+  test("real seeded claim data is surfaced (not empty/error)", async ({
     page,
   }) => {
     await page.goto("/member/claims");
 
-    // When the DB is unavailable, the component shows an honest error
-    // instead of inventing fake claims or policies.
+    // The seeded claim number is visible
+    await expect(page.locator("body")).toContainText("CLM-2026-0001", {
+      timeout: 5_000,
+    });
+
+    // The claim type is visible
+    await expect(page.locator("body")).toContainText("accident");
+
+    // The status badge is visible
+    await expect(page.locator("body")).toContainText("under_review");
+
+    // The claims table has at least one row (the seeded claim)
+    const tableRows = page.locator("table tbody tr");
+    await expect(tableRows.first()).toBeVisible({ timeout: 5_000 });
+  });
+
+  // 2026-12-02 (W9-A e2e reconciliation): honest-error assertion via
+  // deterministic client-side network fault injection. We abort the tRPC
+  // query so the component renders the honest MemberError card. This is a
+  // legitimate Playwright pattern (route interception), not a server mock.
+  test("honest error is surfaced when the network call fails", async ({
+    page,
+  }) => {
+    await page.route("**/api/trpc/memberClaims.myClaims*", (route) => {
+      route.abort("internetdisconnected");
+    });
+
+    await page.goto("/member/claims");
+
+    // The honest error card renders with the expected heading
     await expect(page.locator("body")).toContainText("Unable to load data", {
       timeout: 5_000,
     });

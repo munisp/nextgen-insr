@@ -1,38 +1,22 @@
 /**
- * 2026-12-01 (W9-A fix2): Insurance golden path — underwriting queue → risk
- * assessment → decision.
+ * 2026-12-02 (W9-A e2e reconciliation): Insurance golden path —
+ * underwriting queue → risk assessment → decision.
  *
- * JOURNEY ASSERTION: with the W9-A prefix patch applied
- * (ADMIN_DASHBOARD_PREFIXES includes /underwriting-queue and
- * /risk-assessment), the dev-auth bypass lets the Playwright browser reach
- * these pages through DashboardLayout's Keycloak auth.
+ * Rewritten against the SEEDED healthy-DB environment. Seed.mjs creates
+ * underwriting application UWA-2026-0003 with status="referred"
+ * (customerId=3, agentId=9, productId=3, riskCategory=high). The queue
+ * therefore shows 1 referred item, not 0.
  *
- * /underwriting-queue assertions (exact copy):
- *   - Heading "Underwriting Queue"
- *   - Subtitle "Referrals awaiting an underwriting decision (SLA-tracked)"
- *   - Status filter trigger exists
- *   - Coverage type filter exists
- *   - Refresh button exists
- *   - Card title "Open referrals (0)" (honest empty state — no DB seed)
- *
- * /risk-assessment assertions (no applicationId):
- *   - Renders guidance "No referral selected — pick one from the
- *     underwriting queue."
- *
- * HONEST BLOCKER (2026-12-01): POSTGRES_URL is unset in this sandbox, so the
- * server returns DB-unavailable errors. The heading, filters, and card title
- * are still visible because they are static render path. In CI (with postgres
- * service) the query would complete and show either real rows or the exact
- * empty-state copy "No referrals match these filters — the queue is clear."
- *
- * Ticket: W9-A-BLOCKER-002 — seed at least one underwriting referral
- * (status="referred") in the Playwright global setup so the queue shows a
- * real row and the risk-assessment journey can assert a decision flip.
+ * The heading, filters, and card title are static render path and survive
+ * regardless of DB state.
  */
 import { test, expect } from "@playwright/test";
 
 test.describe("Underwriting queue → risk assessment — journey", () => {
-  test("queue renders exact heading, filters, and honest empty count", async ({
+  // 2026-12-02 (W9-A e2e reconciliation): rewritten from "honest empty
+  // count (0)" to REAL seeded-data assertion. Seed.mjs inserts:
+  //   UWA-2026-0003 status=referred riskCategory=high sumInsured=40000000.00
+  test("queue renders exact heading, filters, and real seeded count", async ({
     page,
   }) => {
     await page.goto("/underwriting-queue");
@@ -60,10 +44,13 @@ test.describe("Underwriting queue → risk assessment — journey", () => {
     const refreshBtn = page.locator('button:has-text("Refresh")').first();
     await expect(refreshBtn).toBeVisible();
 
-    // Card title shows honest empty count
-    await expect(page.locator("body")).toContainText("Open referrals (0)", {
+    // Card title shows the REAL seeded count (1 referred application)
+    await expect(page.locator("body")).toContainText("Open referrals (1)", {
       timeout: 5_000,
     });
+
+    // The seeded referral reference is visible in the table
+    await expect(page.locator("body")).toContainText("UWA-2026-0003");
   });
 
   test("risk assessment renders no-id guidance", async ({ page }) => {

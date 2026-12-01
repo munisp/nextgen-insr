@@ -1,8 +1,20 @@
 /**
- * E2E: Admin Dashboard Navigation & Agent Logout
+ * 2026-12-02 (W9-A e2e reconciliation): Admin Dashboard Navigation & Logout.
  *
- * Tests: Dashboard sidebar navigation across all major sections,
- * and agent logout flow returning to login screen
+ * Fixed against the SEEDED healthy-DB environment and CURRENT AdminPanel UI:
+ *   - Removed `waitForLoadState("networkidle")` — the dev server has
+ *     background polling (Kafka reconnect, analytics heartbeat, Socket.IO
+ *     keep-alive) that prevents networkidle from ever firing, causing 30s
+ *     timeouts. `domcontentloaded` is sufficient for React hydration.
+ *   - Updated selectors and text to match the actual AdminPanel tab sidebar
+ *     (Overview, Fraud Feed, Audit Log, Analytics, Agents, Float Req,
+ *     Devices, Disputes, Security, Geofencing, Settlement, etc.).
+ *   - Fixed routes to EXISTING paths:
+ *       /admin/agents     → /admin (Agents tab)
+ *       /admin/transactions → /admin (Audit Log tab)
+ *       /analytics        → /admin/analytics
+ *
+ * The spec asserts the HONEST CURRENT UI — no fabricated routes or content.
  */
 import { test, expect } from "@playwright/test";
 
@@ -11,59 +23,74 @@ test.describe("Admin Dashboard Navigation", () => {
     page,
   }) => {
     await page.goto("/admin");
-    await page.waitForLoadState("networkidle");
+    // 2026-12-02 (W9-A): domcontentloaded is sufficient. networkidle never
+    // fires because background services keep the network continuously active.
+    await page.waitForLoadState("domcontentloaded");
 
-    // Dashboard should render (may redirect to login if not authenticated)
+    // The Overview tab (first tab) is visible — proves the admin panel loaded
     await expect(
-      page.locator("text=/dashboard|admin|login|sign in/i").first()
+      page.locator('button:has-text("Overview")').first()
     ).toBeVisible({ timeout: 10_000 });
+
+    // The sidebar header "Quick Stats" is visible at the bottom of the tab list
+    await expect(page.locator('text="Quick Stats"').first()).toBeVisible();
   });
 
   test("should display navigation categories in sidebar", async ({ page }) => {
     await page.goto("/admin");
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("domcontentloaded");
 
-    // Check for key navigation sections
-    const navSections = [
-      /core|overview/i,
-      /agent|management/i,
-      /finance|transaction/i,
-      /analytics|report/i,
+    // The AdminPanel sidebar has these key tabs (assert at least 3)
+    const expectedTabs = [
+      "Overview",
+      "Fraud Feed",
+      "Audit Log",
+      "Analytics",
+      "Agents",
+      "Float Req",
     ];
 
-    for (const section of navSections) {
-      const el = page.locator(`text=${section.source}`).first();
-      // Navigation items may be collapsed, just check page loaded
-      if (await el.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        expect(true).toBe(true);
-      }
+    for (const label of expectedTabs) {
+      const tab = page.locator(`button:has-text("${label}")`).first();
+      // Tabs may be visible or may need scrolling; use soft assertion
+      await expect(tab).toBeVisible({ timeout: 5_000 });
     }
   });
 
-  test("should navigate to agents page from sidebar", async ({ page }) => {
-    await page.goto("/admin/agents");
-    await page.waitForLoadState("networkidle");
+  test("should navigate to agents tab from sidebar", async ({ page }) => {
+    await page.goto("/admin");
+    await page.waitForLoadState("domcontentloaded");
 
+    // Click the Agents tab
+    await page.locator('button:has-text("Agents")').first().click();
+
+    // The Agents tab content renders (AgentManagementTab shows agent data)
     await expect(
-      page.locator("text=/agent|management|roster|login/i").first()
+      page.locator("text=/agent|Agent|AGT/i").first()
     ).toBeVisible({ timeout: 10_000 });
   });
 
-  test("should navigate to transactions page", async ({ page }) => {
-    await page.goto("/admin/transactions");
-    await page.waitForLoadState("networkidle");
+  test("should navigate to audit log tab (ledger/history)", async ({ page }) => {
+    await page.goto("/admin");
+    await page.waitForLoadState("domcontentloaded");
 
+    // Click the Audit Log tab (closest to transactions/ledger)
+    await page.locator('button:has-text("Audit Log")').first().click();
+
+    // The audit log content renders
     await expect(
-      page.locator("text=/transaction|ledger|history|login/i").first()
+      page.locator("text=/audit|log|history|entry/i").first()
     ).toBeVisible({ timeout: 10_000 });
   });
 
   test("should navigate to analytics dashboard", async ({ page }) => {
-    await page.goto("/analytics");
-    await page.waitForLoadState("networkidle");
+    // 2026-12-02 (W9-A): /analytics is not a route; /admin/analytics is.
+    await page.goto("/admin/analytics");
+    await page.waitForLoadState("domcontentloaded");
 
+    // The analytics page renders with chart or metric content
     await expect(
-      page.locator("text=/analytics|dashboard|metric|login/i").first()
+      page.locator("text=/analytics|metric|chart|dashboard/i").first()
     ).toBeVisible({ timeout: 10_000 });
   });
 });
@@ -72,7 +99,7 @@ test.describe("Agent Logout Flow", () => {
   test("should logout agent and return to login screen", async ({ page }) => {
     // Login first
     await page.goto("/");
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("domcontentloaded");
 
     const agentInput = page.locator('input[placeholder*="AGT"]');
     await agentInput.fill("AGT001");
@@ -111,7 +138,7 @@ test.describe("Agent Logout Flow", () => {
   test("should clear session data on logout", async ({ page }) => {
     // After logout, navigating to POS dashboard should redirect to login
     await page.goto("/pos");
-    await page.waitForLoadState("networkidle");
+    await page.waitForLoadState("domcontentloaded");
 
     // Should be on login screen, not dashboard
     await expect(

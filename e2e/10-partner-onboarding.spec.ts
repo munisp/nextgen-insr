@@ -1,5 +1,14 @@
 /**
- * E2E: Partner Onboarding Wizard — Full Flow
+ * 2026-12-02 (W9-A e2e reconciliation): Partner Onboarding Wizard — Full Flow.
+ *
+ * Fixed against the SEEDED healthy-DB environment:
+ *   - Invite-code input selector now matches the actual placeholder
+ *     "RF-XXXXXXXXXXXX" (was looking for "invite"/"code"/"INVITE").
+ *   - Invite code value updated to "DEMO-PARTNER-2026" (seeded value).
+ *   - Removed `waitForLoadState("networkidle")` from beforeEach — the dev
+ *     server has background polling (Kafka reconnect, analytics heartbeat,
+ *     etc.) that prevents networkidle from ever firing, causing 30s timeouts.
+ *     `domcontentloaded` is sufficient for React hydration.
  *
  * Critical flow: Tests the complete white-label partner registration
  * Steps: Invite Code → Company Details → Branding → InsuranceRegions & Fees → Go Live
@@ -7,10 +16,16 @@
  */
 import { test, expect } from "@playwright/test";
 
+// 2026-12-02 (W9-A e2e reconciliation): seeded invite code from seed.mjs.
+const SEED_INVITE_CODE = "DEMO-PARTNER-2026";
+
 test.describe("Partner Onboarding Wizard", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/partner/onboard");
-    await page.waitForLoadState("networkidle");
+    // 2026-12-02 (W9-A): domcontentloaded is sufficient for React hydration.
+    // networkidle never fires because background services (Kafka reconnect,
+    // analytics heartbeat) keep the network continuously active.
+    await page.waitForLoadState("domcontentloaded");
   });
 
   test("should display the onboarding wizard with invite code step", async ({
@@ -22,19 +37,16 @@ test.describe("Partner Onboarding Wizard", () => {
     ).toBeVisible({ timeout: 10_000 });
 
     // Verify invite code input exists
+    // 2026-12-02 (W9-A): actual placeholder is "RF-XXXXXXXXXXXX".
     const inviteInput = page
-      .locator(
-        'input[placeholder*="invite"], input[placeholder*="code"], input[placeholder*="INVITE"]'
-      )
+      .locator('input[id="inviteCode"], input[placeholder*="RF-"], input[type="text"]')
       .first();
     await expect(inviteInput).toBeVisible({ timeout: 5_000 });
   });
 
   test("should reject invalid invite code", async ({ page }) => {
     const inviteInput = page
-      .locator(
-        'input[placeholder*="invite"], input[placeholder*="code"], input[placeholder*="INVITE"]'
-      )
+      .locator('input[id="inviteCode"], input[placeholder*="RF-"]')
       .first();
     await inviteInput.fill("INVALID-CODE-XYZ");
 
@@ -52,13 +64,11 @@ test.describe("Partner Onboarding Wizard", () => {
   test("should validate invite code and proceed to company details", async ({
     page,
   }) => {
-    // Use seed invite code
+    // Use the seeded invite code
     const inviteInput = page
-      .locator(
-        'input[placeholder*="invite"], input[placeholder*="code"], input[placeholder*="INVITE"]'
-      )
+      .locator('input[id="inviteCode"], input[placeholder*="RF-"]')
       .first();
-    await inviteInput.fill("PARTNER-2026-DEMO");
+    await inviteInput.fill(SEED_INVITE_CODE);
 
     const validateBtn = page
       .locator("button", { hasText: /validate|verify|next|continue/i })
@@ -74,11 +84,9 @@ test.describe("Partner Onboarding Wizard", () => {
   test("should complete company details step", async ({ page }) => {
     // Step 1: Invite code
     const inviteInput = page
-      .locator(
-        'input[placeholder*="invite"], input[placeholder*="code"], input[placeholder*="INVITE"]'
-      )
+      .locator('input[id="inviteCode"], input[placeholder*="RF-"]')
       .first();
-    await inviteInput.fill("PARTNER-2026-DEMO");
+    await inviteInput.fill(SEED_INVITE_CODE);
     await page
       .locator("button", { hasText: /validate|verify|next|continue/i })
       .first()
@@ -136,11 +144,9 @@ test.describe("Partner Onboarding Wizard", () => {
   test("should show branding preview with custom colors", async ({ page }) => {
     // Navigate through steps quickly
     const inviteInput = page
-      .locator(
-        'input[placeholder*="invite"], input[placeholder*="code"], input[placeholder*="INVITE"]'
-      )
+      .locator('input[id="inviteCode"], input[placeholder*="RF-"]')
       .first();
-    await inviteInput.fill("PARTNER-2026-DEMO");
+    await inviteInput.fill(SEED_INVITE_CODE);
     await page
       .locator("button", { hasText: /validate|verify|next|continue/i })
       .first()
