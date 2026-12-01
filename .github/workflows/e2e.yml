@@ -25,7 +25,11 @@ jobs:
   e2e:
     name: Playwright Insurance Golden Path
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 2026-12-02 (W9-A lead CI fix 5): 20m was enough when tests failed fast
+    # against a schema-less DB; with fix 4 seeding real data, passing flows
+    # take longer (full page journeys + 2 retries) and the job hit the
+    # timeout at ~20:15 and was CANCELLED, not failed. 45m headroom.
+    timeout-minutes: 45
 
     services:
       postgres:
