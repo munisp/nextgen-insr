@@ -29,7 +29,7 @@
 import crypto from "crypto";
 
 import { TRPCError } from "@trpc/server";
-import { desc, eq, count, sql } from "drizzle-orm";
+import { and, desc, eq, count, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { auditLog, inviteCodes, tenantBranding, tenants } from "@schema";
@@ -386,6 +386,33 @@ export const partnerOnboardingRouter = router({
       if (invite.usedCount >= invite.maxUses)
         throw invalid("code has reached maximum uses");
 
+      // 2026-12-02 (W9-A, verifier R1): consume the invite ATOMICALLY before
+      // inserting the tenant. The WHERE guard (usedCount < maxUses) closes
+      // the TOCTOU race where two concurrent registrations both pass the
+      // SELECT-side checks and over-consume; the CASE keeps the status flip
+      // consistent with the incremented counter. Zero rows returned → the
+      // race was lost → CONFLICT, and no tenant row is created.
+      const [consumed] = await d
+        .update(inviteCodes)
+        .set({
+          usedCount: sql`${inviteCodes.usedCount} + 1`,
+          status: sql`CASE WHEN ${inviteCodes.type} = 'one_time' OR ${inviteCodes.usedCount} + 1 >= ${inviteCodes.maxUses} THEN 'used' ELSE ${inviteCodes.status} END`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(inviteCodes.id, invite.id),
+            sql`${inviteCodes.usedCount} < ${inviteCodes.maxUses}`
+          )
+        )
+        .returning();
+      if (!consumed)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message:
+            "Invalid or expired invite code: code has reached maximum uses",
+        });
+
       const slug = `${slugify(input.companyName)}-${crypto
         .randomBytes(2)
         .toString("hex")}`;
@@ -411,17 +438,9 @@ export const partnerOnboardingRouter = router({
         })
         .returning();
 
-      const newUsedCount = invite.usedCount + 1;
-      const exhausted =
-        invite.type === "one_time" || newUsedCount >= invite.maxUses;
       await d
         .update(inviteCodes)
-        .set({
-          usedCount: sql`${inviteCodes.usedCount} + 1`,
-          assignedTenantId: tenant.id,
-          status: exhausted ? "used" : invite.status,
-          updatedAt: new Date(),
-        })
+        .set({ assignedTenantId: tenant.id, updatedAt: new Date() })
         .where(eq(inviteCodes.id, invite.id));
 
       return { success: true, tenant };

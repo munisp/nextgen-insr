@@ -184,19 +184,32 @@ export const inviteCodesRouter = router({
           code: "NOT_FOUND",
           message: "Invite code not found",
         });
-      const newUsedCount = record.usedCount + 1;
-      const exhausted =
-        record.type === "one_time" || newUsedCount >= record.maxUses;
+      // 2026-12-02 (W9-A, verifier R1): the exhaustion decision and the
+      // consumption guard both live INSIDE the UPDATE — a JS-side decision
+      // from the SELECT above is stale under concurrency (TOCTOU: two
+      // requests could both pass a JS check and over-consume / leave
+      // status="active" at maxUses). The WHERE guard makes consumption
+      // itself atomic: zero rows returned → the race was lost → CONFLICT.
       const [updated] = await d
         .update(inviteCodes)
         .set({
           usedCount: sql`${inviteCodes.usedCount} + 1`,
           assignedTenantId: input.tenantId,
-          status: exhausted ? "used" : record.status,
+          status: sql`CASE WHEN ${inviteCodes.type} = 'one_time' OR ${inviteCodes.usedCount} + 1 >= ${inviteCodes.maxUses} THEN 'used' ELSE ${inviteCodes.status} END`,
           updatedAt: new Date(),
         })
-        .where(eq(inviteCodes.id, record.id))
+        .where(
+          and(
+            eq(inviteCodes.id, record.id),
+            sql`${inviteCodes.usedCount} < ${inviteCodes.maxUses}`
+          )
+        )
         .returning();
+      if (!updated)
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: "Invite code has reached maximum uses",
+        });
       return updated;
     }),
 
