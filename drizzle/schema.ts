@@ -4835,6 +4835,10 @@ export const coverageTypeEnum = pgEnum("coverage_type", [
   "group_life",
   "annuity",
   "pension",
+  // 2026-12-02 (W10-A lead merge, verifier G1): "cyber" aligns TS with
+  // drizzle/0108 ALTER TYPE coverage_type ADD VALUE 'cyber'. Same
+  // alignment class as W5-A act_reserve_method 3->7.
+  "cyber",
 ]);
 
 // ─── Insurance Products ───────────────────────────────────────────────────────
@@ -7042,6 +7046,9 @@ export const actProductLineEnum = pgEnum("act_product_line", [
   "bonds_surety",
   "liability",
   "git",
+  // 2026-12-02 (W10-A lead merge, verifier G1): "cyber" aligns TS with
+  // drizzle/0108 ALTER TYPE act_product_line ADD VALUE 'cyber'.
+  "cyber",
 ]);
 
 // Rating style drives engine dispatch (design §5 / Appendix J column 2).
@@ -7849,3 +7856,10 @@ export const expertCapacity = pgTable(
 );
 export type ExpertCapacityRow = typeof expertCapacity.$inferSelect;
 export type InsertExpertCapacityRow = typeof expertCapacity.$inferInsert;
+
+// ─── W10-A Product Rollout Governance + Cyber Risk Appraisal tables ─────────
+// 2026-12-02 (W10-A lead merge): product_rollout_states, product_rollout_events,
+// product_rollout_checklist, cyber_risk_assessments (drizzle/0108). Sidecar
+// re-export; append-only. (Coder's staged schema.ts was excluded — built on a
+// pre-W9-B/C base, it clobbered the W9-B tail; verifier R1. Lead re-applied.)
+export * from "./schema.w10a";
