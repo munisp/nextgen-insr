@@ -172,7 +172,8 @@ describe("Sprint 95: Router Implementation", () => {
       // W5-B core; serviceAuth-gated USSD FNOL surface). Honest-count
       // drift, not a weakening; measured via
       // ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
-      expect(routerFiles.length).toBe(499);
+      // 2026-12-01 (W9-B): +2 routers — ifrs17, reinsurance (measured 501)
+      expect(routerFiles.length).toBe(501);
   });
 
   it("should have zero empty routers (router({}))", () => {

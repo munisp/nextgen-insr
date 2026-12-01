@@ -584,6 +584,9 @@ import { memberChannelRouter } from "./routers/memberChannel";
 // Lead-applied registration.
 import { claimsStaffRouter } from "./routers/claimsStaff";
 import { ussdChannelRouter } from "./routers/ussdChannel";
+// 2026-12-01 (W9-B): ifrs17 (IFRS17 engine proxy) + reinsurance (treaty/cession CRUD, T-W8A-DECON-5)
+import { ifrs17Router } from "./routers/ifrs17";
+import { reinsuranceRouter } from "./routers/reinsurance";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1228,6 +1231,9 @@ export const appRouter = router({
   underwritingReferrals: underwritingReferralsRouter,
   underwritingAdmin: underwritingAdminRouter,
   cvClaims: cvClaimsRouter,
+  // 2026-12-01 (W9-B): ifrs17 runs/curves/cohorts proxy + reinsurance treaty/cession CRUD (exact-kobo).
+  ifrs17: ifrs17Router,
+  reinsurance: reinsuranceRouter,
   fraudNetwork: fraudNetworkRouter,
   healthWearables: healthWearablesRouter,
   nhia: nhiaRouter,

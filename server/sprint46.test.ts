@@ -458,7 +458,8 @@ describe("Sprint 46: Data Integrity", () => {
     // 2026-12-01 (W7-C): 306 + 3 = 309 — migration 0106 adds 3 KYC tables
     // (kyb_stakeholders, kyc_revalidation_tracker, kyc_reminder_log);
     // to be measured in CI postgres+redis job.
-    expect(stats.totalTables).toBe(309);
+    // 2026-12-01 (W9-B): +4 tables — act_ifrs17_runs, ri_treaties, ri_cessions, claim_document_fraud_verdicts (measured 313)
+    expect(stats.totalTables).toBe(313);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();
