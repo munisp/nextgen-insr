@@ -77,7 +77,13 @@ jobs:
         env:
           POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
         run: |
-          echo "Database seeded by the app on first connection (drizzle migrate)."
+          # 2026-12-02 (W9-A lead CI fix 4): the previous no-op echo left the
+          # pg service with NO schema ("relation does not exist" on every
+          # DB-backed page; 15 admin-nav E2E failures). The app does not
+          # auto-migrate. Push the drizzle schema, then run the idempotent
+          # demo seed (deterministic ids + ON CONFLICT DO NOTHING).
+          pnpm db:push
+          pnpm db:seed
 
       - name: Run E2E tests
         env:
