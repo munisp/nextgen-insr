@@ -311,6 +311,57 @@ export class ConversationEngine {
               : "Please reach our support team via the InsurePortal app during business hours."),
         };
 
+      case "check_savings":
+        // 2026-12-01 (W9-C item 5/F3): real savings summary via
+        // memberChannel.channelSavingsSummary (phone→customer resolution).
+        state.intent = null;
+        state.step = 0;
+        if (!this.platform) {
+          return { text: UNAVAILABLE_MESSAGE };
+        }
+        try {
+          const summary = await this.platform.channelSavingsSummary(state.phone);
+          if (!summary.found) {
+            return {
+              text:
+                "I couldn't find a savings account for this number. " +
+                "If you already have an account, please use the InsurePortal app or " +
+                supportContactLine() + ".",
+            };
+          }
+          const fmt = (n: number) =>
+            new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(n);
+          return {
+            text:
+              `*Savings Summary*
+
+` +
+              `Balance: ${fmt(summary.balance)}
+` +
+              `Total in: ${fmt(summary.totalIn)}
+` +
+              `Total out: ${fmt(summary.totalOut)}
+` +
+              `Settled transactions: ${summary.settledTransactions}`,
+          };
+        } catch (err) {
+          logLoud("check_savings", state.phone, err);
+          return { text: UNAVAILABLE_MESSAGE };
+        }
+
+      case "save_entry":
+        // 2026-12-01 (W9-C item 5/F3): honest unavailable — memberSavings
+        // has no channel-safe deposit initiation procedure (deposit lives in
+        // savingsProducts.ts which requires an authenticated session). The
+        // channel bridge for deposits is a deliberate boundary, not a gap.
+        state.intent = null;
+        state.step = 0;
+        return {
+          text:
+            "Savings deposits on WhatsApp aren't available yet. " +
+            "Please use the InsurePortal app or web portal to make a deposit.",
+        };
+
       case "help":
         state.intent = null;
         state.step = 0;

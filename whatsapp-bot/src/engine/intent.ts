@@ -13,6 +13,8 @@ export type InsuranceIntent =
   | "get_quote"
   | "talk_to_agent"
   | "help"
+  | "check_savings"
+  | "save_entry"
   | "unknown";
 
 interface IntentPattern {
@@ -116,6 +118,25 @@ export class InsuranceIntentClassifier {
       patterns: [
         /\b(agent|human|person|speak|talk|call)\s*(to)?/i,
         /\bcustomer\s*(service|support|care)/i,
+      ],
+    },
+    {
+      // 2026-12-01 (W9-C item 5): savings intents. The channel-scoped
+      // savings surface (memberChannel -> memberSavings.mySummary/myAccount)
+      // does NOT yet exist — ticket T-W9C-WASAV. These intents are
+      // registered so the classifier routes them correctly; the conversation
+      // engine responds with an honest "not yet available" message.
+      intent: "check_savings",
+      patterns: [
+        /\b(check|see|view|balance|how much)\s*(my)?\s*sav/i,
+        /\b(savings?\s*(balance|account|status))/i,
+      ],
+    },
+    {
+      intent: "save_entry",
+      patterns: [
+        /\b(save|deposit|add|put)\s*(money|cash|funds?)\s*(to|into)?\s*sav/i,
+        /\bsavings?\s*(deposit|entry|add)/i,
       ],
     },
     {

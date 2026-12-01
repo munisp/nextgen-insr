@@ -23,7 +23,7 @@
  *  16. didIdentity — Rust service on :8106
  */
 import { TRPCError } from "@trpc/server";
-import { eq, desc, and, gte, lte, sql } from "drizzle-orm";
+import { eq, desc, and, or, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { customers, policies, claims, agents, auditLog, claimDocumentFraudVerdicts } from "../../drizzle/schema";
@@ -1376,6 +1376,46 @@ export const p2pPoolsRouter = router({
       });
 
       return { claimId: claim.id, status: "approved", paidFromPool, paidFromInsurer };
+    }),
+
+  /** Member-scoped pools: pools the caller has joined + available pools.
+   * 2026-12-01 (W9-C item 3): member-safe read into the existing p2p router.
+   * Does NOT expose other members' PII — only the caller's own membership
+   * status and public pool metadata. */
+  myPools: protectedProcedure
+    .query(async ({ ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      // Pools the caller is a member of
+      const myMemberships = await db
+        .select({ poolId: p2pPoolMembers.poolId })
+        .from(p2pPoolMembers)
+        .where(eq(p2pPoolMembers.customerId, ctx.user.id));
+      const myPoolIds = myMemberships.map((m) => m.poolId);
+
+      // All active/forming pools (public metadata)
+      const allPools = await db
+        .select({
+          id: p2pPools.id,
+          poolName: p2pPools.poolName,
+          poolType: p2pPools.poolType,
+          productType: p2pPools.productType,
+          status: p2pPools.status,
+          maxMembers: p2pPools.maxMembers,
+          contributionAmount: p2pPools.contributionAmount,
+          contributionFrequency: p2pPools.contributionFrequency,
+          periodStart: p2pPools.periodStart,
+          periodEnd: p2pPools.periodEnd,
+        })
+        .from(p2pPools)
+        .where(or(eq(p2pPools.status, "forming"), eq(p2pPools.status, "active")))
+        .orderBy(desc(p2pPools.createdAt));
+
+      return allPools.map((pool) => ({
+        ...pool,
+        isMember: myPoolIds.includes(pool.id),
+      }));
     }),
 
   /** List pools available to join */

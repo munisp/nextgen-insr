@@ -27,7 +27,7 @@
  */
 
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql, sum } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -35,6 +35,7 @@ import {
   kycSessions,
   policies,
   premiumPayments,
+  transactions,
 } from "../../drizzle/schema";
 import { premiums } from "../../drizzle/schema.additions";
 import { publicProcedure, router } from "../_core/trpc";
@@ -558,5 +559,84 @@ export const memberChannelRouter = router({
         .orderBy(desc(kycSessions.id))
         .limit(1);
       return { found: true as const, status: session?.status ?? null };
+    }),
+
+
+  // ── 2026-12-01 (W9-C item 3/F3): channel-scoped savings surface.
+  // Mirrors memberSavings.mySummary/myAccount but resolves identity via
+  // phone→customer (same pattern as channelPremiumDue :92) instead of
+  // ctx.user. Read-only; no cross-router delegation.
+
+  /** Channel-scoped savings summary (settled-only balance + totals). */
+  channelSavingsSummary: publicProcedure
+    .input(z.object({ phone: z.string().min(7).max(32) }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "DB unavailable",
+        });
+      const customer = await resolveCustomerByPhone(d, input.phone);
+      if (!customer)
+        return { found: false, message: NOT_FOUND_MSG };
+
+      const [credits] = await d
+        .select({ total: sum(transactions.amount), count: sql<number>`COUNT(*)::int` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.agentId, customer.id),
+            eq(transactions.type, "Cash In"),
+            eq(transactions.status, "success")
+          )
+        )
+        .limit(1);
+      const [debits] = await d
+        .select({ total: sum(transactions.amount), count: sql<number>`COUNT(*)::int` })
+        .from(transactions)
+        .where(
+          and(
+            eq(transactions.agentId, customer.id),
+            eq(transactions.type, "Cash Out"),
+            eq(transactions.status, "success")
+          )
+        )
+        .limit(1);
+      const totalIn = Number(credits?.total ?? 0);
+      const totalOut = Number(debits?.total ?? 0);
+      return {
+        found: true,
+        customerId: customer.id,
+        balance: totalIn - totalOut,
+        totalIn,
+        totalOut,
+        settledTransactions: (credits?.count ?? 0) + (debits?.count ?? 0),
+        currency: "NGN",
+      };
+    }),
+
+  /** Channel-scoped savings account metadata (name, status, KYC level). */
+  channelSavingsAccount: publicProcedure
+    .input(z.object({ phone: z.string().min(7).max(32) }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "DB unavailable",
+        });
+      const customer = await resolveCustomerByPhone(d, input.phone);
+      if (!customer)
+        return { found: false, message: NOT_FOUND_MSG };
+      return {
+        found: true,
+        customerId: customer.id,
+        firstName: customer.firstName,
+        lastName: customer.lastName,
+        status: customer.status,
+        kycLevel: customer.kycLevel,
+        createdAt: customer.createdAt,
+      };
     }),
 });
