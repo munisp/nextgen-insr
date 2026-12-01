@@ -34,10 +34,10 @@ export default function ClaimsDashboard() {
     trend?: KpiTrend; trendValue?: string; subtitle?: string;
     status?: KpiStatus; href?: string; accent: string;
   }> = [
-    { title: "Open Claims", value: kpi.openClaims ?? "—", icon: ClipboardList, trend: "up", trendValue: "+5 today", status: "warning" as const, href: "/claims", accent: "var(--risk-medium)" },
-    { title: "FNOL Today", value: kpi.fnolToday ?? "—", icon: PlusCircle, trend: "up", trendValue: "+8", status: "neutral" as const, href: "/claims/new", accent: "var(--role-claims-adjuster)" },
-    { title: "Avg Settlement Days", value: kpi.avgSettlementDays ?? "—", icon: Clock, trend: "down", trendValue: "↓ 1.2d", status: "good" as const, href: "/claims", accent: "var(--risk-low)" },
-    { title: "Settled Today", value: kpi.settledToday ?? "—", icon: CheckCircle, trend: "up", trendValue: "↑ 12%", status: "good" as const, href: "/claims", accent: "var(--risk-low)" },
+    { title: "Open Claims", value: kpi.openClaims ?? "—", icon: ClipboardList, trend: "up", trendValue: "+5 today", status: "warning" as const, href: "/admin/claims", accent: "var(--risk-medium)" },
+    { title: "FNOL Today", value: kpi.fnolToday ?? "—", icon: PlusCircle, trend: "up", trendValue: "+8", status: "neutral" as const, href: "/admin/claims", accent: "var(--role-claims-adjuster)" },
+    { title: "Avg Settlement Days", value: kpi.avgSettlementDays ?? "—", icon: Clock, trend: "down", trendValue: "↓ 1.2d", status: "good" as const, href: "/admin/claims", accent: "var(--risk-low)" },
+    { title: "Settled Today", value: kpi.settledToday ?? "—", icon: CheckCircle, trend: "up", trendValue: "↑ 12%", status: "good" as const, href: "/admin/claims", accent: "var(--risk-low)" },
     { title: "Fraud Flags", value: kpi.fraudFlags ?? "—", icon: AlertTriangle, trend: "up", trendValue: "+2", status: "critical" as const, href: "/fraud-dashboard", accent: "var(--risk-critical)" },
     { title: "Disputed Claims", value: kpi.disputedClaims ?? "—", icon: Scale, trend: "flat", trendValue: "stable", status: "warning" as const, href: "/dispute-refund", accent: "var(--risk-medium)" },
     { title: "Total Paid MTD (₦M)", value: kpi.totalPaidMtd ?? "—", icon: DollarSign, trend: "up", trendValue: "↑ 9%", status: "neutral" as const, href: "/settlement-engine", accent: "var(--insurance-primary)" },
@@ -83,7 +83,7 @@ export default function ClaimsDashboard() {
             <p className="text-xs" style={{ color: "var(--text-secondary)" }}>FNOL · Adjudication · Settlement</p>
           </div>
         </div>
-        <button onClick={() => navigate("/claims/new")}
+        <button onClick={() => navigate("/admin/claims")}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium"
           style={{ background: "var(--insurance-primary)", color: "#fff" }}>
           <PlusCircle size={14} /> New Claim
@@ -138,7 +138,7 @@ export default function ClaimsDashboard() {
         <section>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>Recent Claims</h2>
-            <button onClick={() => navigate("/claims")} className="text-xs" style={{ color: "var(--insurance-primary)" }}>View All →</button>
+            <button onClick={() => navigate("/admin/claims")} className="text-xs" style={{ color: "var(--insurance-primary)" }}>View All →</button>
           </div>
           <div className="rounded-xl overflow-hidden" style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)" }}>
             {(recentClaims?.data?.length ?? 0) > 0 ? (
@@ -152,7 +152,7 @@ export default function ClaimsDashboard() {
                 </thead>
                 <tbody>
                   {((recentClaims?.data ?? []) as any[]).slice(0, 5).map((c: any) => (
-                    <tr key={c.id} className="cursor-pointer hover:opacity-80" onClick={() => navigate(`/claims/${c.id}`)}
+                    <tr key={c.id} className="cursor-pointer hover:opacity-80" onClick={() => navigate(`/admin/claims/${c.id}`)}
                       style={{ borderBottom: "1px solid var(--card-border)" }}>
                       <td className="px-3 py-2 font-mono" style={{ color: "var(--text-primary)" }}>{c.claimNumber ?? `CLM-${c.id}`}</td>
                       <td className="px-3 py-2" style={{ color: "var(--text-secondary)" }}>{c.policyId ?? "—"}</td>
@@ -179,7 +179,7 @@ export default function ClaimsDashboard() {
           <h2 className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: "var(--text-secondary)" }}>Quick Actions</h2>
           <div className={`grid gap-3 ${isMobile ? "grid-cols-2" : "grid-cols-4"}`}>
             {[
-              { label: "File New Claim", icon: PlusCircle, href: "/claims/new", color: "var(--insurance-primary)" },
+              { label: "File New Claim", icon: PlusCircle, href: "/admin/claims", color: "var(--insurance-primary)" },
               { label: "Fraud Alerts", icon: AlertTriangle, href: "/fraud-dashboard", color: "var(--risk-critical)" },
               { label: "Settlement Engine", icon: DollarSign, href: "/settlement-engine", color: "var(--risk-low)" },
               { label: "Dispute Resolution", icon: Scale, href: "/dispute-refund", color: "var(--risk-medium)" },

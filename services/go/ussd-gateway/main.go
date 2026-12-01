@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -112,6 +116,8 @@ func (r *sessionRegistry) record(sessionID, phoneNumber, serviceCode, text strin
 			r.flows["wallet_balance"]++
 		case "6":
 			r.flows["contact_support"]++
+		case "7":
+			r.flows["kyc_status"]++
 		}
 	}
 	// opportunistic session cleanup: expire stale sessions under memory pressure
@@ -248,7 +254,8 @@ func processUSSD(sessionID, phoneNumber, serviceCode, text string) string {
 3. Pay Premium
 4. Get a Quote
 5. Check Wallet Balance
-6. Contact Support`
+6. Contact Support
+7. KYC Status`
 
 	case text == "1":
 		return `CON Enter your policy number:
@@ -263,11 +270,15 @@ func processUSSD(sessionID, phoneNumber, serviceCode, text string) string {
 5. Life Insurance`
 
 	case text == "3":
-		return `CON Select payment method:
-1. Debit Card
-2. Bank Transfer
-3. Mobile Money
-4. Wallet Balance`
+		return `CON Pay Premium
+Enter your policy number:`
+	// 2026-12-01 (W8-B): REAL premium initiation via the platform monolith
+	// (ussdChannel.payPremium → memberPayments.initiatePremiumPayment).
+	// Idempotency key is derived from the USSD session id, so telco retries
+	// reuse the same payment reference. USSD only INITIATES — checkout
+	// completes in the member portal/app.
+	case len(text) > 2 && text[:2] == "3*" && countFields(text) == 2:
+		return ussdPayPremium(sessionID, phoneNumber, lastField(text))
 
 	case text == "4":
 		return `CON Select insurance type:
@@ -310,24 +321,34 @@ func processUSSD(sessionID, phoneNumber, serviceCode, text string) string {
 		parts := splitFields(text)
 		return walletTx(phoneNumber, "transfer", parts[3], parts[2])
 
+	// 2026-12-01 (W8-B): REAL KYC status via the platform monolith
+	// (ussdChannel.kycStatus — honest "none" when no session exists).
+	case text == "7":
+		return ussdKycStatus(phoneNumber)
+
 	case text == "6":
 		return "END Contact InsurePortal Support:\nPhone: 0800-INSURE (0800-467873)\nWhatsApp: +234 800 123 4567\nEmail: support@insureportal.ng"
 
-	// Policy status flow
-	case len(text) > 2 && text[:2] == "1*":
-		// FAIL-LOUD: no policy-store backend is wired to this service, so no
-		// policy status is ever invented.
-		return "END Policy lookup is temporarily unavailable via USSD.\nPlease use the InsurePortal app or call 0800-INSURE to verify policy " + text[2:] + "."
+	// 2026-12-01 (W8-B): REAL policy status via the platform monolith
+	// (ussdChannel.policyStatus — phone-bound member resolution + ownership
+	// proof server-side). Fail-loud on any platform error.
+	case len(text) > 2 && text[:2] == "1*" && countFields(text) == 2:
+		return ussdPolicyStatus(phoneNumber, lastField(text))
 
-	// Claim filing flow
-	case text == "2*1":
-		return "CON Motor Accident Claim\nEnter brief description:"
-	case text == "2*2":
-		return "CON Health/Medical Claim\nEnter hospital name:"
-	case len(text) > 4 && text[:4] == "2*1*":
-		// FAIL-LOUD: no claims backend exists behind this gateway. A claim is
-		// never claimed to be filed when nothing was persisted anywhere.
-		return "END USSD claim filing is temporarily unavailable.\nNo claim has been recorded.\nPlease file via the InsurePortal app or call 0800-INSURE (24/7 claims line)."
+	// 2026-12-01 (W8-B): REAL FNOL claim filing via the platform monolith
+	// (ussdChannel.fileClaimFnol → the ONE real claims surface,
+	// insuranceWorkflows.fileClaim). Session-keyed idempotency server-side:
+	// a telco retry of the same session returns the SAME claim, never a
+	// duplicate. Steps: type → policy number → description → amount.
+	case text == "2*1" || text == "2*2" || text == "2*3" || text == "2*4" || text == "2*5":
+		return "CON " + ussdClaimTypeLabel(lastField(text)) + " Claim\nEnter your policy number:"
+	case len(text) > 4 && text[:2] == "2*" && countFields(text) == 3:
+		return "CON " + ussdClaimTypeLabel(splitFields(text)[1]) + " Claim\nEnter brief incident description:"
+	case len(text) > 4 && text[:2] == "2*" && countFields(text) == 4:
+		return "CON Enter claimed amount (NGN):"
+	case len(text) > 4 && text[:2] == "2*" && countFields(text) == 5:
+		parts := splitFields(text)
+		return ussdFileClaim(sessionID, phoneNumber, parts[2], ussdClaimTypeLabel(parts[1]), parts[3], parts[4])
 
 	// Quote flow
 	case text == "4*1":
@@ -343,6 +364,163 @@ Vehicle value (₦):
 	default:
 		return "END Invalid option. Please try again.\nDial " + serviceCode + " to start over."
 	}
+}
+
+// ─── Platform monolith tRPC client + real USSD flows (2026-12-01, W8-B) ─────
+// Same superjson wire format as @insureportal/channel-core (whatsapp-bot):
+// queries via GET /api/trpc/<proc>?input=<urlencoded {"json":...}>, mutations
+// via POST with a {"json":...} body; responses unwrap result.data.json.
+// Channel auth: Authorization: Bearer <MONOLITH_SERVICE_TOKEN> — the server's
+// ussdChannel router rejects any caller without serviceAuth. Every failure
+// propagates honestly (fail-loud END text); nothing is ever invented.
+
+type platformError struct{ msg string }
+
+func (e *platformError) Error() string { return e.msg }
+
+func platformConfigured() bool {
+	return os.Getenv("PLATFORM_API_URL") != "" && os.Getenv("MONOLITH_SERVICE_TOKEN") != ""
+}
+
+// platformTrpc calls a ussdChannel procedure and returns the unwrapped
+// payload. isMutation=false → GET (query); true → POST (mutation).
+func platformTrpc(proc string, input map[string]any, isMutation bool) (map[string]any, error) {
+	base := strings.TrimRight(os.Getenv("PLATFORM_API_URL"), "/")
+	token := os.Getenv("MONOLITH_SERVICE_TOKEN")
+	if base == "" || token == "" {
+		return nil, &platformError{"USSD services not configured (PLATFORM_API_URL/MONOLITH_SERVICE_TOKEN unset)"}
+	}
+	payload, err := json.Marshal(map[string]any{"json": input})
+	if err != nil {
+		return nil, err
+	}
+	var req *http.Request
+	if isMutation {
+		req, err = http.NewRequest(http.MethodPost, base+"/api/trpc/"+proc, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req, err = http.NewRequest(http.MethodGet, base+"/api/trpc/"+proc+"?input="+url.QueryEscape(string(payload)), nil)
+		if err != nil {
+			return nil, err
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("x-channel-service", "ussd-gateway")
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, &platformError{"platform unreachable"}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, &platformError{"platform response unreadable"}
+	}
+	var envelope struct {
+		Result *struct {
+			Data struct {
+				JSON map[string]any `json:"json"`
+			} `json:"data"`
+		} `json:"result"`
+		Error *struct {
+			JSON struct {
+				Message string `json:"message"`
+			} `json:"json"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, &platformError{"platform returned unreadable response"}
+	}
+	if envelope.Error != nil {
+		msg := envelope.Error.JSON.Message
+		if msg == "" {
+			msg = "platform error"
+		}
+		return nil, &platformError{msg}
+	}
+	if envelope.Result == nil {
+		return nil, &platformError{"platform returned empty result"}
+	}
+	return envelope.Result.Data.JSON, nil
+}
+
+func ussdFail(service string, err error) string {
+	log.Printf("[ussd] %s failed: %v", service, err)
+	return "END " + service + " is temporarily unavailable via USSD.\nNo action was performed.\nPlease use the InsurePortal app or call 0800-INSURE."
+}
+
+func ussdClaimTypeLabel(key string) string {
+	switch key {
+	case "1":
+		return "Motor Accident"
+	case "2":
+		return "Health/Medical"
+	case "3":
+		return "Property Damage"
+	case "4":
+		return "Travel"
+	case "5":
+		return "Life Insurance"
+	default:
+		return "Other"
+	}
+}
+
+func ussdPolicyStatus(phoneNumber, policyNumber string) string {
+	res, err := platformTrpc("ussdChannel.policyStatus", map[string]any{
+		"phoneNumber": phoneNumber, "policyNumber": policyNumber,
+	}, false)
+	if err != nil {
+		return ussdFail("Policy lookup", err)
+	}
+	return fmt.Sprintf("END Policy %s\nStatus: %v\nValid: %v to %v\nSum Insured: %v\nAnnual Premium: %v",
+		res["policyNumber"], res["status"], res["startDate"], res["endDate"], res["sumInsured"], res["annualPremium"])
+}
+
+func ussdKycStatus(phoneNumber string) string {
+	res, err := platformTrpc("ussdChannel.kycStatus", map[string]any{"phoneNumber": phoneNumber}, false)
+	if err != nil {
+		return ussdFail("KYC status", err)
+	}
+	return "END " + fmt.Sprint(res["message"])
+}
+
+func ussdPayPremium(sessionID, phoneNumber, policyNumber string) string {
+	res, err := platformTrpc("ussdChannel.payPremium", map[string]any{
+		"phoneNumber": phoneNumber, "policyNumber": policyNumber,
+		// Session-derived idempotency key: telco retries of this session reuse
+		// the same payment reference; no duplicate initiation.
+		"idempotencyKey": "ussd-" + sessionID,
+	}, true)
+	if err != nil {
+		return ussdFail("Premium payment", err)
+	}
+	msg := fmt.Sprintf("END Premium payment initiated.\nAmount: %v %v\nRef: %v\nComplete checkout in the InsurePortal app (link on your dashboard).",
+		res["amount"], res["currency"], res["reference"])
+	return msg
+}
+
+func ussdFileClaim(sessionID, phoneNumber, policyNumber, claimType, description, amountStr string) string {
+	amount, err := strconv.ParseFloat(amountStr, 64)
+	if err != nil || amount <= 0 {
+		return "END Invalid amount. Claim NOT filed.\nDial the code again to restart."
+	}
+	res, err := platformTrpc("ussdChannel.fileClaimFnol", map[string]any{
+		"phoneNumber": phoneNumber, "policyNumber": policyNumber,
+		"claimType": claimType, "claimedAmount": amount,
+		"incidentDescription": description, "sessionId": sessionID,
+	}, true)
+	if err != nil {
+		return ussdFail("Claim filing", err)
+	}
+	if res["claimNumber"] == nil {
+		return "END Claim filing could not be confirmed.\nNo claim reference was issued.\nPlease file via the InsurePortal app or call 0800-INSURE."
+	}
+	return fmt.Sprintf("END Claim %v filed successfully (%s).\nOur claims team will contact you.\nTrack it in the InsurePortal app.",
+		res["claimNumber"], claimType)
 }
 
 // walletTx executes a real wallet operation against the platform wallet API.
