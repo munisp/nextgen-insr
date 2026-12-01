@@ -32,6 +32,7 @@ import { settleClaimPaymentCore } from "./lib/claimSettlement";
 import { J03_AUTO_ADJUDICATION_CAP_NGN } from "./lib/claimsJourneyPolicy";
 import { screenIndividualStrict } from "./lib/complianceScreening";
 import { nairaToKobo, koboToNaira } from "./lib/moneyKobo";
+import { getDocumentVerificationProvider } from "./lib/openkycClient";
 import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
 import { validateIncidentWindow, validateWaitingPeriod } from "./lib/policyLifecycle";
@@ -275,6 +276,35 @@ export async function verifyKycWithNibss(input: {
       ? "KYC verified via enhanced-kyc-kyb (NIBSS adjudication) + sanctions/PEP screening"
       : (failureReason ?? "KYC verification failed"),
     failureReason: verified ? null : failureReason,
+  };
+}
+
+// 2026-12-01 (W7-C item 1, lead merge-time wiring): OpenKYC document-
+// verification journey step. Caller-chosen provider (no cascade): journeys
+// select verifyKycWithOpenKyc OR verifyKycWithNibss explicitly. The provider
+// throws PRECONDITION_FAILED when unconfigured and SERVICE_UNAVAILABLE on any
+// transport/parse failure — nothing is ever "verified" on an error path.
+export async function verifyKycWithOpenKyc(params: {
+  applicationId: string;
+  frontImageBase64: string;
+  backImageBase64?: string;
+  selfieBase64?: string;
+}) {
+  const provider = getDocumentVerificationProvider(); // throws PRECONDITION_FAILED unconfigured
+  const result = await provider.verifyDocument({
+    frontImageBase64: params.frontImageBase64,
+    backImageBase64: params.backImageBase64,
+    selfieBase64: params.selfieBase64,
+  });
+  return {
+    verified: result.verified,
+    provider: provider.name,
+    documentName: result.documentName,
+    fullName: result.fullName,
+    documentNumber: result.documentNumber,
+    faceMatchScore: result.faceMatchScore,
+    reason: result.reason,
+    raw: result.raw,
   };
 }
 

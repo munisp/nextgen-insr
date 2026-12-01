@@ -1,7 +1,7 @@
 // @ts-check
 import { and, eq, inArray, isNotNull, lt, lte, gt } from "drizzle-orm";
 
-import { customers, kycSessions, notifications } from "../../drizzle/schema";
+import { customers, kycReminderLog, kycSessions, notifications } from "../../drizzle/schema";
 import { logger } from "../_core/logger";
 import { getDb, writeAuditLog } from "../db";
 
@@ -27,7 +27,9 @@ import { getDb, writeAuditLog } from "../db";
  *     the re-verification flow. Fire-and-forget with a LOUD failure log —
  *     the durable status transition above is the system of record.
  *  4. REMIND — verified sessions expiring within 30/14/7/1 days get a
- *     reminder notification (threshold crossing, so no daily duplicates).
+ *     reminder notification. 2026-12-01 (W7-C, T-W7A-2): same-day duplicate
+ *     suppression is now ENFORCED by kyc_reminder_log (guarded INSERT claim)
+ *     — previously a same-day re-run inside a threshold window re-notified.
  */
 
 /** Statuses from which a session may expire (terminal ones are excluded). */
@@ -211,6 +213,18 @@ export async function runKycExpiryCheck() {
             ? await resolveUserIdForCustomer(db, session.customerId)
             : null;
         if (userId == null) continue;
+        // 2026-12-01 (W7-C, T-W7A-2): same-day duplicate suppression — each
+        // threshold reminder is sent AT MOST ONCE per session. The dedup
+        // claim is a guarded INSERT on kyc_reminder_log (UNIQUE(session_id,
+        // threshold_days), ON CONFLICT DO NOTHING): only the winning run
+        // notifies, so same-day re-runs (or concurrent cron instances)
+        // cannot double-notify.
+        const [claim] = await db
+          .insert(kycReminderLog)
+          .values({ sessionId: session.id, thresholdDays: days })
+          .onConflictDoNothing()
+          .returning({ sessionId: kycReminderLog.sessionId });
+        if (!claim) continue;
         flagged++;
         await notify(
           db,

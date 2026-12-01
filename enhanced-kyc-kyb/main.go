@@ -628,6 +628,11 @@ func (h *Handler) getKYCStatus(w http.ResponseWriter, r *http.Request) {
 			"directors_screened": biz.DirectorsScreened,
 			"pep_screened":       biz.PEPScreened,
 			"document_count":     len(biz.Documents),
+			// 2026-12-01 (W7-C item 3): expose the submitted directors so the
+			// platform can provision stakeholder records post-approval
+			// (server/lib/stakeholderProvisioning.ts). Real data since the
+			// W7-A serializer:json fix (B3) — previously unbindable.
+			"directors": biz.Directors,
 		})
 		return
 	}

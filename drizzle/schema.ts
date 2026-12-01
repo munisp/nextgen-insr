@@ -7602,3 +7602,77 @@ export const claimExclusions = pgTable(
 );
 export type ClaimExclusionRow = typeof claimExclusions.$inferSelect;
 export type InsertClaimExclusionRow = typeof claimExclusions.$inferInsert;
+
+// ─── 2026-12-01 (W7-C): KYB stakeholders + KYC revalidation/reminder state ───
+// PURE APPEND (W7-C partition: schema.ts is append-only tail).
+// DDL lives in drizzle/0106_w7c_kyb_stakeholders.sql.
+
+// kyb_stakeholders — directors/UBOs provisioned from enhanced-kyc-kyb after
+// KYB approval (server/lib/stakeholderProvisioning.ts). Idempotent upsert
+// keyed on (business_id, id_number); each row is sanctions/PEP screened at
+// provisioning (screening_status is never silently "clear" — an unavailable
+// screening leaves it "pending" for the next run).
+export const kybStakeholders = pgTable(
+  "kyb_stakeholders",
+  {
+    id: serial("id").primaryKey(),
+    // enhanced-kyc-kyb customer_id of the verified business (no platform
+    // business entity exists for KYB — see kyb.ts).
+    businessId: varchar("business_id", { length: 128 }).notNull(),
+    name: varchar("name", { length: 256 }).notNull(),
+    role: varchar("role", { length: 64 }).notNull().default("director"),
+    // Empty-string-safe: directors without an ID number are keyed
+    // "name:<name>" at provisioning so the upsert key is never blank.
+    idNumber: varchar("id_number", { length: 128 }).notNull(),
+    pepFlag: boolean("pep_flag").notNull().default(false),
+    screeningStatus: varchar("screening_status", { length: 32 })
+      .notNull()
+      .default("pending"), // pending | clear | manual_review
+    screeningRef: varchar("screening_ref", { length: 128 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    bizIdNumUniq: uniqueIndex("kyb_stakeholders_biz_idnum_uidx").on(
+      t.businessId,
+      t.idNumber
+    ),
+    bizIdx: index("kyb_stakeholders_biz_idx").on(t.businessId),
+  })
+);
+export type KybStakeholderRow = typeof kybStakeholders.$inferSelect;
+export type InsertKybStakeholderRow = typeof kybStakeholders.$inferInsert;
+
+// kyc_revalidation_tracker — per-session state for the event-based
+// revalidation sweep (server/lib/kycRevalidation.ts). session_id is the
+// idempotency key: a change is never regressed/re-screened twice.
+export const kycRevalidationTracker = pgTable("kyc_revalidation_tracker", {
+  sessionId: integer("session_id").primaryKey(),
+  lastScreenedAt: timestamp("last_screened_at"),
+  // customers.updatedAt watermark of the last PII change we regressed on.
+  lastRegressedPiiAt: timestamp("last_regressed_pii_at"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+});
+export type KycRevalidationTrackerRow =
+  typeof kycRevalidationTracker.$inferSelect;
+
+// kyc_reminder_log — T-W7A-2: same-day duplicate suppression for the expiry
+// cron's 30/14/7/1-day reminders. The guarded INSERT ... ON CONFLICT DO
+// NOTHING is the dedup claim: only the winning run notifies.
+export const kycReminderLog = pgTable(
+  "kyc_reminder_log",
+  {
+    sessionId: integer("session_id").notNull(),
+    thresholdDays: integer("threshold_days").notNull(),
+    sentAt: timestamp("sent_at").defaultNow().notNull(),
+  },
+  t => ({
+    // 2026-12-01 (W7-C): uniqueness enforces the dedup claim; composite via
+    // uniqueIndex (schema.ts is append-only — no new top-level imports).
+    sessionThresholdUniq: uniqueIndex("kyc_reminder_log_session_threshold_uidx").on(
+      t.sessionId,
+      t.thresholdDays
+    ),
+  })
+);
+export type KycReminderLogRow = typeof kycReminderLog.$inferSelect;

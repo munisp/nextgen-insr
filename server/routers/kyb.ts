@@ -58,6 +58,7 @@ import {
   screenIndividualStrict,
   type ScreeningRequest,
 } from "../lib/complianceScreening.js";
+import { provisionKybStakeholders } from "../lib/stakeholderProvisioning.js";
 
 // ─── Service configuration (lazy, fail-closed) ──────────────────────────────
 // No fabricated default URL: an unconfigured KYB service is an honest
@@ -368,7 +369,26 @@ export const kybRouter = router({
         },
       });
 
-      return result;
+      // 2026-12-01 (W7-C item 3): provision the business's directors as
+      // KYB stakeholder records (idempotent upsert keyed
+      // (business_id, id_number), each sanctions/PEP screened fail-closed).
+      // The approval itself is already committed upstream, so a
+      // provisioning failure is surfaced as an honest warning, never
+      // silently swallowed.
+      let stakeholders: unknown;
+      try {
+        stakeholders = await provisionKybStakeholders(input.verification_id);
+      } catch (err) {
+        logger.error(
+          `[KYB] stakeholder provisioning failed for ${input.verification_id}: ` +
+            String(err)
+        );
+        stakeholders = {
+          warning: `stakeholder provisioning failed: ${String(err)}`,
+        };
+      }
+
+      return { ...result, stakeholders };
     }),
 
   // ── Reject Verification (compliance decision, reason required) ─────────────

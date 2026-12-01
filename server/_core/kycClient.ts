@@ -1024,6 +1024,10 @@ export async function submitEngineChallengeFrame(
 export interface EngineChallengeResult {
   passed: boolean;
   reason?: string;
+  // 2026-12-01 (W7-C, T-W7B-OBS1): engine-echoed server-side challenge type
+  // (echo added to /liveness/challenge/complete in the same wave); compared
+  // against the stored livenessMethod by the caller — mismatch fails closed.
+  challengeType?: string;
   raw: unknown;
 }
 
@@ -1042,6 +1046,9 @@ export async function completeEngineLivenessChallenge(
     // strict boolean adjudication — only JSON `true` passes (W10-B3-r2 pattern)
     passed: r.passed === true,
     reason: r.reason ? String(r.reason) : undefined,
+    // 2026-12-01 (W7-C, T-W7B-OBS1): pass through the engine's echo.
+    challengeType:
+      typeof r.challenge_type === "string" ? r.challenge_type : undefined,
     raw: res.data,
   };
 }

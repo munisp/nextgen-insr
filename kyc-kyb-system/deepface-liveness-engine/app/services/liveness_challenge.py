@@ -211,4 +211,9 @@ def complete_challenge(session_id: str) -> Optional[dict]:
         session = _sessions.pop(session_id, None)
     if session is None:
         return None
-    return session.evaluate()
+    # 2026-12-01 (W7-C, T-W7B-OBS1): echo the SERVER-side challenge_type in
+    # the completion result so the caller (server/routers/kyc.ts
+    # submitLivenessFrame) can COMPARE it against the type it stored at
+    # /challenge/start — a mismatched completion must fail closed there.
+    evaluation = session.evaluate()
+    return {"challenge_type": session.challenge_type, **evaluation}
