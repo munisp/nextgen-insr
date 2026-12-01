@@ -1,30 +1,60 @@
 /**
- * 2026-12-02 (W9-A e2e reconciliation): Admin Dashboard Navigation & Logout.
+ * 2026-12-02 (W9-A e2e reconciliation cycle 2): Admin Dashboard Navigation & Logout.
  *
- * Fixed against the SEEDED healthy-DB environment and CURRENT AdminPanel UI:
- *   - Removed `waitForLoadState("networkidle")` — the dev server has
- *     background polling (Kafka reconnect, analytics heartbeat, Socket.IO
- *     keep-alive) that prevents networkidle from ever firing, causing 30s
- *     timeouts. `domcontentloaded` is sufficient for React hydration.
- *   - Updated selectors and text to match the actual AdminPanel tab sidebar
- *     (Overview, Fraud Feed, Audit Log, Analytics, Agents, Float Req,
- *     Devices, Disputes, Security, Geofencing, Settlement, etc.).
- *   - Fixed routes to EXISTING paths:
- *       /admin/agents     → /admin (Agents tab)
- *       /admin/transactions → /admin (Audit Log tab)
- *       /analytics        → /admin/analytics
+ * Root cause of admin nav failures (cycle 1): AdminPanel uses
+ * `usePosStore(s => s.agent)` and renders an "Authentication Required" gate
+ * when agent is null. The POS store is populated by the login mutation
+ * (`trpc.agent.login`), NOT by the JWT cookie alone. Navigating directly to
+ * /admin without logging in first shows the auth gate, not the tab sidebar.
  *
- * The spec asserts the HONEST CURRENT UI — no fabricated routes or content.
+ * Fix: every admin nav test now logs in via the POS flow first (agent
+ * ADMIN1, PIN 0000 — seeded values), THEN navigates to /admin.
+ *
+ * Also fixed:
+ *   - Replaced all `networkidle` with `domcontentloaded`.
+ *   - Fixed routes to EXISTING paths.
+ *   - Updated sidebar assertions to match actual AdminPanel tab labels.
  */
 import { test, expect } from "@playwright/test";
+
+// 2026-12-02 (W9-A): seeded admin agent credentials from seed.mjs.
+const ADMIN_AGENT_CODE = "ADMIN1";
+const ADMIN_AGENT_PIN = "0000";
+
+async function loginAsAdmin(page: any) {
+  await page.goto("/");
+  await page.waitForLoadState("domcontentloaded");
+
+  // Enter agent code
+  const agentInput = page.locator('input[placeholder*="AGT"], input[type="text"]').first();
+  await expect(agentInput).toBeVisible({ timeout: 5_000 });
+  await agentInput.fill(ADMIN_AGENT_CODE);
+
+  // Click Continue
+  const continueBtn = page.locator("button", { hasText: /continue|proceed|next/i }).first();
+  await continueBtn.click();
+
+  await page.waitForTimeout(500);
+
+  // Enter PIN (4 digits)
+  for (const digit of ADMIN_AGENT_PIN.split("")) {
+    const pinBtn = page.locator(`button[data-digit="${digit}"]`).first();
+    if (await pinBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      await pinBtn.click();
+      await page.waitForTimeout(100);
+    }
+  }
+
+  // Wait for login success (dashboard renders)
+  await page.waitForTimeout(2_000);
+}
 
 test.describe("Admin Dashboard Navigation", () => {
   test("should load admin dashboard with sidebar navigation", async ({
     page,
   }) => {
+    await loginAsAdmin(page);
     await page.goto("/admin");
-    // 2026-12-02 (W9-A): domcontentloaded is sufficient. networkidle never
-    // fires because background services keep the network continuously active.
     await page.waitForLoadState("domcontentloaded");
 
     // The Overview tab (first tab) is visible — proves the admin panel loaded
@@ -37,6 +67,7 @@ test.describe("Admin Dashboard Navigation", () => {
   });
 
   test("should display navigation categories in sidebar", async ({ page }) => {
+    await loginAsAdmin(page);
     await page.goto("/admin");
     await page.waitForLoadState("domcontentloaded");
 
@@ -52,12 +83,12 @@ test.describe("Admin Dashboard Navigation", () => {
 
     for (const label of expectedTabs) {
       const tab = page.locator(`button:has-text("${label}")`).first();
-      // Tabs may be visible or may need scrolling; use soft assertion
       await expect(tab).toBeVisible({ timeout: 5_000 });
     }
   });
 
   test("should navigate to agents tab from sidebar", async ({ page }) => {
+    await loginAsAdmin(page);
     await page.goto("/admin");
     await page.waitForLoadState("domcontentloaded");
 
@@ -71,6 +102,7 @@ test.describe("Admin Dashboard Navigation", () => {
   });
 
   test("should navigate to audit log tab (ledger/history)", async ({ page }) => {
+    await loginAsAdmin(page);
     await page.goto("/admin");
     await page.waitForLoadState("domcontentloaded");
 
@@ -85,6 +117,7 @@ test.describe("Admin Dashboard Navigation", () => {
 
   test("should navigate to analytics dashboard", async ({ page }) => {
     // 2026-12-02 (W9-A): /analytics is not a route; /admin/analytics is.
+    await loginAsAdmin(page);
     await page.goto("/admin/analytics");
     await page.waitForLoadState("domcontentloaded");
 
@@ -97,24 +130,7 @@ test.describe("Admin Dashboard Navigation", () => {
 
 test.describe("Agent Logout Flow", () => {
   test("should logout agent and return to login screen", async ({ page }) => {
-    // Login first
-    await page.goto("/");
-    await page.waitForLoadState("domcontentloaded");
-
-    const agentInput = page.locator('input[placeholder*="AGT"]');
-    await agentInput.fill("AGT001");
-    await page.locator("button", { hasText: /continue/i }).click();
-
-    await page.waitForTimeout(500);
-    for (const digit of ["1", "2", "3", "4"]) {
-      const pinBtn = page.locator(`button[data-digit="${digit}"]`).first();
-      if (await pinBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await pinBtn.click();
-        await page.waitForTimeout(100);
-      }
-    }
-
-    await page.waitForTimeout(2_000);
+    await loginAsAdmin(page);
 
     // Find and click logout
     const logoutBtn = page

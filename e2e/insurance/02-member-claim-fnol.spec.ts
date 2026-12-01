@@ -8,8 +8,8 @@
  * rows — the spec asserts those rows, never an error state.
  *
  * Honest-error coverage is provided via deterministic client-side network
- * fault injection (route interception aborting the trpc call) — this is a
- * legitimate Playwright pattern, not a server mock.
+ * fault injection (route interception aborting the trpc call BEFORE page
+ * navigation) — this is a legitimate Playwright pattern, not a server mock.
  */
 import { test, expect } from "@playwright/test";
 
@@ -71,14 +71,22 @@ test.describe("Member claim FNOL — journey + honest blocker", () => {
     await expect(tableRows.first()).toBeVisible({ timeout: 5_000 });
   });
 
-  // 2026-12-02 (W9-A e2e reconciliation): honest-error assertion via
-  // deterministic client-side network fault injection. We abort the tRPC
-  // query so the component renders the honest MemberError card. This is a
-  // legitimate Playwright pattern (route interception), not a server mock.
+  // 2026-12-02 (W9-A e2e reconciliation cycle 2): honest-error assertion
+  // via deterministic client-side network fault injection. The route is
+  // applied BEFORE navigation so the INITIAL tRPC fetch is aborted.
+  //
+  // Root cause of cycle-1 failure: the route was applied AFTER the page
+  // loaded, so the initial fetch had already succeeded and react-query
+  // cached the result. The aborted refetch was invisible.
+  //
+  // Pattern: abort ALL trpc calls matching memberClaims.myClaims (covers
+  // both plain and batch link URL shapes: /api/trpc/memberClaims.myClaims
+  // and /api/trpc/memberClaims.myClaims?batch=1).
   test("honest error is surfaced when the network call fails", async ({
     page,
   }) => {
-    await page.route("**/api/trpc/memberClaims.myClaims*", (route) => {
+    // Apply route BEFORE navigation so the initial fetch is blocked.
+    await page.route("**/api/trpc/memberClaims.myClaims**", (route) => {
       route.abort("internetdisconnected");
     });
 
