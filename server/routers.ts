@@ -576,6 +576,10 @@ import { whatsappChannelRouter } from "./routers/whatsappChannel";
 import { whiteLabelApprovalRouter } from "./routers/whiteLabelApproval";
 import { whiteLabelBrandingRouter } from "./routers/whiteLabelBranding";
 import { whiteLabelOnboardingRouter } from "./routers/whiteLabelOnboarding";
+// 2026-12-01 (W8-A): member quote->bind checkout + member channel
+// (WhatsApp/USSD deep-link surface) routers. Lead-applied registration.
+import { memberCheckoutRouter } from "./routers/memberCheckout";
+import { memberChannelRouter } from "./routers/memberChannel";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1331,6 +1335,13 @@ export const appRouter = router({
   // measured file count).
   actuary: actuaryRouter,
   actuaryAdmin: actuaryAdminRouter,
+  // 2026-12-01 (W8-A): memberCheckout = quote->bind checkout behind the
+  // W5-A sacred bind gate (approved UW referral OR authority tier,
+  // N50m cap, canonical resolveRating; bound-but-unpaid honesty).
+  // memberChannel = phone-scoped member channel surface. Router FILE
+  // count 495 -> 497 (sprint95 honest count, bumped same PR).
+  memberCheckout: memberCheckoutRouter,
+  memberChannel: memberChannelRouter,
 });
 
 export type AppRouter = typeof appRouter;
