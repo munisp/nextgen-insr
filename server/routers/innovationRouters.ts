@@ -26,7 +26,7 @@ import { TRPCError } from "@trpc/server";
 import { eq, desc, and, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { customers, policies, claims, agents, auditLog } from "../../drizzle/schema";
+import { customers, policies, claims, agents, auditLog, claimDocumentFraudVerdicts } from "../../drizzle/schema";
 import {
   telematicsEvents, wearableReadings, p2pPools, p2pPoolMembers, p2pPoolClaims,
   parametricTriggers, parametricPayouts, nhiaEnrollments, nhiaClaims,
@@ -635,6 +635,96 @@ export const cvClaimsRouter = router({
         .orderBy(desc(cvDamageAssessments.assessedAt))
         .limit(500);
     }),
+
+  // 2026-12-01 (W9-B item 3): Document-fraud verdict procedures.
+  // Proxies to services/python/document-fraud-detection (port 8112).
+  // Sidecar down → honest unavailable, never a synthetic verdict.
+  analyzeDocument: protectedProcedure
+    .input(z.object({
+      claimId: z.number(),
+      documentUrl: z.string().url().optional(),
+      imageBase64: z.string().optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      const docRef = input.documentUrl ?? `b64:${input.imageBase64?.slice(0, 40) ?? "unknown"}`;
+      const payload = input.imageBase64
+        ? { document_image_base64: input.imageBase64 }
+        : { document_image_base64: "" };
+
+      type FraudVerdict = { verdict: string; authentic: boolean; scores: Record<string, unknown>; signals: string[] };
+      let fraudResult: FraudVerdict | null = null;
+      try {
+        const url = (process.env.DOCUMENT_FRAUD_URL ?? "http://localhost:8112") + "/analyze";
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!res.ok) {
+          throw new Error(`Document fraud service returned ${res.status}`);
+        }
+        fraudResult = await res.json() as FraudVerdict;
+      } catch (err) {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: `Document fraud detection is unavailable: ${err instanceof Error ? err.message : String(err)}. (2026-12-01)`,
+        });
+      }
+
+      if (fraudResult == null) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Document fraud response was empty. (2026-12-01)" });
+      }
+
+      const isSuspect = fraudResult.verdict !== "authentic";
+      const [record] = await db.insert(claimDocumentFraudVerdicts).values({
+        tenantId: ctx.user.tenantId ?? 0,
+        claimId: input.claimId,
+        documentRef: docRef,
+        verdict: fraudResult as unknown as Record<string, unknown>,
+        isSuspect,
+        createdBy: ctx.user.id,
+      }).returning();
+
+      return { ...record, verdictSummary: fraudResult.verdict, scores: fraudResult.scores, signals: fraudResult.signals };
+    }),
+
+  getDocumentFraudVerdict: protectedProcedure
+    .input(z.object({ claimId: z.number() }))
+    .query(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) return null;
+      const [row] = await db
+        .select()
+        .from(claimDocumentFraudVerdicts)
+        .where(
+          and(
+            eq(claimDocumentFraudVerdicts.claimId, input.claimId),
+            eq(claimDocumentFraudVerdicts.tenantId, ctx.user.tenantId ?? 0)
+          )
+        )
+        .orderBy(desc(claimDocumentFraudVerdicts.createdAt))
+        .limit(1);
+      return row ?? null;
+    }),
+
+  documentFraudHealth: protectedProcedure.query(async () => {
+    try {
+      const url = (process.env.DOCUMENT_FRAUD_URL ?? "http://localhost:8112") + "/health";
+      const res = await fetch(url, {
+        method: "GET",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) return { available: false, status: "unavailable" };
+      const data = await res.json() as { status?: string };
+      return { available: data.status === "ok" || data.status === "degraded", status: data.status ?? "unknown" };
+    } catch {
+      return { available: false, status: "unavailable" };
+    }
+  }),
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════

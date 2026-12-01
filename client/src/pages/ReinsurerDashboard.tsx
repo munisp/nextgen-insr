@@ -102,13 +102,13 @@ export default function ReinsurerDashboard() {
         <section>
           <h2 className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: "var(--text-secondary)" }}>Quick Actions</h2>
           <div className={`grid gap-3 ${isMobile ? "grid-cols-2" : "grid-cols-4"}`}>
-            <button key="Treaties" onClick={() => navigate("/reinsurance-management")}
+            <button key="Treaties" onClick={() => navigate("/reinsurance/treaties")}
               className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl transition-all duration-150 hover:shadow-md hover:-translate-y-0.5"
               style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)" }}>
               <Scale size={22} style={{ color: "var(--role-reinsurer)" }} />
               <span className="text-xs font-medium text-center leading-tight" style={{ color: "var(--text-primary)" }}>Treaties</span>
             </button>
-            <button key="Cessions" onClick={() => navigate("/reinsurance-management")}
+            <button key="Cessions" onClick={() => navigate("/reinsurance/cessions")}
               className="flex flex-col items-center justify-center gap-2 p-4 rounded-xl transition-all duration-150 hover:shadow-md hover:-translate-y-0.5"
               style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)" }}>
               <FileText size={22} style={{ color: "var(--insurance-primary)" }} />

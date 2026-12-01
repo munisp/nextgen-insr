@@ -80,6 +80,13 @@ const ClaimWorkbenchPage = lazy(
 const UnderwritingQueue = lazy(
   () => import("./pages/underwriting/Queue")
 );
+// 2026-12-01 (W9-B): reinsurance treaty/cession console (T-W8A-DECON-5)
+const ReinsuranceTreaties = lazy(
+  () => import("./pages/reinsurance/Treaties")
+);
+const ReinsuranceCessions = lazy(
+  () => import("./pages/reinsurance/Cessions")
+);
 const UnderwritingRiskAssessment = lazy(
   () => import("./pages/underwriting/RiskAssessment")
 );
@@ -2356,6 +2363,8 @@ function AuthenticatedApp() {
         <Route path="/underwriting-queue" component={UnderwritingQueue} />
         <Route path="/risk-assessment" component={UnderwritingRiskAssessment} />
         <Route path="/naicom-reporting" component={NaicomReporting} />
+        <Route path="/reinsurance/treaties" component={ReinsuranceTreaties} />
+        <Route path="/reinsurance/cessions" component={ReinsuranceCessions} />
         <Route path="/reserve-calculations" component={ActuaryReserveCalcs} />
         <Route path="/actuarial-models" component={ActuarialModels} />
         <Route path="/actuarial-reports" component={ActuarialReports} />

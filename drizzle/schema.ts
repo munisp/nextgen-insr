@@ -32,6 +32,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  date,
   index,
   integer,
   json,
@@ -7676,3 +7677,70 @@ export const kycReminderLog = pgTable(
   })
 );
 export type KycReminderLogRow = typeof kycReminderLog.$inferSelect;
+
+// ═══════════════════════════════════════════════════════════════════════════
+// W9-B TAIL — 2026-12-01: IFRS17 runs, reinsurance, document-fraud verdicts.
+// W9-C does NOT touch schema.ts; edits below are owned by W9-B exclusively.
+// ═══════════════════════════════════════════════════════════════════════════
+
+export const actIfrs17Runs = pgTable("act_ifrs17_runs", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").references(() => tenants.id),
+  cohortId: varchar("cohort_id", { length: 64 }),
+  measurementModel: varchar("measurement_model", { length: 8 }).notNull(),
+  input: jsonb("input").notNull().default({}),
+  result: jsonb("result"),
+  status: varchar("status", { length: 16 }).notNull().default("running"),
+  error: text("error"),
+  createdBy: integer("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+export type ActIfrs17RunRow = typeof actIfrs17Runs.$inferSelect;
+export type InsertActIfrs17RunRow = typeof actIfrs17Runs.$inferInsert;
+
+export const riTreaties = pgTable("ri_treaties", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").references(() => tenants.id).notNull(),
+  reinsurerName: varchar("reinsurer_name", { length: 256 }).notNull(),
+  treatyType: varchar("treaty_type", { length: 16 }).notNull(),
+  cessionPct: numeric("cession_pct", { precision: 5, scale: 2 }).notNull(),
+  cessionLimitKobo: bigint("cession_limit_kobo", { mode: "number" }),
+  effectiveFrom: date("effective_from").notNull(),
+  effectiveTo: date("effective_to"),
+  status: varchar("status", { length: 16 }).notNull().default("active"),
+  createdBy: integer("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+export type RiTreatyRow = typeof riTreaties.$inferSelect;
+export type InsertRiTreatyRow = typeof riTreaties.$inferInsert;
+
+export const riCessions = pgTable("ri_cessions", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").references(() => tenants.id).notNull(),
+  treatyId: integer("treaty_id").references(() => riTreaties.id).notNull(),
+  policyId: integer("policy_id").notNull(),
+  premiumKobo: bigint("premium_kobo", { mode: "number" }).notNull(),
+  cededKobo: bigint("ceded_kobo", { mode: "number" }).notNull(),
+  retainedKobo: bigint("retained_kobo", { mode: "number" }).notNull(),
+  status: varchar("status", { length: 16 }).notNull().default("active"),
+  createdBy: integer("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+export type RiCessionRow = typeof riCessions.$inferSelect;
+export type InsertRiCessionRow = typeof riCessions.$inferInsert;
+
+export const claimDocumentFraudVerdicts = pgTable("claim_document_fraud_verdicts", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").references(() => tenants.id).notNull(),
+  claimId: integer("claim_id").notNull(),
+  documentRef: varchar("document_ref", { length: 512 }).notNull(),
+  verdict: jsonb("verdict").notNull().default({}),
+  isSuspect: boolean("is_suspect").notNull().default(false),
+  createdBy: integer("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+});
+export type ClaimDocumentFraudVerdictRow = typeof claimDocumentFraudVerdicts.$inferSelect;
+export type InsertClaimDocumentFraudVerdictRow = typeof claimDocumentFraudVerdicts.$inferInsert;
