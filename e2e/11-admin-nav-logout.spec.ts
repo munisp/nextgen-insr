@@ -7,46 +7,54 @@
  * (`trpc.agent.login`), NOT by the JWT cookie alone. Navigating directly to
  * /admin without logging in first shows the auth gate, not the tab sidebar.
  *
- * Fix: every admin nav test now logs in via the POS flow first (agent
- * ADMIN1, PIN 0000 — seeded values), THEN navigates to /admin.
+ * 2026-12-02 (W9-A e2e cycle 3): loginAsAdmin rewritten against the REAL
+ * AgentLogin.tsx DOM (verified from branch head + CI error-context.md, which
+ * showed the "🔒 Authentication Required" gate — cycle 2 never entered the
+ * PIN). Real contract:
+ *   - Screen "code": `input[placeholder="e.g. AGT001"]` + a "Continue →"
+ *     button (handleCodeSubmit requires ≥3 chars → setStep("pin")).
+ *   - Screen "pin": the pad is 12 plain buttons whose TEXT is the digit
+ *     ("1".."9", "", "0", "⌫" — PAD_KEYS). There are NO `data-digit`
+ *     attributes — cycle 2's `button[data-digit]` selector matched nothing,
+ *     so the PIN was silently never entered (the isVisible guard hid it).
+ *   - handlePinKey AUTO-SUBMITS trpc.agent.login on the 4th digit; onSuccess
+ *     setAgent()s into the zustand persist store (localStorage key
+ *     "posinsureportal-store") and toasts `Welcome back, {name}!`.
+ *   - The success toast is the deterministic login-complete signal; the
+ *     persisted store then survives page.goto("/admin").
  *
- * Also fixed:
+ * Also fixed (cycle 2):
  *   - Replaced all `networkidle` with `domcontentloaded`.
  *   - Fixed routes to EXISTING paths.
  *   - Updated sidebar assertions to match actual AdminPanel tab labels.
  */
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 
 // 2026-12-02 (W9-A): seeded admin agent credentials from seed.mjs.
 const ADMIN_AGENT_CODE = "ADMIN1";
 const ADMIN_AGENT_PIN = "0000";
 
-async function loginAsAdmin(page: any) {
+async function loginAsAdmin(page: Page) {
   await page.goto("/");
   await page.waitForLoadState("domcontentloaded");
 
-  // Enter agent code
-  const agentInput = page.locator('input[placeholder*="AGT"], input[type="text"]').first();
-  await expect(agentInput).toBeVisible({ timeout: 5_000 });
+  // Screen 1 — agent code (real placeholder from AgentLogin.tsx).
+  const agentInput = page.locator('input[placeholder="e.g. AGT001"]');
+  await expect(agentInput).toBeVisible({ timeout: 10_000 });
   await agentInput.fill(ADMIN_AGENT_CODE);
+  await page.locator('button:has-text("Continue →")').click();
 
-  // Click Continue
-  const continueBtn = page.locator("button", { hasText: /continue|proceed|next/i }).first();
-  await continueBtn.click();
-
-  await page.waitForTimeout(500);
-
-  // Enter PIN (4 digits)
+  // Screen 2 — PIN pad. Buttons are matched by their EXACT text (the digit);
+  // the 4th digit auto-submits the login mutation.
   for (const digit of ADMIN_AGENT_PIN.split("")) {
-    const pinBtn = page.locator(`button[data-digit="${digit}"]`).first();
-    if (await pinBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-      await pinBtn.click();
-      await page.waitForTimeout(100);
-    }
+    await page.getByRole("button", { name: digit, exact: true }).click();
   }
 
-  // Wait for login success (dashboard renders)
-  await page.waitForTimeout(2_000);
+  // Deterministic success gate: the welcome toast only renders after the
+  // mutation's onSuccess has written the persisted POS store.
+  await expect(page.locator("text=/Welcome back/").first()).toBeVisible({
+    timeout: 10_000,
+  });
 }
 
 test.describe("Admin Dashboard Navigation", () => {

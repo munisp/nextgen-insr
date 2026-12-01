@@ -71,30 +71,66 @@ test.describe("Member claim FNOL — journey + honest blocker", () => {
     await expect(tableRows.first()).toBeVisible({ timeout: 5_000 });
   });
 
-  // 2026-12-02 (W9-A e2e reconciliation cycle 2): honest-error assertion
-  // via deterministic client-side network fault injection. The route is
-  // applied BEFORE navigation so the INITIAL tRPC fetch is aborted.
+  // 2026-12-02 (W9-A e2e cycle 3): honest-error assertion via deterministic
+  // network-boundary fault injection, rewritten for httpBatchLink.
   //
-  // Root cause of cycle-1 failure: the route was applied AFTER the page
-  // loaded, so the initial fetch had already succeeded and react-query
-  // cached the result. The aborted refetch was invisible.
+  // Root cause of cycle-2 failure (verified from the CI playwright trace
+  // 0-trace.network): the client batches tRPC calls — the REAL request URL was
+  //   /api/trpc/memberInsights.nextBestActions,auth.me,memberClaims.myClaims,
+  //   memberClaims.myPoliciesPicker?batch=1&input=...
+  // so the `**/api/trpc/memberClaims.myClaims**` glob never matched (after
+  // /api/trpc/ comes memberInsights..., not memberClaims...), the request
+  // succeeded, and real seeded data rendered.
   //
-  // Pattern: abort ALL trpc calls matching memberClaims.myClaims (covers
-  // both plain and batch link URL shapes: /api/trpc/memberClaims.myClaims
-  // and /api/trpc/memberClaims.myClaims?batch=1).
+  // Fix: intercept ALL /api/trpc/** traffic BEFORE navigation, let every
+  // request reach the REAL server (route.fetch), then surgically replace ONLY
+  // the memberClaims.myClaims element of the batch response array with a
+  // tRPC-shaped INTERNAL_SERVER_ERROR. Sibling procedures (auth.me,
+  // memberInsights.nextBestActions, myPoliciesPicker) keep their real
+  // responses — exactly one query errors, matching what a real server-side
+  // 500 for that procedure would produce. The component uses retry:false, so
+  // the MemberError card ("Unable to load data") renders deterministically.
   test("honest error is surfaced when the network call fails", async ({
     page,
   }) => {
-    // Apply route BEFORE navigation so the initial fetch is blocked.
-    await page.route("**/api/trpc/memberClaims.myClaims**", (route) => {
-      route.abort("internetdisconnected");
+    const TARGET = "memberClaims.myClaims";
+    await page.route("**/api/trpc/**", async route => {
+      const url = new URL(route.request().url());
+      const procs = url.pathname.split("/api/trpc/")[1]?.split(",") ?? [];
+      const idx = procs.indexOf(TARGET);
+      if (idx === -1) return route.continue();
+
+      const resp = await route.fetch();
+      let body: unknown;
+      try {
+        body = await resp.json();
+      } catch {
+        return route.fulfill({ response: resp });
+      }
+      if (!Array.isArray(body) || !body[idx]) {
+        return route.fulfill({ response: resp });
+      }
+      body[idx] = {
+        error: {
+          json: {
+            message: "injected fault (honest-error e2e)",
+            code: -32603,
+            data: {
+              code: "INTERNAL_SERVER_ERROR",
+              httpStatus: 500,
+              path: TARGET,
+            },
+          },
+        },
+      };
+      return route.fulfill({ response: resp, json: body });
     });
 
     await page.goto("/member/claims");
 
     // The honest error card renders with the expected heading
     await expect(page.locator("body")).toContainText("Unable to load data", {
-      timeout: 5_000,
+      timeout: 10_000,
     });
   });
 });
