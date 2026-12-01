@@ -62,12 +62,25 @@ async function seedMember(name: string) {
   return { userId: id, customerId: customer.id, name };
 }
 
-// The session's updatedAt is FRESH (now) by default so the sweep's PII
-// detector (customers.updatedAt > session.updatedAt) does not fire; the PII
-// test backdates the session explicitly.
+// The session's updatedAt is FRESH by default so the sweep's PII detector
+// (customers.updatedAt > session.updatedAt) does not fire; the PII test
+// backdates the session explicitly.
+// 2026-12-01 (W7-C CI fix1): anchor the timestamps to the CUSTOMER row's
+// updatedAt, not the JS clock. In CI the customer row's default now() comes
+// from the postgres container clock while Date.now() is the test-process
+// clock — a few ms of skew made customers.updatedAt > session.updatedAt, so
+// the PII leg fired on a freshly verified session and regressed it to
+// pending BEFORE the re-screen leg could select it (CI-measured at r3:
+// piiChangesRegressed=1, screeningDeferred=0). Anchoring makes "no PII
+// change since verification" deterministic in both environments.
 async function seedVerifiedSession(customerId: number, daysOld = 0) {
   const db = (await getDb())!;
-  const old = new Date(Date.now() - daysOld * 86_400_000);
+  const [cust] = await db
+    .select({ updatedAt: customers.updatedAt })
+    .from(customers)
+    .where(eq(customers.id, customerId));
+  const anchor = (cust?.updatedAt ?? new Date()).getTime();
+  const old = new Date(anchor + 1000 - daysOld * 86_400_000);
   const [s] = await db
     .insert(kycSessions)
     .values({
