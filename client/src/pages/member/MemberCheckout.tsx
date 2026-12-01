@@ -222,7 +222,7 @@ export default function MemberCheckout() {
             premium ({fmt(bindOutcome.premiumAmount)}) is paid and confirmed.
           </p>
           {payError && (
-            <p className="text-sm text-destructive mt-2">
+            <p role="alert" className="text-sm text-destructive mt-2">
               Payment could not be initiated: {payError}. Your policy is bound
               and the premium remains due — you can pay it anytime from your
               payments page.
@@ -257,7 +257,7 @@ export default function MemberCheckout() {
               </div>
             </div>
           )}
-          {finalState && <p className="text-sm mt-3">{finalState}</p>}
+          {finalState && <p role="status" className="text-sm mt-3">{finalState}</p>}
           <Button
             variant="outline"
             className="mt-3"

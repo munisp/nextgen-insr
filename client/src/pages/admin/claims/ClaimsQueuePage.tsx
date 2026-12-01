@@ -41,6 +41,7 @@ export default function ClaimsQueuePage() {
 
       <div className="flex flex-wrap gap-3 items-center mb-4">
         <select
+          aria-label="Filter by claim status" // 2026-12-01 (W8-C item 5): unlabeled control
           className="border rounded px-2 py-1 text-sm"
           value={status}
           onChange={(e) => setStatus(e.target.value)}

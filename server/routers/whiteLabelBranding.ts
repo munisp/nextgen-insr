@@ -16,12 +16,27 @@ import {
 import { z } from "zod";
 
 import { tenants, auditLog, systemConfig } from "../../drizzle/schema";
-import { router, protectedProcedure } from "../_core/trpc";
+import { adminProcedure, router, protectedProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 
 
 export const whiteLabelBrandingRouter = router({
-  getStats: protectedProcedure.query(async () => {
+  // ── 2026-12-01 (W8-C fix1, T-W8A-BRANDING sweep) ──
+  // getStats    → adminProcedure  (aggregate counts = ops-internal)
+  // listBrands  → adminProcedure  (all-tenant enumeration = ops-internal)
+  // getBranding → protectedProcedure  (branding is public-per-tenant:
+  //   colours/logo/appName/domain are what the login page renders; a
+  //   member reading another tenant's branding learns nothing sensitive)
+  // updateBranding → protectedProcedure + caller-tenant scoping
+  //   (derive tenant from ctx.user.tenantId; reject if caller has no
+  //   tenant or if input.tenantId is mismatched — fail-closed.)
+  // ───────────────────────────────────────────────────
+
+  // 2026-12-01 (W8-C item 4, T-W8A-BRANDING): was `protectedProcedure` —
+  // ANY authenticated user could read aggregate tenant-branding stats
+  // (brand counts expose the white-label customer book). Promoted to
+  // adminProcedure (same W7-A/W8-A whiteLabel gating pattern).
+  getStats: adminProcedure.query(async () => {
     const db = await getDb();
     if (!db) return { totalBrands: 0, activeBrands: 0, customDomains: 0 };
     const [total] = await db
@@ -34,6 +49,9 @@ export const whiteLabelBrandingRouter = router({
       customDomains: 0,
     };
   }),
+  // 2026-12-01 (W8-C fix1): kept protectedProcedure — branding data
+  // (colours, logo, appName, domain) is public-per-tenant (it is what
+  // the login page renders). Cross-tenant read is intentional and safe.
   getBranding: protectedProcedure
     .input(z.object({ tenantId: z.number() }))
     .query(async ({ input }) => {
@@ -63,6 +81,13 @@ export const whiteLabelBrandingRouter = router({
         });
       }
     }),
+  // 2026-12-01 (W8-C fix1): was `protectedProcedure` with arbitrary
+  // tenantId — ANY authenticated user could deface any tenant's branding.
+  // Now caller-tenant scoped: the write target is ALWAYS the caller's own
+  // tenant (ctx.user.tenantId). If the caller has no tenant, or if the
+  // input tenantId is explicitly mismatched, fail-closed with FORBIDDEN.
+  // The input tenantId is accepted only for validation parity (client
+  // may pass it; server ignores it for the actual write).
   updateBranding: protectedProcedure
     .input(
       z.object({
@@ -74,15 +99,33 @@ export const whiteLabelBrandingRouter = router({
         domain: z.string().optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input, ctx }) => {
       try {
+        const callerTenantId = ctx.user.tenantId;
+        if (callerTenantId == null) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "Branding updates require a tenant affiliation. (2026-12-01)",
+          });
+        }
+        // fail-closed: explicit mismatch is treated as a cross-tenant
+        // write attempt — rejected even though the server ignores the
+        // input tenantId for the actual write.
+        if (input.tenantId !== callerTenantId) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message:
+              "Cross-tenant branding updates are not permitted. (2026-12-01)",
+          });
+        }
         const db = await getDb();
         if (!db) throw new Error("DB not available");
-        const { tenantId, ...branding } = input;
+        const { tenantId: _ignored, ...branding } = input;
         await db
           .insert(systemConfig)
           .values({
-            key: "branding_" + tenantId,
+            key: "branding_" + callerTenantId,
             value: JSON.stringify({
               ...branding,
               updatedAt: new Date().toISOString(),
@@ -101,9 +144,13 @@ export const whiteLabelBrandingRouter = router({
         await db.insert(auditLog).values({
           action: "branding_updated",
           resource: "tenants",
-          resourceId: String(tenantId),
+          resourceId: String(callerTenantId),
           status: "success",
-          metadata: branding,
+          metadata: {
+            ...branding,
+            updatedByUserId: ctx.user.id,
+            updatedByEmail: ctx.user.email ?? null,
+          },
         });
         return { success: true };
       } catch (error) {
@@ -115,7 +162,10 @@ export const whiteLabelBrandingRouter = router({
         });
       }
     }),
-  listBrands: protectedProcedure
+  // 2026-12-01 (W8-C fix1): was `protectedProcedure` — ANY authenticated
+  // user could enumerate all tenants (tenant list = ops-internal). Promoted
+  // to adminProcedure (same W7-A/W8-A whiteLabel gating pattern).
+  listBrands: adminProcedure
     .input(z.object({ limit: z.number().default(20) }).optional())
     .query(async ({ input }) => {
       try {
