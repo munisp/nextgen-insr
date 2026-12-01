@@ -134,6 +134,11 @@ const RepairEstimates = lazy(
 const MemberLabOrders = lazy(
   () => import("./pages/member/MemberLabOrders")
 );
+// 2026-12-02 (W10-C lead merge): digital-first support hub + expert inbox
+const MemberSupportHub = lazy(
+  () => import("./pages/member/MemberSupportHub")
+);
+const ExpertInbox = lazy(() => import("./pages/admin/ExpertInbox"));
 const MemberProfile = lazy(() => import("./pages/member/MemberProfile"));
 const MemberLogin = lazy(() => import("./pages/member/MemberLogin"));
 // 2026-10-02 (W7-B5): policy servicing pages (detail, renewals,
@@ -1493,6 +1498,9 @@ function AuthenticatedApp() {
         {/* 2026-12-02 (W10-B lead merge): member lab order statuses
             (NDPR: status only, no results). Inside MemberLayout via /member. */}
         <Route path="/member/lab-orders" component={MemberLabOrders} />
+        {/* 2026-12-02 (W10-C lead merge): digital-first support hub with
+            expert escalation. Existing /member/support (W7-B8) untouched. */}
+        <Route path="/member/support-hub" component={MemberSupportHub} />
         <Route path="/member/payments" component={MemberPayments} />
         {/* 2026-10-03 (W7-B7): wallet/savings/loyalty/referrals — real
             member-scoped routers; no fabricated funds actions. */}
@@ -2406,6 +2414,9 @@ function AuthenticatedApp() {
           path="/admin/partners/repair-estimates"
           component={RepairEstimates}
         />
+        {/* 2026-12-02 (W10-C lead merge): staff expert task inbox.
+            Covered by the "/admin" ADMIN_DASHBOARD_PREFIXES entry. */}
+        <Route path="/admin/expert-inbox" component={ExpertInbox} />
         <Route path="/admin/claims" component={ClaimsQueuePage} />
         <Route path="/admin/claims/:id" component={ClaimWorkbenchPage} />
         {/* 2026-12-01 (W8-C): staff-console parity closures — lead-applied.

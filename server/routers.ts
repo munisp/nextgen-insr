@@ -593,6 +593,8 @@ import { reinsuranceRouter } from "./routers/reinsurance";
 import { partnerNetworkRouter } from "./routers/partnerNetwork";
 import { partnerApiRouter } from "./routers/partnerApi";
 import { medicalExamsRouter } from "./routers/medicalExams";
+// 2026-12-02 (W10-C lead merge): digital-first self-service + expert routing
+import { expertRoutingRouter } from "./routers/expertRouting";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1373,6 +1375,8 @@ export const appRouter = router({
   partnerNetwork: partnerNetworkRouter,
   partnerApi: partnerApiRouter,
   medicalExams: medicalExamsRouter,
+  // 2026-12-02 (W10-C lead merge): expert task routing, triage, capacity.
+  expertRouting: expertRoutingRouter,
 });
 
 export type AppRouter = typeof appRouter;

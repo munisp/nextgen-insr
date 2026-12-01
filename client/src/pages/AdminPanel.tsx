@@ -886,6 +886,32 @@ function AnalyticsTab() {
           📊 Open Dashboard
         </a>
       </div>
+
+      {/* 2026-12-02 (W10-C lead merge): expert routing inbox nav card */}
+      <div
+        className="rounded-2xl p-4 flex items-center justify-between"
+        style={{ background: CARD, border: `1px solid ${BORDER}` }}
+      >
+        <div>
+          <div
+            className="text-sm font-bold text-gray-200"
+            style={{ fontFamily: DISP }}
+          >
+            Expert Task Inbox
+          </div>
+          <div className="text-xs text-gray-500 mt-0.5">
+            Routed member escalations · SLA triage · Accept and resolve expert
+            tasks
+          </div>
+        </div>
+        <a
+          href="/admin/expert-inbox"
+          className="px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2"
+          style={{ background: BLUE, color: "#fff", textDecoration: "none" }}
+        >
+          🧑‍💼 Open Inbox
+        </a>
+      </div>
     </div>
   );
 }

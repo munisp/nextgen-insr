@@ -7751,3 +7751,101 @@ export type InsertClaimDocumentFraudVerdictRow = typeof claimDocumentFraudVerdic
 // drizzle/0109_w10b_partner_network.sql). Sidecar re-export following the
 // schema.additions/schema.innovations/schema.uw pattern. Append-only.
 export * from "./schema.w10b";
+// W10-C append-only tail (2026-12-01) — Digital-First Self-Service + Human
+// Expert Routing. NO existing tables or enums above this line are edited.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const expertTaskDomainEnum = pgEnum("expert_task_domain", [
+  "underwriting",
+  "claims",
+  "servicing",
+  "onboarding",
+  "complaints",
+]);
+
+export const expertTaskPriorityEnum = pgEnum("expert_task_priority", [
+  "low",
+  "normal",
+  "high",
+  "urgent",
+]);
+
+export const expertTaskStatusEnum = pgEnum("expert_task_status", [
+  "open",
+  "assigned",
+  "in_progress",
+  "awaiting_member",
+  "resolved",
+  "cancelled",
+]);
+
+export const expertTasks = pgTable(
+  "expert_tasks",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenantId"),
+    domain: expertTaskDomainEnum("domain").notNull(),
+    subjectType: varchar("subject_type", { length: 64 }).notNull(),
+    subjectId: integer("subject_id").notNull(),
+    priority: expertTaskPriorityEnum("priority").notNull().default("normal"),
+    status: expertTaskStatusEnum("status").notNull().default("open"),
+    assignedTo: integer("assigned_to").references(() => users.id),
+    assignedAt: timestamp("assigned_at"),
+    slaDueAt: timestamp("sla_due_at").notNull(),
+    resolutionSummary: text("resolution_summary"),
+    createdByMember: boolean("created_by_member").notNull().default(false),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at"),
+  },
+  t => ({
+    domainStatusIdx: index("expert_tasks_domain_status_idx").on(t.domain, t.status),
+    assignedIdx: index("expert_tasks_assigned_idx").on(t.assignedTo, t.status),
+    slaIdx: index("expert_tasks_sla_idx").on(t.slaDueAt),
+    subjectIdx: index("expert_tasks_subject_idx").on(t.subjectType, t.subjectId),
+    tenantIdx: index("expert_tasks_tenant_idx").on(t.tenantId),
+  })
+);
+export type ExpertTaskRow = typeof expertTasks.$inferSelect;
+export type InsertExpertTaskRow = typeof expertTasks.$inferInsert;
+
+export const expertTaskEvents = pgTable(
+  "expert_task_events",
+  {
+    id: serial("id").primaryKey(),
+    taskId: integer("task_id")
+      .notNull()
+      .references(() => expertTasks.id, { onDelete: "cascade" }),
+    event: varchar("event", { length: 64 }).notNull(),
+    actor: varchar("actor", { length: 128 }).notNull(),
+    payload: jsonb("payload").notNull().default("{}"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    taskCreatedIdx: index("expert_task_events_task_created_idx").on(t.taskId, t.createdAt),
+  })
+);
+export type ExpertTaskEventRow = typeof expertTaskEvents.$inferSelect;
+export type InsertExpertTaskEventRow = typeof expertTaskEvents.$inferInsert;
+
+export const expertCapacity = pgTable(
+  "expert_capacity",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    domain: expertTaskDomainEnum("domain").notNull(),
+    maxConcurrent: integer("max_concurrent").notNull().default(5),
+    active: boolean("active").notNull().default(true),
+    tenantId: integer("tenantId"),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    userDomainUniq: uniqueIndex("expert_capacity_user_domain_uidx").on(t.userId, t.domain),
+    domainActiveIdx: index("expert_capacity_domain_active_idx").on(t.domain, t.active),
+  })
+);
+export type ExpertCapacityRow = typeof expertCapacity.$inferSelect;
+export type InsertExpertCapacityRow = typeof expertCapacity.$inferInsert;
