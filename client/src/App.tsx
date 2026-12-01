@@ -75,6 +75,20 @@ const ClaimsQueuePage = lazy(
 const ClaimWorkbenchPage = lazy(
   () => import("./pages/admin/claims/ClaimWorkbenchPage")
 );
+// 2026-12-01 (W8-C): UW workbench / NAICOM reporting / actuary
+// quick-action pages — all over EXISTING routers. Lead-applied.
+const UnderwritingQueue = lazy(
+  () => import("./pages/underwriting/Queue")
+);
+const UnderwritingRiskAssessment = lazy(
+  () => import("./pages/underwriting/RiskAssessment")
+);
+const NaicomReporting = lazy(() => import("./pages/NaicomReporting"));
+const ActuaryReserveCalcs = lazy(
+  () => import("./pages/actuary/ReserveCalcs")
+);
+const ActuarialModels = lazy(() => import("./pages/actuary/Models"));
+const ActuarialReports = lazy(() => import("./pages/actuary/Reports"));
 const BrokerDashboard = lazy(() => import("./pages/BrokerDashboard"));
 const PolicyholderDashboard = lazy(() => import("./pages/PolicyholderDashboard"));
 const ComplianceDashboard = lazy(() => import("./pages/ComplianceDashboard"));
@@ -2337,6 +2351,14 @@ function AuthenticatedApp() {
         {/* 2026-12-01 (W8-B): claims staff workbench — lead-applied */}
         <Route path="/admin/claims" component={ClaimsQueuePage} />
         <Route path="/admin/claims/:id" component={ClaimWorkbenchPage} />
+        {/* 2026-12-01 (W8-C): staff-console parity closures — lead-applied.
+             /risk-assessment takes ?applicationId=<id> (query param). */}
+        <Route path="/underwriting-queue" component={UnderwritingQueue} />
+        <Route path="/risk-assessment" component={UnderwritingRiskAssessment} />
+        <Route path="/naicom-reporting" component={NaicomReporting} />
+        <Route path="/reserve-calculations" component={ActuaryReserveCalcs} />
+        <Route path="/actuarial-models" component={ActuarialModels} />
+        <Route path="/actuarial-reports" component={ActuarialReports} />
         <Route path="/broker-dashboard">
           <Suspense fallback={<SkeletonDashboard />}><BrokerDashboard /></Suspense>
         </Route>
