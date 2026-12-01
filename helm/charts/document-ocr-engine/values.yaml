@@ -1,0 +1,50 @@
+# 2026-12-01 (W7-B apply): chart modeled on helm/charts/enhanced-kyc-kyb.
+# PaddleOCR CPU engine; first OCR call lazily downloads model weights (see engine README).
+replicaCount: 1
+
+image:
+  repository: insureportal/document-ocr-engine
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8103
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: 2000m
+    memory: 4Gi
+
+env:
+  - name: PORT
+    value: "8103"
+
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 8103
+  initialDelaySeconds: 120
+  periodSeconds: 15
+
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 8103
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+# 2026-12-01 (W7-B): autoscaling disabled — model weight warm-up makes naive
+# CPU-based HPA risky for these engines; revisit with warm-pool metrics.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1

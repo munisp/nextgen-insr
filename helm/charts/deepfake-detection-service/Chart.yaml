@@ -1,0 +1,6 @@
+apiVersion: v2
+name: deepfake-detection-service
+description: Helm chart for Deepfake Detection Service (W7-B; heuristic + optional ONNX, no bundled weights)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

@@ -49,9 +49,16 @@ import { z } from "zod";
 import { kycSessions } from "../../drizzle/schema.js";
 import {
   createLivenessChallenge,
-  verifyLivenessChallenge,
+  // 2026-12-01 (W7-B apply): verifyLivenessChallenge import removed — the
+  // single-frame legacy path was replaced by the multi-frame engine flow.
   processDocument,
   storeComplianceRecord,
+  // 2026-12-01 (W7-B apply): engine multi-frame challenge adapters
+  startEngineLivenessChallenge,
+  submitEngineChallengeFrame,
+  completeEngineLivenessChallenge,
+  enginePassiveLiveness,
+  engineFaceEmotion,
 } from "../_core/kycClient.js";
 import { logger } from '../_core/logger';
 import { router, protectedProcedure, adminProcedure } from "../_core/trpc.js";
@@ -345,8 +352,38 @@ export const kycRouter = router({
             message: "DB unavailable",
           });
 
-        // Create a liveness challenge via the video-kyc service
-        const challenge = await createLivenessChallenge(input.method);
+        // 2026-12-01 (W7-B apply): server-issued challenge — RANDOM type from
+        // the PROVEN set ["head_turn","smile"] ("blink" excluded: the engine
+        // has no per-frame EAR evidence source — see W7-B report §4 and
+        // kyc-kyb-system/deepface-liveness-engine
+        // tests/test_challenge_evaluation.py), an unguessable id, and a
+        // single-use engine session (10-min TTL, Redis-backed; replay
+        // impossible after complete).
+        // HONEST FALLBACK NOTE: when the engine is unreachable we still
+        // create a legacy challenge so session creation UX is unchanged —
+        // but a legacy row can NEVER pass the multi-frame path in
+        // submitLivenessFrame (no engine session exists for its challengeId,
+        // so frame POSTs 404 → fail-closed). The user must start a NEW
+        // challenge once the engine is healthy; nothing passes on the
+        // fallback path.
+        const engineTypes = ["head_turn", "smile"] as const;
+        const challengeType =
+          engineTypes[
+            crypto.getRandomValues(new Uint8Array(1))[0] % engineTypes.length
+          ];
+        const engineChallengeId = crypto.randomUUID();
+        const engineStart = await startEngineLivenessChallenge(
+          engineChallengeId,
+          challengeType
+        );
+        const challenge = engineStart
+          ? {
+              challengeId: engineChallengeId,
+              method: challengeType,
+              instruction: engineStart.instructions,
+              expiresAt: Date.now() + 600_000, // engine session TTL: 10 min
+            }
+          : await createLivenessChallenge(input.method);
 
         // Insert a new KYC session row
         const [session] = await db
@@ -354,7 +391,12 @@ export const kycRouter = router({
           .values({
             agentId: agent.id,
             status: "pending",
-            livenessMethod: input.method,
+            // 2026-12-01 (W7-B apply, verifier B3): store the SERVER-issued
+            // challenge type — NEVER the client-supplied input.method (whose
+            // enum is active_* and never equals "smile"/"head_turn").
+            // submitLivenessFrame derives its evidence strategy from this
+            // stored value.
+            livenessMethod: challenge?.method ?? input.method,
             livenessChallenge: challenge?.challengeId ?? null,
           })
           .returning();
@@ -397,7 +439,9 @@ export const kycRouter = router({
       z.object({
         sessionId: z.number().int().positive(),
         challengeId: z.string(),
-        frameBase64: z.string().min(100), // base64-encoded JPEG/PNG frame
+        // 2026-12-01 (W7-B apply): multi-frame evidence (was ONE replayable
+        // frameBase64). 3-30 frames per challenge.
+        framesBase64: z.array(z.string().min(100)).min(3).max(30),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -424,6 +468,19 @@ export const kycRouter = router({
           });
         }
 
+        // 2026-12-01 (W7-B apply): bind the submitted challenge to the one
+        // the SERVER issued for this session — a foreign/replayed
+        // challengeId can never verify.
+        if (
+          !session.livenessChallenge ||
+          session.livenessChallenge !== input.challengeId
+        ) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Challenge mismatch or expired",
+          });
+        }
+
         // Check cooldown
         const userId = `agent-${agent.id}`;
         const cooldown = await isLockedOut(userId);
@@ -434,11 +491,76 @@ export const kycRouter = router({
           });
         }
 
-        // Call liveness service
-        const result = await verifyLivenessChallenge(
-          input.challengeId,
-          input.frameBase64
-        );
+        // 2026-12-01 (W7-B apply): multi-frame engine path. Evidence per
+        // frame is REAL end-to-end:
+        //   - passive anti-spoof + face bbox from /liveness/detect
+        //     (details.facial_area on the engine);
+        //   - yaw proxy = bbox center-x in px across frames (the engine's
+        //     head_turn evaluator requires a >10 range — any real head turn
+        //     moves the bbox center by tens of px; static/jittery sequences
+        //     fail, proven by the engine's test_challenge_evaluation.py);
+        //   - dominant_emotion per frame from /face/analyze (smile only).
+        // Any engine failure (null) keeps the fail-closed `liveness_failed`
+        // mapping below.
+        let result: {
+          passed: boolean;
+          score?: number;
+          spoofingDetected?: boolean;
+          raw?: unknown;
+        } | null = null;
+        // Derived from the SERVER-issued type stored on the session row by
+        // startLiveness — never from client input. Rows created before this
+        // patch (or via the legacy fallback) hold the legacy enum (active_*),
+        // which maps to "head_turn" evidence here; their challengeIds have
+        // no engine session, so frame POSTs 404 and they fail closed
+        // regardless.
+        const challengeType =
+          session.livenessMethod === "smile" ? "smile" : "head_turn";
+        let allFramesClean = true;
+        let spoofScoreSum = 0;
+        for (const frame of input.framesBase64) {
+          const passive = await enginePassiveLiveness(
+            frame,
+            input.challengeId
+          );
+          if (!passive || !passive.isReal || !passive.facialArea) {
+            allFramesClean = false;
+            break;
+          }
+          spoofScoreSum += passive.antiSpoofScore;
+          const yaw = passive.facialArea.x + passive.facialArea.w / 2;
+          let emotion: string | undefined;
+          if (challengeType === "smile") {
+            const e = await engineFaceEmotion(frame, input.challengeId);
+            if (!e) {
+              allFramesClean = false;
+              break;
+            }
+            emotion = e;
+          }
+          const ok = await submitEngineChallengeFrame(input.challengeId, {
+            yaw,
+            dominant_emotion: emotion,
+          });
+          if (!ok) {
+            allFramesClean = false;
+            break;
+          }
+        }
+        if (allFramesClean) {
+          const done = await completeEngineLivenessChallenge(
+            input.challengeId
+          );
+          result = done
+            ? {
+                passed: done.passed,
+                score: spoofScoreSum / input.framesBase64.length,
+                spoofingDetected: false,
+                raw: done.raw,
+              }
+            : null;
+        }
+        // legacy single-frame path removed — framesBase64 is required now.
 
         const newStatus = result
           ? result.passed

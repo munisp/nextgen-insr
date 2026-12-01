@@ -15,6 +15,11 @@ const { kycRow } = vi.hoisted(() => ({
     status: "liveness_passed",
     livenessPassed: true,
     livenessScore: "0.97",
+    // 2026-12-01 (W7-B apply): server-issued challenge binding fields —
+    // submitLivenessFrame now requires input.challengeId to match the
+    // session's stored livenessChallenge.
+    livenessChallenge: "ch_test_001",
+    livenessMethod: "head_turn",
     docType: "NIN",
     docExtractedName: "Emeka Eze",
     docExtractedDob: "1990-01-01",
@@ -88,6 +93,12 @@ vi.mock("./db.js", async importOriginal => {
 });
 
 // ─── Mock kycClient ───────────────────────────────────────────────────────────
+// 2026-12-01 (W7-B apply): engine multi-frame challenge adapters mocked.
+// startEngineLivenessChallenge returns null here so startLiveness exercises
+// the documented legacy-fallback path (engine unreachable → legacy challenge;
+// see the HONEST FALLBACK NOTE in routers/kyc.ts); submitLivenessFrame uses
+// the engine adapter mocks below. verifyLivenessChallenge was removed with
+// the single-frame path.
 vi.mock("./_core/kycClient.js", () => ({
   createLivenessChallenge: vi.fn().mockResolvedValue({
     challengeId: "ch_test_001",
@@ -96,11 +107,31 @@ vi.mock("./_core/kycClient.js", () => ({
     expiresIn: 60,
     serviceAvailable: true,
   }),
-  verifyLivenessChallenge: vi.fn().mockResolvedValue({
+  startEngineLivenessChallenge: vi.fn().mockResolvedValue(null),
+  enginePassiveLiveness: vi
+    .fn()
+    // 3 frames: face bbox center-x moves −30 → 0 → +30 px (real head-turn
+    // evidence; engine evaluator requires a >10 range)
+    .mockResolvedValueOnce({
+      isReal: true,
+      antiSpoofScore: 0.97,
+      facialArea: { x: 100, y: 40, w: 80, h: 80 },
+    })
+    .mockResolvedValueOnce({
+      isReal: true,
+      antiSpoofScore: 0.97,
+      facialArea: { x: 130, y: 40, w: 80, h: 80 },
+    })
+    .mockResolvedValue({
+      isReal: true,
+      antiSpoofScore: 0.97,
+      facialArea: { x: 160, y: 40, w: 80, h: 80 },
+    }),
+  engineFaceEmotion: vi.fn().mockResolvedValue("neutral"),
+  submitEngineChallengeFrame: vi.fn().mockResolvedValue(true),
+  completeEngineLivenessChallenge: vi.fn().mockResolvedValue({
     passed: true,
-    score: 0.97,
-    message: "Liveness verified",
-    serviceAvailable: true,
+    raw: { passed: true, yaw_range: 60 },
   }),
   processDocument: vi.fn().mockResolvedValue({
     passed: true,
@@ -180,17 +211,31 @@ describe("kyc.startLiveness", () => {
 });
 
 describe("kyc.submitLivenessFrame", () => {
-  it("verifies a liveness frame and marks session as liveness_passed", async () => {
+  it("verifies multi-frame liveness evidence and marks session as liveness_passed", async () => {
     const caller = makeCaller();
-    // frameBase64 must be >= 100 chars
+    // 2026-12-01 (W7-B apply): framesBase64 (3-30 frames, each >= 100 chars)
+    // replaced the single replayable frameBase64.
     const fakeFrame = "data:image/jpeg;base64," + "A".repeat(100);
     const result = await caller.kyc.submitLivenessFrame({
       sessionId: 1,
       challengeId: "ch_test_001",
-      frameBase64: fakeFrame,
+      framesBase64: [fakeFrame, fakeFrame, fakeFrame],
     });
     expect(result.passed).toBe(true);
     expect(result.score).toBeGreaterThan(0.9);
+  });
+
+  it("rejects a challengeId that does not match the server-issued one", async () => {
+    // 2026-12-01 (W7-B apply): replay/foreign-challenge binding check.
+    const caller = makeCaller();
+    const fakeFrame = "data:image/jpeg;base64," + "A".repeat(100);
+    await expect(
+      caller.kyc.submitLivenessFrame({
+        sessionId: 1,
+        challengeId: "ch_FOREIGN_replay",
+        framesBase64: [fakeFrame, fakeFrame, fakeFrame],
+      })
+    ).rejects.toThrow(/challenge mismatch/i);
   });
 });
 

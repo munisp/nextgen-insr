@@ -1,0 +1,6 @@
+apiVersion: v2
+name: deepface-liveness-engine
+description: Helm chart for DeepFace Liveness Engine (W7-B; CPU TensorFlow)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

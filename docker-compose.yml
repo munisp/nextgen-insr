@@ -583,6 +583,57 @@ services:
     networks:
       - insureportal
 
+  # ── Document OCR Engine (Python, PaddleOCR CPU) ── 2026-12-01 (W7-B apply) ─
+  document-ocr-engine:
+    build:
+      context: ./kyc-kyb-system/document-ocr-engine
+      dockerfile: Dockerfile
+    container_name: insureportal-document-ocr
+    restart: unless-stopped
+    environment:
+      PORT: "8103"
+    ports:
+      - "8103:8103"
+    networks:
+      - insureportal
+
+  # ── DeepFace Liveness Engine (Python, CPU TF) ──── 2026-12-01 (W7-B apply) ─
+  liveness-service:
+    build:
+      context: ./kyc-kyb-system/deepface-liveness-engine
+      dockerfile: Dockerfile
+    container_name: insureportal-liveness
+    restart: unless-stopped
+    environment:
+      PORT: "8104"
+      REDIS_URL: redis://:${REDIS_PASSWORD:-redis_dev}@redis:6379/0
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "8104:8104"
+    networks:
+      - insureportal
+
+  # ── Deepfake Detection Service (Python, heuristic + optional ONNX) ────────
+  # 2026-12-01 (W7-B apply): ships NO model weights; heuristic ensemble by
+  # default. Optional operator-supplied ONNX model (see service README
+  # provenance requirements) — leave unset for heuristic-only mode.
+  deepfake-detection:
+    build:
+      context: ./kyc-kyb-system/deepfake-detection-service
+      dockerfile: Dockerfile
+    container_name: insureportal-deepfake
+    restart: unless-stopped
+    environment:
+      PORT: "8106"
+      # DEEPFAKE_ONNX_MODEL_PATH: /models/minifasnet.onnx
+      # DEEPFAKE_ONNX_OUTPUT_IS_FAKE_PROB: "true"
+    ports:
+      - "8106:8106"
+    networks:
+      - insureportal
+
   # ── Actuarial Engine (Python) ─────────────────────────────────────────────
   insureportal-actuarial:
     build:
@@ -917,6 +968,11 @@ services:
       FRAUD_GATE_URL: http://insureportal-fraud-gate:8090
       ML_FRAUD_URL: http://insureportal-ml-fraud:8000
       KYC_SERVICE_URL: http://insureportal-kyc:8001
+      # 2026-12-01 (W7-B apply): W7-B KYC engine wiring — identity-document
+      # OCR, multi-frame liveness challenge sessions, deepfake signal.
+      PADDLEOCR_SERVICE_URL: http://document-ocr-engine:8103
+      LIVENESS_SERVICE_URL: http://liveness-service:8104
+      DEEPFAKE_SERVICE_URL: http://deepfake-detection:8106
       ACTUARIAL_URL: http://insureportal-actuarial:8002
       PAYMENT_GATEWAY_URL: http://insureportal-payment-gateway:8100
       # Journey activity ingestToLakehouse posts to this ingest API — the
