@@ -63,6 +63,7 @@ import { startPoolMonitor } from "../lib/dbPoolMonitor";
 import { enforceEnvironment } from "../lib/envValidation";
 import { startGlBridgeWorker } from "../lib/glBridge";
 import { setupGracefulShutdown } from "../lib/gracefulShutdown";
+import { runKycRevalidationSweep } from "../lib/kycRevalidation";
 import { getRedisClient } from "../lib/redisClient";
 import { verifyWebhookHmac, captureRawBody } from "../middleware/webhookHmac";
 import { restBridgeRouter } from "../restBridge";
@@ -996,6 +997,19 @@ async function startServer() {
       )
     );
   }); // Every 15 min
+  // 2026-12-01 (W7-C item 2, lead merge-time registration): event-based KYC
+  // revalidation sweep — PII-change regression + 24h sanctions re-screen.
+  // Idempotent (kyc_revalidation_tracker watermarks); an outage defers a
+  // session WITHOUT advancing its watermark so it is retried, never silently
+  // screened. Uses the `scheduleCron` named import (see the note at the
+  // import block).
+  scheduleCron("17 */6 * * *", () => {
+    runKycRevalidationSweep().catch(err =>
+      logger.error(
+        `[Cron] kycRevalidationSweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Every 6 hours at :17
   // H-wave (2026-09): the INS-1 lapse/expiry sweeper existed but was never
   // scheduled — wire it onto the same node-cron pattern, daily at 3 AM.
   // The sweep is idempotent and error-logged (see cron/policyLifecycleSweep).

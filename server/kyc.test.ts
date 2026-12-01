@@ -99,6 +99,15 @@ vi.mock("./db.js", async importOriginal => {
 // see the HONEST FALLBACK NOTE in routers/kyc.ts); submitLivenessFrame uses
 // the engine adapter mocks below. verifyLivenessChallenge was removed with
 // the single-frame path.
+// 2026-12-01 (W7-C, T-W7B-OBS1): hoisted so tests can override per-case.
+const mockEngineComplete = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({
+    passed: true,
+    challengeType: "head_turn",
+    raw: { passed: true, yaw_range: 60 },
+  })
+);
+
 vi.mock("./_core/kycClient.js", () => ({
   createLivenessChallenge: vi.fn().mockResolvedValue({
     challengeId: "ch_test_001",
@@ -129,10 +138,12 @@ vi.mock("./_core/kycClient.js", () => ({
     }),
   engineFaceEmotion: vi.fn().mockResolvedValue("neutral"),
   submitEngineChallengeFrame: vi.fn().mockResolvedValue(true),
-  completeEngineLivenessChallenge: vi.fn().mockResolvedValue({
-    passed: true,
-    raw: { passed: true, yaw_range: 60 },
-  }),
+  // 2026-12-01 (W7-C, T-W7B-OBS1): the real engine now ECHOES challenge_type
+  // in /challenge/complete; the mock echoes "head_turn" (the type derived
+  // from the seeded session's stored method) so the new compare passes on
+  // the happy path. The mismatch test below overrides with mockEngineComplete.
+  completeEngineLivenessChallenge: (...args: unknown[]) =>
+    mockEngineComplete(...args),
   processDocument: vi.fn().mockResolvedValue({
     passed: true,
     confidence: 0.92,
@@ -236,6 +247,41 @@ describe("kyc.submitLivenessFrame", () => {
         framesBase64: [fakeFrame, fakeFrame, fakeFrame],
       })
     ).rejects.toThrow(/challenge mismatch/i);
+  });
+
+  it("fails closed when the engine echoes a different challenge_type (T-W7B-OBS1)", async () => {
+    // 2026-12-01 (W7-C): the engine-evaluated type MUST equal the stored
+    // livenessMethod-derived type; a mismatch (or missing echo) means the
+    // completed challenge is not the issued one → NOT liveness_passed.
+    mockEngineComplete.mockResolvedValueOnce({
+      passed: true,
+      challengeType: "smile", // stored session method derives "head_turn"
+      raw: { passed: true },
+    });
+    const caller = makeCaller();
+    const fakeFrame = "data:image/jpeg;base64," + "A".repeat(100);
+    const result = await caller.kyc.submitLivenessFrame({
+      sessionId: 1,
+      challengeId: "ch_test_001",
+      framesBase64: [fakeFrame, fakeFrame, fakeFrame],
+    });
+    expect(result.passed).toBe(false);
+  });
+
+  it("fails closed when the engine omits the challenge_type echo (stale engine)", async () => {
+    mockEngineComplete.mockResolvedValueOnce({
+      passed: true,
+      // no challengeType — pre-echo engine build
+      raw: { passed: true },
+    });
+    const caller = makeCaller();
+    const fakeFrame = "data:image/jpeg;base64," + "A".repeat(100);
+    const result = await caller.kyc.submitLivenessFrame({
+      sessionId: 1,
+      challengeId: "ch_test_001",
+      framesBase64: [fakeFrame, fakeFrame, fakeFrame],
+    });
+    expect(result.passed).toBe(false);
   });
 });
 

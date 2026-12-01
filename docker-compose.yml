@@ -973,6 +973,10 @@ services:
       PADDLEOCR_SERVICE_URL: http://document-ocr-engine:8103
       LIVENESS_SERVICE_URL: http://liveness-service:8104
       DEEPFAKE_SERVICE_URL: http://deepfake-detection:8106
+      # 2026-12-01 (W7-C): OpenKYC document-verification provider (fail-closed
+      # when unset — server/lib/openkycClient.ts PRECONDITION_FAILED).
+      OPENKYC_URL: ${OPENKYC_URL:-}
+      OPENKYC_API_KEY: ${OPENKYC_API_KEY:-}
       ACTUARIAL_URL: http://insureportal-actuarial:8002
       PAYMENT_GATEWAY_URL: http://insureportal-payment-gateway:8100
       # Journey activity ingestToLakehouse posts to this ingest API — the

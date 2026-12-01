@@ -551,12 +551,30 @@ export const kycRouter = router({
           const done = await completeEngineLivenessChallenge(
             input.challengeId
           );
+          // 2026-12-01 (W7-C, T-W7B-OBS1): the engine echoes the SERVER-side
+          // challenge_type it actually evaluated; it MUST equal the type
+          // derived from the stored livenessMethod above. A mismatch (or a
+          // missing echo from a stale engine) means the completed challenge
+          // is not the one this session was issued — fail closed.
+          const echoMatchesStored =
+            done != null && done.challengeType === challengeType;
+          if (done != null && !echoMatchesStored) {
+            logger.warn(
+              `[KYC] OBS-1 challenge_type mismatch — engine evaluated "${done.challengeType ?? "<no echo>"}", session stored "${challengeType}" (session ${session.id}); failing closed`
+            );
+          }
           result = done
             ? {
-                passed: done.passed,
+                passed: echoMatchesStored && done.passed,
                 score: spoofScoreSum / input.framesBase64.length,
                 spoofingDetected: false,
-                raw: done.raw,
+                raw: echoMatchesStored
+                  ? done.raw
+                  : {
+                      echoMismatch: true,
+                      engineChallengeType: done.challengeType ?? null,
+                      storedChallengeType: challengeType,
+                    },
               }
             : null;
         }
