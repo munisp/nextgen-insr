@@ -68,6 +68,13 @@ const ActuaryEngineTriangles = lazy(() => import("./pages/actuary/Triangles"));
 const ActuaryEngineReferrals = lazy(() => import("./pages/actuary/Referrals"));
 const ActuaryEngineRateAdmin = lazy(() => import("./pages/actuary/RateAdmin"));
 const ClaimsDashboard = lazy(() => import("./pages/ClaimsDashboard"));
+// 2026-12-01 (W8-B): claims staff workbench pages. Lead-applied.
+const ClaimsQueuePage = lazy(
+  () => import("./pages/admin/claims/ClaimsQueuePage")
+);
+const ClaimWorkbenchPage = lazy(
+  () => import("./pages/admin/claims/ClaimWorkbenchPage")
+);
 const BrokerDashboard = lazy(() => import("./pages/BrokerDashboard"));
 const PolicyholderDashboard = lazy(() => import("./pages/PolicyholderDashboard"));
 const ComplianceDashboard = lazy(() => import("./pages/ComplianceDashboard"));
@@ -2327,6 +2334,9 @@ function AuthenticatedApp() {
         <Route path="/claims-dashboard">
           <Suspense fallback={<SkeletonDashboard />}><ClaimsDashboard /></Suspense>
         </Route>
+        {/* 2026-12-01 (W8-B): claims staff workbench — lead-applied */}
+        <Route path="/admin/claims" component={ClaimsQueuePage} />
+        <Route path="/admin/claims/:id" component={ClaimWorkbenchPage} />
         <Route path="/broker-dashboard">
           <Suspense fallback={<SkeletonDashboard />}><BrokerDashboard /></Suspense>
         </Route>

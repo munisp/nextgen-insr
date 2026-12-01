@@ -580,6 +580,10 @@ import { whiteLabelOnboardingRouter } from "./routers/whiteLabelOnboarding";
 // (WhatsApp/USSD deep-link surface) routers. Lead-applied registration.
 import { memberCheckoutRouter } from "./routers/memberCheckout";
 import { memberChannelRouter } from "./routers/memberChannel";
+// 2026-12-01 (W8-B): claims staff workbench + USSD channel routers.
+// Lead-applied registration.
+import { claimsStaffRouter } from "./routers/claimsStaff";
+import { ussdChannelRouter } from "./routers/ussdChannel";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1342,6 +1346,14 @@ export const appRouter = router({
   // count 495 -> 497 (sprint95 honest count, bumped same PR).
   memberCheckout: memberCheckoutRouter,
   memberChannel: memberChannelRouter,
+  // 2026-12-01 (W8-B): claimsStaff = admin-gated claims workbench
+  // calling W5-B core libs DIRECTLY (claimSettlement/claimSla — no
+  // createCaller: unprefixed paths are always FORBIDDEN by the
+  // financial permify gate, verifier finding B3). ussdChannel =
+  // serviceAuth-gated USSD FNOL/session surface. Router FILE count
+  // 497 -> 499 (sprint95 honest count, bumped same PR).
+  claimsStaff: claimsStaffRouter,
+  ussdChannel: ussdChannelRouter,
 });
 
 export type AppRouter = typeof appRouter;
