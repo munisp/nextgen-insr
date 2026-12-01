@@ -186,6 +186,53 @@ export async function verifyTransaction(
   };
 }
 
+export interface ChargeAuthorizationResult {
+  status: string;
+  amountKobo: number;
+  reference: string;
+  gatewayTransactionId?: number;
+  paidAt?: string;
+  channel?: string;
+}
+
+/**
+ * W11 (2026-12-02): charge an existing Paystack authorization_code.
+ * Used by the auto-debit engine for recurring premium collection.
+ *
+ * Fail-closed: PAYSTACK_SECRET_KEY unset → GatewayNotConfiguredError.
+ * Returns the gateway's verbatim status; callers must treat anything other
+ * than "success" as unpaid. Amount is returned for exact-match verification.
+ * NEVER simulates success.
+ */
+export async function chargeAuthorization(params: {
+  authorizationCode: string;
+  email: string;
+  amountKobo: number;
+  reference: string;
+}): Promise<ChargeAuthorizationResult> {
+  const data = await callGateway<{
+    status: string;
+    amount: number;
+    reference: string;
+    id?: number;
+    paid_at?: string;
+    channel?: string;
+  }>("POST", "/transaction/charge_authorization", {
+    authorization_code: params.authorizationCode,
+    email: params.email,
+    amount: params.amountKobo,
+    reference: params.reference,
+  });
+  return {
+    status: String(data.status ?? ""),
+    amountKobo: Number(data.amount ?? NaN),
+    reference: String(data.reference ?? params.reference),
+    gatewayTransactionId: data.id,
+    paidAt: data.paid_at,
+    channel: data.channel,
+  };
+}
+
 /**
  * Verify a Paystack webhook signature: HMAC-SHA512 of the RAW body with the
  * secret key, hex-encoded, in the `x-paystack-signature` header. Fail-closed:

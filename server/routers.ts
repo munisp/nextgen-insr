@@ -598,6 +598,8 @@ import { expertRoutingRouter } from "./routers/expertRouting";
 // 2026-12-02 (W10-A lead merge): product rollout governance + cyber risk
 import { productRolloutRouter } from "./routers/productRollout";
 import { cyberRiskRouter } from "./routers/cyberRisk";
+// 2026-12-02 (W11 lead merge): automatic premium payments (mandates + dunning)
+import { memberAutopayRouter } from "./routers/memberAutopay";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1384,6 +1386,9 @@ export const appRouter = router({
   // cyber appraisal scoring/tiers.
   productRollout: productRolloutRouter,
   cyberRisk: cyberRiskRouter,
+  // 2026-12-02 (W11 lead merge): autopay enroll/pause/resume/cancel + debit
+  // history. Ownership dual-asserted; cancel requires a reason.
+  memberAutopay: memberAutopayRouter,
 });
 
 export type AppRouter = typeof appRouter;

@@ -64,6 +64,9 @@ import { enforceEnvironment } from "../lib/envValidation";
 import { startGlBridgeWorker } from "../lib/glBridge";
 import { setupGracefulShutdown } from "../lib/gracefulShutdown";
 import { runKycRevalidationSweep } from "../lib/kycRevalidation";
+// 2026-12-02 (W11 lead merge): autopay engine sweeps (db-injected, fail-closed
+// on null db — a skipped pass is logged and retried next tick, never charged).
+import { runAutopaySweep, runAutopayRetryPass } from "../lib/autopayEngine";
 import { getRedisClient } from "../lib/redisClient";
 import { verifyWebhookHmac, captureRawBody } from "../middleware/webhookHmac";
 import { restBridgeRouter } from "../restBridge";
@@ -1010,6 +1013,43 @@ async function startServer() {
       )
     );
   }); // Every 6 hours at :17
+  // 2026-12-02 (W11 lead merge): autopay daily sweep at 06:00 — 72h pre-debit
+  // notification then charge on due date. Engine inserts the debit row BEFORE
+  // charging (INSERT-on-conflict idempotency) and NEVER auto-lapses a policy.
+  // Null db = logged skip, retried next tick.
+  scheduleCron("0 6 * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) {
+        logger.error("[Cron] autopaySweep skipped: db unavailable");
+        return;
+      }
+      await runAutopaySweep(db, { now: new Date() });
+    })().catch(err =>
+      logger.error(
+        `[Cron] autopaySweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Daily at 06:00
+  // 2026-12-02 (W11 lead merge): autopay dunning retry pass 4x/day — retry
+  // schedule [1,3,7] days per mandate; exhausted retries surface a dunning
+  // banner, never a silent lapse.
+  scheduleCron("13 */6 * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) {
+        logger.error("[Cron] autopayRetryPass skipped: db unavailable");
+        return;
+      }
+      await runAutopayRetryPass(db, { now: new Date() });
+    })().catch(err =>
+      logger.error(
+        `[Cron] autopayRetryPass rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Every 6 hours at :13
   // H-wave (2026-09): the INS-1 lapse/expiry sweeper existed but was never
   // scheduled — wire it onto the same node-cron pattern, daily at 3 AM.
   // The sweep is idempotent and error-logged (see cron/policyLifecycleSweep).

@@ -7863,3 +7863,16 @@ export type InsertExpertCapacityRow = typeof expertCapacity.$inferInsert;
 // re-export; append-only. (Coder's staged schema.ts was excluded — built on a
 // pre-W9-B/C base, it clobbered the W9-B tail; verifier R1. Lead re-applied.)
 export * from "./schema.w10a";
+
+// W11 (2026-12-02, lead merge): automatic premium payment mandates + auto-debit
+// dunning. Sidecar named re-export — tables live in schema.w11.ts.
+export {
+  mandateStatusEnum,
+  debitStatusEnum,
+  memberPaymentMandates,
+  autopayDebits,
+  type MemberPaymentMandate,
+  type InsertMemberPaymentMandate,
+  type AutopayDebit,
+  type InsertAutopayDebit,
+} from "./schema.w11";
