@@ -139,6 +139,13 @@ const MemberSupportHub = lazy(
   () => import("./pages/member/MemberSupportHub")
 );
 const ExpertInbox = lazy(() => import("./pages/admin/ExpertInbox"));
+// 2026-12-02 (W10-A lead merge): product rollout board + cyber appraisal
+const ProductRollout = lazy(
+  () => import("./pages/admin/ProductRollout")
+);
+const CyberAppraisal = lazy(
+  () => import("./pages/underwriting/CyberAppraisal")
+);
 const MemberProfile = lazy(() => import("./pages/member/MemberProfile"));
 const MemberLogin = lazy(() => import("./pages/member/MemberLogin"));
 // 2026-10-02 (W7-B5): policy servicing pages (detail, renewals,
@@ -1439,6 +1446,9 @@ const ADMIN_DASHBOARD_PREFIXES = [
   "/reserve-calculations",
   "/actuarial-models",
   "/actuarial-reports",
+  // 2026-12-02 (W10-A lead merge): cyber appraisal workbench must bypass the
+  // POS agent-login gate like every other back-office dashboard.
+  "/underwriting",
 ];
 function isAdminDashboardPath(path: string): boolean {
   return ADMIN_DASHBOARD_PREFIXES.some(prefix => path.startsWith(prefix));
@@ -2417,11 +2427,17 @@ function AuthenticatedApp() {
         {/* 2026-12-02 (W10-C lead merge): staff expert task inbox.
             Covered by the "/admin" ADMIN_DASHBOARD_PREFIXES entry. */}
         <Route path="/admin/expert-inbox" component={ExpertInbox} />
+        {/* 2026-12-02 (W10-A lead merge): product rollout governance board.
+            Covered by the "/admin" ADMIN_DASHBOARD_PREFIXES entry. */}
+        <Route path="/admin/product-rollout" component={ProductRollout} />
         <Route path="/admin/claims" component={ClaimsQueuePage} />
         <Route path="/admin/claims/:id" component={ClaimWorkbenchPage} />
         {/* 2026-12-01 (W8-C): staff-console parity closures — lead-applied.
              /risk-assessment takes ?applicationId=<id> (query param). */}
         <Route path="/underwriting-queue" component={UnderwritingQueue} />
+        {/* 2026-12-02 (W10-A lead merge): cyber risk appraisal workbench.
+            "/underwriting" prefix added to ADMIN_DASHBOARD_PREFIXES below. */}
+        <Route path="/underwriting/cyber-appraisal" component={CyberAppraisal} />
         <Route path="/risk-assessment" component={UnderwritingRiskAssessment} />
         <Route path="/naicom-reporting" component={NaicomReporting} />
         <Route path="/reinsurance/treaties" component={ReinsuranceTreaties} />

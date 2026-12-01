@@ -33,6 +33,8 @@ export const NAICOM_CLASS_BY_COVERAGE_TYPE: Record<CoverageType, string> = {
   group_life: "Group Life Assurance",
   annuity: "Annuity",
   pension: "Pension / Retirement (Annuity-backed)",
+  // 2026-12-01 (W10-A): cyber insurance product line.
+  cyber: "Cyber Liability Insurance",
 };
 
 /**

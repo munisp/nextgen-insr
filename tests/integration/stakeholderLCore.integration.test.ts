@@ -32,6 +32,7 @@ import {
   stakeholderProfiles,
 } from "../../drizzle/schema";
 import { underwritingApplications } from "../../drizzle/schema.additions";
+import { productRolloutStates } from "../../drizzle/schema.w10a";
 import { getDb } from "../../server/db";
 import {
   callerFor,
@@ -143,6 +144,14 @@ beforeAll(async () => {
     isActive: true,
   } as typeof insuranceProducts.$inferInsert).returning();
   productId = prod!.id;
+
+  // 2026-12-01 (W10-A fix1, F2): fixture product grandfathered active
+  // — mirrors 0108 backfill. The rollout gate requires every bound product
+  // to have a rollout state.
+  await db
+    .insert(productRolloutStates)
+    .values({ productId, state: "active" })
+    .onConflictDoNothing();
 
   // 2026-11-30 (W5-A honest-contract update, items 1/2): getQuote no longer
   // fabricates premiums from minPremium — it resolves through the FILED

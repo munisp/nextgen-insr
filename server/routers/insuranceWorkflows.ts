@@ -87,6 +87,7 @@ import {
 } from "../lib/policyLifecycle";
 import { priceViaActuaryIfManaged, actuaryLineForCoverageType } from "../lib/pricingRouter";
 import { resolveRating, RatingUnavailableError } from "../lib/ratingEngine";
+import { assertRolloutGate } from "../lib/productRolloutGate";
 import { computeUnderwritingRiskScore } from "../lib/riskScoring";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
@@ -517,6 +518,14 @@ export const insuranceWorkflowsRouter = router({
           });
         }
       }
+
+      // 2026-12-01 (W10-A): PRODUCT ROLLOUT GATE. Products must be in
+      // pilot|active state before any bind. Pilot products carry caps
+      // (max policies + max sum insured) enforced here. Suspended/retired
+      // products block NEW binds (existing policies unaffected).
+      // This is the ONLY enforcement point — no parallel path.
+      const quoteSumInsuredKobo = nairaToKobo(quoteSumInsured);
+      await assertRolloutGate(db, bindProductId, quoteSumInsuredKobo);
 
       // brokerId derives from the caller's OWN active broker record (never
       // caller-supplied); agentId from the quote.

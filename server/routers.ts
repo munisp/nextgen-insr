@@ -595,6 +595,9 @@ import { partnerApiRouter } from "./routers/partnerApi";
 import { medicalExamsRouter } from "./routers/medicalExams";
 // 2026-12-02 (W10-C lead merge): digital-first self-service + expert routing
 import { expertRoutingRouter } from "./routers/expertRouting";
+// 2026-12-02 (W10-A lead merge): product rollout governance + cyber risk
+import { productRolloutRouter } from "./routers/productRollout";
+import { cyberRiskRouter } from "./routers/cyberRisk";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1377,6 +1380,10 @@ export const appRouter = router({
   medicalExams: medicalExamsRouter,
   // 2026-12-02 (W10-C lead merge): expert task routing, triage, capacity.
   expertRouting: expertRoutingRouter,
+  // 2026-12-02 (W10-A lead merge): rollout state machine + NIIRA filing gate,
+  // cyber appraisal scoring/tiers.
+  productRollout: productRolloutRouter,
+  cyberRisk: cyberRiskRouter,
 });
 
 export type AppRouter = typeof appRouter;
