@@ -1,0 +1,6 @@
+apiVersion: v2
+name: document-ocr-engine
+description: Helm chart for Document OCR Engine (W7-B; PaddleOCR CPU)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

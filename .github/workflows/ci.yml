@@ -297,8 +297,11 @@ jobs:
           # those directories do not exist (phantom green via the [ -d ] guard).
           # Repointed to the REAL, in-repo kyc-kyb-system Python engines
           # (ruff-clean, verified locally 2026-12-01, ruff 0.17.6 E,W -E501).
+          # 2026-12-01 (W7-B apply): added deepfake-detection-service (the
+          # third real engine; ruff-clean, gates in w7b report).
           for svc in kyc-kyb-system/document-ocr-engine \
                      kyc-kyb-system/deepface-liveness-engine \
+                     kyc-kyb-system/deepfake-detection-service \
                      kyc-kyb-system/kyc-analytics-service \
                      kyc-kyb-system/kyc-stream-processor \
                      geospatial-service/python-service; do
@@ -348,6 +351,14 @@ jobs:
             name: enhanced-kyc-kyb
           - path: server/kyc-enforcement-go
             name: kyc-enforcement-go
+          # 2026-12-01 (W7-B apply): the three W7-B KYC engines now ship
+          # Dockerfiles (multi-stage, non-root, real /health healthchecks).
+          - path: kyc-kyb-system/document-ocr-engine
+            name: document-ocr-engine
+          - path: kyc-kyb-system/deepface-liveness-engine
+            name: deepface-liveness-engine
+          - path: kyc-kyb-system/deepfake-detection-service
+            name: deepfake-detection-service
       fail-fast: false
     steps:
       - uses: actions/checkout@v4
@@ -357,6 +368,36 @@ jobs:
           if [ -f "${{ matrix.service.path }}/Dockerfile" ]; then
             docker build --no-cache --check "${{ matrix.service.path }}"
           fi
+
+  # ── KYC Engine Python Tests ── 2026-12-01 (W7-B apply) ────────────────────
+  # Real unit tests shipped with the W7-B engines: fail-closed decision
+  # policy, heuristic signals, adapter-contract mapping, challenge evaluation.
+  # No model weights or network needed.
+  python-engine-tests:
+    name: KYC Engine Python Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Deepfake service tests
+        run: |
+          pip install fastapi 'uvicorn[standard]' numpy Pillow \
+            'opencv-python-headless>=4.9.0,<5.0' pydantic structlog pytest httpx
+          cd kyc-kyb-system/deepfake-detection-service && \
+            python -m pytest tests/ -q
+      - name: Liveness engine tests
+        run: |
+          pip install numpy Pillow pydantic structlog redis pytest
+          cd kyc-kyb-system/deepface-liveness-engine && \
+            PYTHONPATH=. python -m pytest tests/ -q
+      - name: OCR mapping tests
+        run: |
+          pip install pydantic pytest
+          cd kyc-kyb-system/document-ocr-engine && \
+            PYTHONPATH=. python -m pytest tests/ -q
 
   # ── Shared Go Packages ───────────────────────────────────────────────
   shared-packages:

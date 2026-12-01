@@ -1,0 +1,52 @@
+# 2026-12-01 (W7-B apply): chart modeled on helm/charts/enhanced-kyc-kyb.
+# First boot downloads DeepFace model weights to DEEPFACE_HOME — long probe delays, or pre-warm via volume.
+replicaCount: 1
+
+image:
+  repository: insureportal/deepface-liveness-engine
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8104
+
+resources:
+  requests:
+    cpu: 1000m
+    memory: 2Gi
+  limits:
+    cpu: 2000m
+    memory: 6Gi
+
+env:
+  - name: PORT
+    value: "8104"
+  - name: REDIS_URL
+    value: "redis://redis:6379/0"
+
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 8104
+  initialDelaySeconds: 300
+  periodSeconds: 15
+
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 8104
+  initialDelaySeconds: 5
+  periodSeconds: 10
+
+# 2026-12-01 (W7-B): autoscaling disabled — model weight warm-up makes naive
+# CPU-based HPA risky for these engines; revisit with warm-pool metrics.
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1

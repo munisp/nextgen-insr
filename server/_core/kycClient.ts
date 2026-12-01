@@ -973,6 +973,130 @@ export async function verifyLivenessChallenge(
   };
 }
 
+// ─── DeepFace Liveness Engine challenge sessions (W7-B apply, 2026-12-01) ───
+// Targets kyc-kyb-system/deepface-liveness-engine /api/v1/liveness/*.
+// Sessions are Redis-bound, 10-min TTL, and SINGLE-USE (engine GETDEL on
+// complete) — a completed challengeId can never be replayed.
+
+export interface EngineChallengeStart {
+  sessionKey: string;
+  challengeType: "head_turn" | "smile";
+  instructions: string;
+}
+
+/** Start an engine challenge session. Challenge set is HONESTLY restricted to
+ * head_turn/smile — the two types with a real end-to-end evidence path
+ * (blink excluded: the engine has no per-frame EAR source; see W7-B report
+ * §4 and deepface-liveness-engine tests/test_challenge_evaluation.py). */
+export async function startEngineLivenessChallenge(
+  sessionKey: string,
+  challengeType: "head_turn" | "smile"
+): Promise<EngineChallengeStart | null> {
+  const res = await kycFetch(
+    `${LIVENESS_SERVICE_URL}/api/v1/liveness/challenge/start?session_id=${encodeURIComponent(sessionKey)}&challenge_type=${challengeType}`,
+    { method: "POST" }
+  );
+  if (!res.ok) return null;
+  const d = res.data as Record<string, unknown>;
+  return {
+    sessionKey: String(d.session_id ?? sessionKey),
+    challengeType,
+    instructions: String(d.instructions ?? ""),
+  };
+}
+
+/** Submit per-frame challenge evidence (yaw proxy and/or emotion). */
+export async function submitEngineChallengeFrame(
+  sessionKey: string,
+  frame: { yaw?: number; dominant_emotion?: string }
+): Promise<boolean> {
+  const res = await kycFetch(
+    `${LIVENESS_SERVICE_URL}/api/v1/liveness/challenge/frame?session_id=${encodeURIComponent(sessionKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(frame),
+    }
+  );
+  return res.ok;
+}
+
+export interface EngineChallengeResult {
+  passed: boolean;
+  reason?: string;
+  raw: unknown;
+}
+
+/** Complete (single-use) an engine challenge session. */
+export async function completeEngineLivenessChallenge(
+  sessionKey: string
+): Promise<EngineChallengeResult | null> {
+  const res = await kycFetch(
+    `${LIVENESS_SERVICE_URL}/api/v1/liveness/challenge/complete?session_id=${encodeURIComponent(sessionKey)}`,
+    { method: "POST" }
+  );
+  if (!res.ok) return null;
+  const d = res.data as Record<string, unknown>;
+  const r = (d.challenge_result ?? {}) as Record<string, unknown>;
+  return {
+    // strict boolean adjudication — only JSON `true` passes (W10-B3-r2 pattern)
+    passed: r.passed === true,
+    reason: r.reason ? String(r.reason) : undefined,
+    raw: res.data,
+  };
+}
+
+export interface EnginePassiveResult {
+  isReal: boolean;
+  antiSpoofScore: number;
+  // 2026-12-01 (W7-B apply): retinaface bbox {x,y,w,h} or null — real field,
+  // exposed by the engine's /liveness/detect details.facial_area.
+  facialArea: { x: number; y: number; w: number; h: number } | null;
+}
+
+/** Passive per-frame anti-spoof + face bbox via the engine (W7-B, 2026-12-01) */
+export async function enginePassiveLiveness(
+  imageBase64: string,
+  sessionKey: string
+): Promise<EnginePassiveResult | null> {
+  const res = await kycFetch(`${LIVENESS_SERVICE_URL}/api/v1/liveness/detect`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image_base64: imageBase64, session_id: sessionKey }),
+  });
+  if (!res.ok) return null;
+  const d = res.data as Record<string, unknown>;
+  const details = (d.details ?? {}) as Record<string, unknown>;
+  const fa = details.facial_area as Record<string, unknown> | null;
+  return {
+    isReal: d.result === "real",
+    antiSpoofScore: Number(d.anti_spoof_score ?? 0),
+    facialArea:
+      fa && typeof fa.x === "number" && typeof fa.w === "number"
+        ? { x: fa.x, y: Number(fa.y ?? 0), w: fa.w, h: Number(fa.h ?? 0) }
+        : null,
+  };
+}
+
+/** Per-frame emotion via the engine's /face/analyze (W7-B, 2026-12-01) */
+export async function engineFaceEmotion(
+  imageBase64: string,
+  sessionKey: string
+): Promise<string | null> {
+  const res = await kycFetch(`${LIVENESS_SERVICE_URL}/api/v1/face/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      image_base64: imageBase64,
+      session_id: sessionKey,
+      actions: ["emotion"],
+    }),
+  });
+  if (!res.ok) return null;
+  const d = res.data as Record<string, unknown>;
+  return d.dominant_emotion ? String(d.dominant_emotion) : null;
+}
+
 // ─── Document OCR ────────────────────────────────────────────────────────────
 
 export interface OcrResult {
