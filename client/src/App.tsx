@@ -1410,6 +1410,14 @@ const ADMIN_DASHBOARD_PREFIXES = [
   "/tx-dispute-resolution",
   "/tx-reversal-workflow",
   "/security-audit",
+  // 2026-12-02 (W9-A): W8-C underwriting routes must bypass the POS
+  // agent-login gate so DashboardLayout's Keycloak auth can take over.
+  "/underwriting-queue",
+  "/risk-assessment",
+  "/naicom-reporting",
+  "/reserve-calculations",
+  "/actuarial-models",
+  "/actuarial-reports",
 ];
 function isAdminDashboardPath(path: string): boolean {
   return ADMIN_DASHBOARD_PREFIXES.some(prefix => path.startsWith(prefix));

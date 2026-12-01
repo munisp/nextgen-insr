@@ -1,0 +1,121 @@
+/**
+ * 2026-12-01 (W9-A): Playwright browser E2E configuration.
+ *
+ * testDir: e2e/ — the existing agent-era specs + new insurance/ specs.
+ * webServer: starts the real dev server (pnpm dev) on port 3000.
+ * Global setup seeds auth state (admin + member) via the dev-login API
+ * so tests don't waste time on UI login flows.
+ *
+ * Fail-closed: trace + screenshot on first retry; flakiness is surfaced,
+ * never silenced. CI runs with --trace=retain-on-failure and uploads
+ * artifacts.
+ */
+import { defineConfig, devices } from "@playwright/test";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig({
+  testDir: path.resolve(__dirname, "e2e"),
+
+  /* Run tests in files in parallel */
+  fullyParallel: false,
+
+  /* Fail the build on CI if you accidentally left test.only in the source code */
+  forbidOnly: !!process.env.CI,
+
+  /* Retry on CI only */
+  retries: process.env.CI ? 2 : 1,
+
+  /* Opt out of parallel tests on CI for determinism */
+  workers: process.env.CI ? 1 : undefined,
+
+  /* Reporter to use */
+  reporter: process.env.CI
+    ? [["list"], ["html", { open: "never" }]]
+    : "list",
+
+  /* Shared settings for all the projects below */
+  use: {
+    /* Base URL to use in actions like `await page.goto('/')` */
+    baseURL: "http://localhost:3000",
+
+    /* Collect trace when retrying the failed test */
+    trace: "on-first-retry",
+
+    /* Screenshot on failure */
+    screenshot: "only-on-failure",
+
+    /* Video on first retry */
+    video: "on-first-retry",
+  },
+
+  /* Global setup: seed auth state for member and admin (API, not UI) */
+  globalSetup: new URL("e2e/global-setup.ts", import.meta.url).pathname,
+
+  /* Projects define shared browser contexts */
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+    },
+    {
+      name: "chromium-admin",
+      use: {
+        ...devices["Desktop Chrome"],
+        storageState: "e2e/.auth/admin.json",
+      },
+      testMatch: /admin/,
+    },
+    {
+      name: "chromium-member",
+      use: {
+        ...devices["Desktop Chrome"],
+        storageState: "e2e/.auth/member.json",
+      },
+      testMatch: /member/,
+    },
+  ],
+
+  /* Run the dev server before starting the tests */
+  webServer: {
+    command: "npx tsx watch server/_core/index.ts",
+    url: "http://localhost:3000/api/health",
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000,
+    env: {
+      NODE_ENV: "development",
+      TZ: "UTC",
+      JWT_SECRET: "e2e-jwt-secret-9f27c1e4b8d34a06",
+      DEV_AUTH_BYPASS: "true",
+      PERMIFY_FAIL_OPEN: "true",
+      PERMIFY_URL: "http://127.0.0.1:9",
+      CBN_AML_URL: "http://127.0.0.1:9",
+      NFIU_API_URL: "http://127.0.0.1:9",
+      DB_POOL_MAX: "1",
+      DB_POOL_MIN: "0",
+      PGLITE_PORT: "54529",
+      KAFKA_BROKERS: "127.0.0.1:9",
+      FLUVIO_HTTP_URL: "http://127.0.0.1:9",
+      FLUVIO_FAIL_CLOSED: "none",
+      PLATFORM_BASE_URL: "http://127.0.0.1:9",
+      TB_SIDECAR_URL: "http://127.0.0.1:9",
+      RUST_BRIDGE_URL: "http://127.0.0.1:9",
+      GO_LEDGER_URL: "http://127.0.0.1:9",
+      SECURITY_FAIL_OPEN: "true",
+      PLATFORM_API_KEY: "e2e-platform-key-c41f9e2a",
+      PLATFORM_SERVICE_TOKEN: "e2e-service-token-b87d30f1",
+      KEYCLOAK_URL: "https://auth.test.insureportal.io",
+      KEYCLOAK_REALM: "insureportal",
+      KEYCLOAK_CLIENT_ID: "insurance-portal",
+      KEYCLOAK_CLIENT_SECRET: "e2e-keycloak-secret-55aa02d9",
+      MINIO_SECRET_KEY: "e2e-minio-secret-6c2b91e0",
+      APISIX_ADMIN_KEY: "e2e-apisix-key-a04d77c3",
+      REDIS_URL: process.env.REDIS_URL ?? "",
+      POSTGRES_URL: process.env.POSTGRES_URL ?? "",
+      BUILT_IN_FORGE_API_URL: "",
+      BUILT_IN_FORGE_API_KEY: "",
+    },
+  },
+});

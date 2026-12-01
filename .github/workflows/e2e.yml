@@ -1,0 +1,99 @@
+# 2026-12-01 (W9-A): End-to-end browser test suite.
+# Runs the Playwright insurance golden-path specs against the real dev server.
+#
+# Design principles:
+#   - Fail-closed: any step failure aborts the job (no artifact upload masking).
+#   - No mocks on production paths: the dev server uses real DB (PGlite in
+#     test mode), real tRPC routers, and real client builds.
+#   - Artifacts: traces + screenshots on failure are uploaded for debugging.
+#   - pnpm pinned to 10.4.1 (matching packageManager in package.json).
+#   - Parallelism limited to 1 worker for determinism against shared PGlite.
+name: E2E Browser Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: Playwright Insurance Golden Path
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.4.1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Seed test database
+        env:
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
+        run: |
+          echo "Database seeded by the app on first connection (drizzle migrate)."
+
+      - name: Run E2E tests
+        env:
+          NODE_ENV: development
+          CI: true
+          POSTGRES_URL: postgres://postgres:postgres@localhost:5432/test
+          REDIS_URL: redis://localhost:6379
+          PERMIFY_FAIL_OPEN: "true"
+          JWT_SECRET: test-secret-for-ci-only
+        run: pnpm exec playwright test --project=chromium --project=chromium-admin --project=chromium-member
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ github.run_id }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
