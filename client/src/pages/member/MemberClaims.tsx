@@ -42,6 +42,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+// 2026-12-01 (W10-C): additive expert-status card for claims with open expert tasks.
+import ExpertStatusCard from "@/components/member/ExpertStatusCard";
 
 const fmtNgn = (n: number) =>
   new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN" }).format(
@@ -188,6 +190,7 @@ export default function MemberClaims() {
                       <TableCell>{c.claimType}</TableCell>
                       <TableCell>
                         <Badge variant="secondary">{c.status}</Badge>
+                        <ExpertStatusCard claimId={c.id} />
                       </TableCell>
                       <TableCell>
                         {fmtNgn(Number(c.claimedAmount ?? 0))}
