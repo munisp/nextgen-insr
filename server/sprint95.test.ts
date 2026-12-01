@@ -158,7 +158,7 @@ describe("Sprint 95: Router Implementation", () => {
   // taxCollection — decon-audit REMOVE class; user directive 2026-11-27).
   // Measured: `ls server/routers/*.ts | grep -v .test. | wc -l` = 493 on
   // 2026-11-29 (509 − 16).
-  it("should have 497 router files (495 + 2 W8-A member routers)", () => {
+  it("should have 499 router files (497 + 2 W8-B claims/ussd routers)", () => {
     // 2026-12-01 (W5-C): 493 + 2 = 495 — new routers
       // underwritingReferrals.ts + underwritingAdmin.ts (measured:
       // ls server/routers/*.ts | grep -v .test. | wc -l on this branch).
@@ -167,7 +167,12 @@ describe("Sprint 95: Router Implementation", () => {
       // behind the W5-A bind gate; phone-scoped member channel surface).
       // Honest-count drift, not a weakening; measured via
       // ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
-      expect(routerFiles.length).toBe(497);
+      // 2026-12-01 (W8-B): 497 + 2 = 499 — new routers
+      // claimsStaff.ts + ussdChannel.ts (admin claims workbench over
+      // W5-B core; serviceAuth-gated USSD FNOL surface). Honest-count
+      // drift, not a weakening; measured via
+      // ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
+      expect(routerFiles.length).toBe(499);
   });
 
   it("should have zero empty routers (router({}))", () => {
