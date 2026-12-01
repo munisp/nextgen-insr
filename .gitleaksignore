@@ -71,3 +71,15 @@ f3e5df6d147ae9c7cde7c82a43bc851073ce4650:.gitleaksignore:stripe-access-token:46
 28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:927
 28aeafbfa420a274303c68a9077a1a01d85ffbc5:.env.example:generic-api-key:929
 28aeafbfa420a274303c68a9077a1a01d85ffbc5:infra/apisix/ha/dashboard-config.yaml:generic-api-key:15
+
+# 2026-12-02 (W9-A lead CI fix): 4 historical findings in branch commit
+# c60a4dd8 (W9-A e2e suite first push). Dev-only e2e dummy values
+# (DEV_AUTH_BYPASS=true local/CI only, never production; endpoints point at
+# 127.0.0.1:9). Literals removed at HEAD (fail-closed env reads / low-entropy
+# CI dummies); history rewrite forbidden, so suppressed by exact fingerprint
+# per the 2026-11-25 W15 convention above. Verified against PR #399 run
+# 46704925250 logs (4 findings, all commit c60a4dd8).
+c60a4dd8bb6c20e30401ce07174e8b5ec5f82369:e2e/global-setup.ts:generic-api-key:23
+c60a4dd8bb6c20e30401ce07174e8b5ec5f82369:playwright.config.ts:generic-api-key:90
+c60a4dd8bb6c20e30401ce07174e8b5ec5f82369:playwright.config.ts:generic-api-key:112
+c60a4dd8bb6c20e30401ce07174e8b5ec5f82369:playwright.config.ts:generic-api-key:114
