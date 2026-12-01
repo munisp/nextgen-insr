@@ -30,6 +30,7 @@ import { fluvioProduce } from "./fluvio";
 // M-wave (2026-09-19): import group re-ordered to satisfy import/order.
 import { settleClaimPaymentCore } from "./lib/claimSettlement";
 import { J03_AUTO_ADJUDICATION_CAP_NGN } from "./lib/claimsJourneyPolicy";
+import { screenIndividualStrict } from "./lib/complianceScreening";
 import { nairaToKobo, koboToNaira } from "./lib/moneyKobo";
 import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
@@ -202,9 +203,10 @@ export async function verifyKycWithNibss(input: {
 
   let verified = false;
   let failureReason: string | null = null;
+  // T-W7A-5: name hoisted — the sanctions/PEP screen below needs it too.
+  const [cust] = await d.select({ firstName: customers.firstName, lastName: customers.lastName }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
+  const fullName = [cust?.firstName, cust?.lastName].filter(Boolean).join(" ");
   if (hasValidNin || hasValidBvn) {
-    const [cust] = await d.select({ firstName: customers.firstName, lastName: customers.lastName }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
-    const fullName = [cust?.firstName, cust?.lastName].filter(Boolean).join(" ");
     if (hasValidNin) {
       const res = await callEnhancedKycVerify("/api/v1/kyc/verify-nin", { nin: input.nin, full_name: fullName });
       verified = res.verified === true;
@@ -218,25 +220,60 @@ export async function verifyKycWithNibss(input: {
   } else {
     failureReason = "KYC verification failed — invalid NIN/BVN";
   }
+
+  // 2026-12-01 (W7-A item 5, applied as T-W7A-5): sanctions/PEP screening in
+  // the onboarding JOURNEY path — semantics identical to the memberIdentity
+  // path. A provider-verified identity can still be a listed person:
+  //   - unresolved HIT  → verified=false, kyc_verifications "manual_review",
+  //     customer NOT activated, failureReason carries list/score/reference;
+  //   - screening DOWN  → verified=false, row stays honestly "pending",
+  //     customer NOT activated — NEVER a silent pass.
+  let screeningHold: "none" | "manual_review" | "unavailable" = "none";
+  if (verified) {
+    const screening = await screenIndividualStrict({
+      fullName,
+      idNumber: input.nin ?? input.bvn,
+    });
+    if (screening.status === "unavailable") {
+      screeningHold = "unavailable";
+      verified = false;
+      failureReason = `Sanctions/PEP screening unavailable (${screening.reason}) — verification stays pending; never a silent pass`;
+    } else if (!screening.result.passed) {
+      screeningHold = "manual_review";
+      verified = false;
+      failureReason = `Sanctions/PEP screening hit (${screening.result.matchedList ?? "unknown"}, score ${screening.result.matchScore}, ref ${screening.result.referenceId}) — routed to compliance review`;
+    }
+  }
   const score = verified ? 85 : 0;
 
   if (input.kycId != null) {
     await d.update(kycVerifications).set({
-      status: verified ? "verified" : "failed",
+      status: screeningHold === "manual_review" ? "manual_review"
+        : screeningHold === "unavailable" ? "pending" // stays pending — never a silent pass
+        : verified ? "verified" : "failed",
       verificationScore: String(score),
       verifiedAt: verified ? new Date() : null,
     }).where(eq(kycVerifications.id, input.kycId));
   }
 
+  // Customer activation requires verified===true AFTER screening — any hold
+  // leaves the customer in pending_kyc.
   if (verified) {
     await d.update(customers).set({ status: "active", updatedAt: new Date() }).where(eq(customers.id, input.customerId));
   }
 
-  await emit("kyc-events", { eventType: verified ? "kyc.verified" : "kyc.failed", kycId: input.kycId, customerId: input.customerId, score });
+  await emit("kyc-events", {
+    eventType: screeningHold === "manual_review" ? "kyc.manual_review"
+      : screeningHold === "unavailable" ? "kyc.screening_unavailable"
+      : verified ? "kyc.verified" : "kyc.failed",
+    kycId: input.kycId, customerId: input.customerId, score,
+  });
   return {
     verified,
     score,
-    message: verified ? "KYC verified via enhanced-kyc-kyb (NIBSS adjudication)" : (failureReason ?? "KYC verification failed"),
+    message: verified
+      ? "KYC verified via enhanced-kyc-kyb (NIBSS adjudication) + sanctions/PEP screening"
+      : (failureReason ?? "KYC verification failed"),
     failureReason: verified ? null : failureReason,
   };
 }

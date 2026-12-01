@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startMiniRedis, type MiniRedis } from "../../e2e/setup/miniRedis";
 import { startMiniTigerBeetle, type MiniTigerBeetle } from "./miniTigerBeetle";
+import { startMiniCompliance, type MiniCompliance } from "./miniCompliance";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -24,6 +25,7 @@ const PGLITE_URL = `postgresql://postgres:postgres@${PG_HOST}:${PG_PORT}/postgre
 let pgliteChild: ChildProcess | null = null;
 let miniRedis: MiniRedis | null = null;
 let miniTB: MiniTigerBeetle | null = null;
+let miniCompliance: MiniCompliance | null = null;
 
 function runDrizzleKitPush(databaseUrl: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -112,6 +114,28 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   } else {
     console.log("[integration-setup] using provided TB_SIDECAR_URL (real tb-sidecar + TigerBeetle)");
   }
+  // 2026-12-01 (T-W7A-5): sanctions/PEP screening boundary. W7-A's
+  // screenIndividualStrict (memberIdentity.submitKyc, kyb UBOs, and now the
+  // journey path verifyKycWithNibss) requires a REAL screening source — a
+  // configured COMPLIANCE_API_URL that answers, else a populated local OFAC
+  // list — otherwise every KYC verification honestly pends "unavailable".
+  // Neither exists in test env, so (mirroring the miniRedis/mini-TB
+  // precedent) we spawn an in-process compliance stub implementing the exact
+  // /v1/screen contract; its watchlist is admin-managed over /__control so
+  // tests exercise hit/clean/outage paths over loopback HTTP. OFAC_SDN_URL
+  // is also pointed at the stub so the local-list fallback never reaches
+  // treasury.gov from tests (deterministic, offline).
+  if (!process.env.COMPLIANCE_API_URL) {
+    miniCompliance = await startMiniCompliance(17072);
+    process.env.COMPLIANCE_API_URL = miniCompliance.url;
+    process.env.COMPLIANCE_API_KEY = miniCompliance.apiKey;
+    process.env.OFAC_SDN_URL ??= `${miniCompliance.url}/__sdn.csv`;
+    console.log(
+      `[integration-setup] no COMPLIANCE_API_URL provided — mini-compliance screening at ${miniCompliance.url}`
+    );
+  } else {
+    console.log("[integration-setup] using provided COMPLIANCE_API_URL (real screening provider)");
+  }
   const closeMiniServers = async () => {
     if (miniRedis) {
       await miniRedis.close();
@@ -120,6 +144,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     if (miniTB) {
       await miniTB.close();
       miniTB = null;
+    }
+    if (miniCompliance) {
+      await miniCompliance.stop();
+      miniCompliance = null;
     }
   };
 
