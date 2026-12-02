@@ -70,7 +70,10 @@ jobs:
       - name: TypeScript type check (error-count ratchet)
         run: node scripts/check-tsc-baseline.mjs
         env:
-          NODE_OPTIONS: --max-old-space-size=3072
+          # 2026-12-02 W19-leg: 3072 -> 4096 — tsc OOM (SIGABRT, ineffective
+          # mark-compacts) on post-W18 tree twice consecutively (jobs 143465925341,
+          # 143469196519). Hosted runners have 16GB; 4GB heap is safe.
+          NODE_OPTIONS: --max-old-space-size=4096
 
       - name: Verify feature-claim manifest
         run: node scripts/verify-claims.mjs
