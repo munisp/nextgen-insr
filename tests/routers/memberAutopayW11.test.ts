@@ -160,6 +160,16 @@ async function createTablesAndSeed() {
   );
   await db.execute(sql.raw(migrationSql));
 
+  // 2026-12-02 W13-leg: ALSO apply the W13 follow-up migration — the engine
+  // (claimDebitRow) inserts tb_transfer_id; without 0114 the mirror silently
+  // diverged from the real schema and every claim insert failed under the
+  // engine's (previously silent) catch.
+  const migrationSqlW13 = fs.readFileSync(
+    path.resolve(__dirname, "../../drizzle/0114_w13_autopay_tb.sql"),
+    "utf8"
+  );
+  await db.execute(sql.raw(migrationSqlW13));
+
   await db.execute(sql`
     INSERT INTO customers (id, "keycloakSub")
     VALUES (${A_CUSTOMER}, ${String(A_USER)}), (${B_CUSTOMER}, ${String(B_USER)})
