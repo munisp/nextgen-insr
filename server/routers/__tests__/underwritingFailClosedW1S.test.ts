@@ -238,6 +238,34 @@ async function createTablesAndSeed() {
   await db.execute(sql`
     INSERT INTO rating_factors ("tableId", "factorType", "factorKey", value, "sortOrder")
     VALUES (1, 'base', 'rate', '0.02', 0)`);
+
+  // W25 (2026-12-04): appetite-as-data — uw_appetite_rules must exist in
+  // every PGlite mirror that touches runUnderwritingCheck (which now calls
+  // evaluateAppetite). A catch-all accept rule for motor preserves the
+  // pre-existing test contract: valid LLM score + no hard rule violations
+  // → approved with the LLM's category. Fail-closed without rules is the
+  // post-migration behavior; legacy tests get an explicit accept rule.
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS uw_appetite_rules (
+      id serial PRIMARY KEY,
+      "coverage_type" varchar(32) NOT NULL,
+      "rule_class" varchar(64) NOT NULL,
+      "condition_field" varchar(64) NOT NULL,
+      "condition_op" varchar(16) NOT NULL,
+      "condition_value" text NOT NULL,
+      decision varchar(16) NOT NULL,
+      priority integer DEFAULT 100 NOT NULL,
+      "is_active" boolean DEFAULT true NOT NULL,
+      "reason_template" text,
+      "created_by" integer,
+      "created_at" timestamp DEFAULT now() NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    )`);
+  await db.execute(sql`
+    INSERT INTO uw_appetite_rules
+      ("coverage_type", "rule_class", "condition_field", "condition_op", "condition_value", decision, priority, "reason_template")
+    VALUES
+      ('motor', 'default_accept', 'sumInsured', 'lte', '50000000', 'accept', 999, 'Within appetite')`);
 }
 
 async function uwRows(customerId: number): Promise<any[]> {

@@ -159,33 +159,16 @@ export async function evaluateAppetite(
   coverageType: string,
   riskFactors: Record<string, unknown>
 ): Promise<AppetiteEvaluation> {
-  let rules: UwAppetiteRuleRow[];
-  try {
-    rules = await db
-      .select()
-      .from(uwAppetiteRules)
-      .where(
-        and(
-          eq(uwAppetiteRules.coverageType, coverageType),
-          eq(uwAppetiteRules.isActive, true)
-        )
+  const rules = await db
+    .select()
+    .from(uwAppetiteRules)
+    .where(
+      and(
+        eq(uwAppetiteRules.coverageType, coverageType),
+        eq(uwAppetiteRules.isActive, true)
       )
-      .orderBy(asc(uwAppetiteRules.priority));
-  } catch (e) {
-    // W25 (2026-12-04): table may not exist in pre-migration environments or
-    // legacy test DDLs. Skip appetite evaluation to preserve backward
-    // compatibility — the underwriter's existing rules (KYC, claims, etc.)
-    // still apply. Post-migration environments always have the table.
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes("does not exist") || msg.includes("relation") || msg.includes("uw_appetite_rules")) {
-      return {
-        decision: "accept",
-        reason: `Appetite rules table not yet migrated — skipping appetite evaluation (backward compat)`,
-        matchedRuleId: null,
-      };
-    }
-    throw e;
-  }
+    )
+    .orderBy(asc(uwAppetiteRules.priority));
 
   if (rules.length === 0) {
     return {
