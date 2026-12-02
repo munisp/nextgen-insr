@@ -9,13 +9,16 @@
  *   - Idempotency: INSERT ... ON CONFLICT (premium_id) DO NOTHING before ANY
  *     charge attempt → never charge twice for the same premium.
  *   - Fail-closed: unconfigured gateway → GatewayNotConfiguredError, zero debits.
+ *   - Ledger: a TigerBeetle double-entry leg (deterministic ref = autopayTbRef)
+ *     posts BEFORE any credit; a sidecar outage defers the debit and the retry
+ *     pass resumes the ledger leg ONLY — the member is NEVER re-charged (W13).
  *   - Credit path: calls creditPremiumPayment DIRECT (same core as member-initiated
  *     verify flow) — NEVER delegates into financialProcedure (B3 trap).
  *   - NEVER auto-lapse: a failed final retry leaves the premium as "due" for the
  *     existing billingLifecycle machinery to handle.
  *   - Pre-debit notification 72h before dueDate via existing notifications table.
  */
-import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import type { DrizzleDb } from "./memberGuards";
 import {
@@ -33,6 +36,7 @@ import {
 import { notifications, premiums } from "../../drizzle/schema.additions";
 import { logger } from "../_core/logger";
 import { creditPremiumPayment } from "../routers/memberPayments";
+import { tbCreateTransfer, TBLedgerUnavailableError } from "../tbClient";
 
 const RETRY_DELAYS_DAYS = [1, 3, 7];
 const PRE_DEBIT_HOURS = 72;
@@ -222,18 +226,32 @@ async function claimDebitRow(
       .onConflictDoNothing({ target: autopayDebits.premiumId })
       .returning({ id: autopayDebits.id });
     return row ?? null;
-  } catch {
+  } catch (e) {
+    // 2026-12-02 W13-leg: was a silent catch — a failed claim is NOT the same
+    // as "another process claimed it" and must be diagnosable (CI cycle 6:
+    // sweep examined >=1 premium but inserted zero debit rows).
+    logger.error(`[AutopaySweep] claimDebitRow insert failed for premium ${opts.premiumId}: ${String(e)} | cause: ${String((e as { cause?: unknown })?.cause)}`);
     return null;
   }
 }
 
 /**
  * Attempt to charge a single premium via the active mandate.
- * Returns true if succeeded, false if failed (debit row updated).
+ * Returns "succeeded" | "failed" | "deferred" (debit row updated).
  *
- * Creates the prerequisite premium_payments row before calling the shared
- * credit core (creditPremiumPayment) so the autopay path mirrors the
- * member-initiated verify flow.
+ * Order of operations (W13 2026-12-02, lead takeover — restores the round-1
+ * verified TigerBeetle contract the deleted coder removed):
+ *   1. Gateway charge (chargeAuthorization).
+ *   2. Kobo-exact amount match.
+ *   3. TigerBeetle double-entry leg BEFORE any credit. Fail-closed:
+ *      TBLedgerUnavailableError → "deferred" with the gateway reference
+ *      preserved — the retry pass resumes ONLY the ledger/credit legs and
+ *      never re-charges the card.
+ *   4. premium_payments row + creditPremiumPayment (same core as the
+ *      member-initiated verify flow).
+ * A failure at step 4 (after money has moved) is ALSO "deferred", never
+ * "failed" — re-charging a card that was already charged is a double
+ * charge, so such rows go through the no-recharge resume path too.
  */
 async function attemptCharge(
   db: DrizzleDb,
@@ -249,7 +267,7 @@ async function attemptCharge(
     currency: string;
     dueDate: Date;
   }
-): Promise<boolean> {
+): Promise<"succeeded" | "failed" | "deferred"> {
   let charged: Awaited<ReturnType<typeof chargeAuthorization>>;
   try {
     charged = await chargeAuthorization({
@@ -279,7 +297,7 @@ async function attemptCharge(
         updatedAt: new Date(),
       })
       .where(eq(autopayDebits.id, opts.debitId));
-    return false;
+    return "failed";
   }
 
   if (charged.status !== "success") {
@@ -292,7 +310,7 @@ async function attemptCharge(
         updatedAt: new Date(),
       })
       .where(eq(autopayDebits.id, opts.debitId));
-    return false;
+    return "failed";
   }
 
   // Kobo-exact amount match — refuse credit on mismatch.
@@ -306,7 +324,43 @@ async function attemptCharge(
         updatedAt: new Date(),
       })
       .where(eq(autopayDebits.id, opts.debitId));
-    return false;
+    return "failed";
+  }
+
+  // W13 (2026-12-02, lead takeover): post the TigerBeetle double-entry leg
+  // BEFORE crediting the premium. The deterministic ref (autopayTbRef) plus
+  // the durable ref-registry dedup in tbClient makes same-ref replays safe.
+  // TBLedgerUnavailableError → fail-closed "deferred": the member's card was
+  // already charged, so the gateway reference is preserved on the debit row
+  // and the retry pass resumes ONLY this ledger leg (never a second charge).
+  let tbTransferId: string;
+  try {
+    const tbRes = await tbCreateTransfer({
+      debitAccountId: `customer-premium-${opts.policyId}`,
+      creditAccountId: "premium-pool",
+      amount: opts.amountKobo,
+      ledger: 1000,
+      code: 100,
+      ref: autopayTbRef(opts.premiumId, opts.dueDate),
+      txType: "autopay_premium",
+    });
+    tbTransferId = tbRes.id;
+  } catch (error) {
+    if (error instanceof TBLedgerUnavailableError) {
+      await db
+        .update(autopayDebits)
+        .set({
+          status: "deferred",
+          failureCode: "ledger_unavailable",
+          failureMessage: error.message,
+          gatewayReference: opts.reference, // preserved for the resume path
+          nextRetryAt: new Date(Date.now() + 60 * 60 * 1000),
+          updatedAt: new Date(),
+        })
+        .where(eq(autopayDebits.id, opts.debitId));
+      return "deferred";
+    }
+    throw error;
   }
 
   // Prepare the prerequisite premium_payments row so the shared credit core
@@ -339,16 +393,22 @@ async function attemptCharge(
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
+    // Money already moved (gateway charge + TigerBeetle leg committed).
+    // Marking this "failed" would let the retry pass RE-CHARGE the member's
+    // card — a double charge. Defer instead; the resume path re-runs only
+    // the idempotent credit core. (W13 2026-12-02, lead takeover)
     await db
       .update(autopayDebits)
       .set({
-        status: "failed",
+        status: "deferred",
         failureMessage: `Credit failed after gateway success: ${msg}`,
         failureCode: "credit_failed",
+        gatewayReference: opts.reference, // preserved for the resume path
+        nextRetryAt: new Date(Date.now() + 60 * 60 * 1000),
         updatedAt: new Date(),
       })
       .where(eq(autopayDebits.id, opts.debitId));
-    return false;
+    return "deferred";
   }
 
   await db
@@ -356,11 +416,100 @@ async function attemptCharge(
     .set({
       status: "succeeded",
       gatewayReference: opts.reference,
+      tbTransferId,
       updatedAt: new Date(),
     })
     .where(eq(autopayDebits.id, opts.debitId));
 
-  return true;
+  return "succeeded";
+}
+
+/**
+ * W13 (2026-12-02, lead takeover): resume a DEFERRED debit. The member's
+ * card was ALREADY charged in a prior attempt (the gateway reference is
+ * preserved on the row), so this path NEVER calls the gateway again. It
+ * only:
+ *   1. Re-posts the TigerBeetle leg with the SAME deterministic ref — the
+ *      durable ref-registry dedup in tbClient makes this a safe idempotent
+ *      replay (same ref + same payload → original response returned).
+ *   2. Ensures the premium_payments row exists (paymentReference is UNIQUE
+ *      → ON CONFLICT DO NOTHING).
+ *   3. Re-invokes creditPremiumPayment (idempotent — alreadyCredited=true
+ *      on replays).
+ * Returns "succeeded", or "deferred" again if the ledger is still down
+ * (next retry pushed +1h).
+ */
+async function resumeDeferredDebit(
+  db: DrizzleDb,
+  opts: {
+    debitId: number;
+    premiumId: number;
+    policyId: number;
+    amountKobo: number;
+    amount: number;
+    currency: string;
+    dueDate: Date;
+    gatewayReference: string;
+  }
+): Promise<"succeeded" | "deferred"> {
+  let tbTransferId: string;
+  try {
+    const tbRes = await tbCreateTransfer({
+      debitAccountId: `customer-premium-${opts.policyId}`,
+      creditAccountId: "premium-pool",
+      amount: opts.amountKobo,
+      ledger: 1000,
+      code: 100,
+      ref: autopayTbRef(opts.premiumId, opts.dueDate),
+      txType: "autopay_premium",
+    });
+    tbTransferId = tbRes.id;
+  } catch (error) {
+    if (error instanceof TBLedgerUnavailableError) {
+      await db
+        .update(autopayDebits)
+        .set({
+          status: "deferred",
+          failureCode: "ledger_unavailable",
+          failureMessage: error.message,
+          nextRetryAt: new Date(Date.now() + 60 * 60 * 1000),
+          updatedAt: new Date(),
+        })
+        .where(eq(autopayDebits.id, opts.debitId));
+      return "deferred";
+    }
+    throw error;
+  }
+
+  // paymentReference is UNIQUE (schema.ts) — a replay is a safe no-op.
+  await db
+    .insert(premiumPayments)
+    .values({
+      policyId: opts.policyId,
+      paymentReference: opts.gatewayReference,
+      amount: String(opts.amount),
+      currency: opts.currency,
+      dueDate: opts.dueDate,
+      paymentMethod: "card",
+      channel: "autopay",
+      status: "pending",
+    })
+    .onConflictDoNothing({ target: premiumPayments.paymentReference });
+
+  await db
+    .update(premiums)
+    .set({ paymentRef: opts.gatewayReference })
+    .where(and(eq(premiums.id, opts.premiumId), eq(premiums.status, "due")));
+
+  // Idempotent credit core — returns { alreadyCredited: true } on replays.
+  await creditPremiumPayment(db, opts.gatewayReference, { channel: "autopay" });
+
+  await db
+    .update(autopayDebits)
+    .set({ status: "succeeded", tbTransferId, updatedAt: new Date() })
+    .where(eq(autopayDebits.id, opts.debitId));
+
+  return "succeeded";
 }
 
 /**
@@ -443,6 +592,8 @@ export async function runAutopaySweep(
 
   // Charge sweep: premiums already due (dueDate <= now).
   const sweepables = await findSweepablePremiums(db, now);
+  // 2026-12-02 W13-leg: visibility — which premiums the sweep considers due.
+  logger.info(`[AutopaySweep] sweepables: ${sweepables.length} premiums [${sweepables.map(x => x.premiumId).join(",")}]`);
   for (const s of sweepables) {
     examined++;
     const amountKobo = Math.round(s.amount * 100);
@@ -460,7 +611,7 @@ export async function runAutopaySweep(
         continue;
       }
 
-      const ok = await attemptCharge(db, {
+      const outcome = await attemptCharge(db, {
         debitId: claimed.id,
         authorizationCode: s.authorizationCode,
         email: s.email,
@@ -473,8 +624,15 @@ export async function runAutopaySweep(
         dueDate: s.dueDate,
       });
 
-      if (ok) {
+      if (outcome === "succeeded") {
         charged++;
+      } else if (outcome === "deferred") {
+        // Card charged; ledger/credit leg deferred — the retry pass resumes
+        // WITHOUT re-charging. No failure notification, no retry schedule
+        // here (attemptCharge already set nextRetryAt +1h).
+        logger.warn(
+          `[AutopaySweep] Debit ${claimed.id} for premium ${s.premiumId} deferred — ledger leg resumes on retry pass`
+        );
       } else {
         failed++;
         // Schedule first retry (+1 day).
@@ -543,6 +701,8 @@ export async function runAutopayRetryPass(
       mandateId: autopayDebits.mandateId,
       amountKobo: autopayDebits.amountKobo,
       attemptNo: autopayDebits.attemptNo,
+      status: autopayDebits.status,
+      gatewayReference: autopayDebits.gatewayReference,
       authorizationCode: memberPaymentMandates.paystackAuthorizationCode,
       policyId: policies.id,
       policyNumber: policies.policyNumber,
@@ -560,7 +720,9 @@ export async function runAutopayRetryPass(
     .innerJoin(premiums, eq(premiums.id, autopayDebits.premiumId))
     .where(
       and(
-        eq(autopayDebits.status, "failed"),
+        // W13: "deferred" rows (card already charged) resume via the
+        // no-recharge path below — they must NEVER go through attemptCharge.
+        inArray(autopayDebits.status, ["failed", "deferred"]),
         lte(autopayDebits.nextRetryAt, now)
       )
     )
@@ -568,10 +730,38 @@ export async function runAutopayRetryPass(
 
   for (const r of retryRows) {
     retried++;
-    const nextAttempt = (r.attemptNo ?? 1) + 1;
-    const reference = `AUTOPAY-RETRY-${r.premiumId}-${Date.now()}`;
 
     try {
+      // ── DEFERRED resume path (W13 2026-12-02, lead takeover) ──────────
+      // The member's card was ALREADY charged in a prior attempt; re-running
+      // attemptCharge with a new reference would DOUBLE-CHARGE the member.
+      // Resume the TigerBeetle/credit legs only, via the stored reference.
+      if (r.status === "deferred") {
+        if (!r.gatewayReference) {
+          errors++;
+          logger.error(
+            `[AutopayRetry] Deferred debit ${r.debitId} has no gatewayReference — cannot resume safely`
+          );
+          continue;
+        }
+        const outcome = await resumeDeferredDebit(db, {
+          debitId: r.debitId,
+          premiumId: r.premiumId,
+          policyId: r.policyId,
+          amountKobo: r.amountKobo,
+          amount: Number(r.amount),
+          currency: r.currency ?? "NGN",
+          dueDate: r.dueDate,
+          gatewayReference: r.gatewayReference,
+        });
+        if (outcome === "succeeded") charged++;
+        // Still deferred → nextRetryAt already pushed +1h; no notification.
+        continue;
+      }
+
+      const nextAttempt = (r.attemptNo ?? 1) + 1;
+      const reference = `AUTOPAY-RETRY-${r.premiumId}-${Date.now()}`;
+
       await db
         .update(autopayDebits)
         .set({
@@ -581,7 +771,7 @@ export async function runAutopayRetryPass(
         })
         .where(eq(autopayDebits.id, r.debitId));
 
-      const ok = await attemptCharge(db, {
+      const outcome = await attemptCharge(db, {
         debitId: r.debitId,
         authorizationCode: r.authorizationCode,
         email: `member-${r.customerId}@portal.local`,
@@ -594,8 +784,14 @@ export async function runAutopayRetryPass(
         dueDate: r.dueDate,
       });
 
-      if (ok) {
+      if (outcome === "succeeded") {
         charged++;
+      } else if (outcome === "deferred") {
+        // Ledger/credit deferred mid-retry — attemptCharge already pushed
+        // nextRetryAt +1h; the no-recharge resume path picks it up next pass.
+        logger.warn(
+          `[AutopayRetry] Debit ${r.debitId} deferred after successful gateway charge — resumes without re-charging`
+        );
       } else {
         failed++;
         if (nextAttempt >= RETRY_DELAYS_DAYS.length) {
@@ -650,4 +846,30 @@ export async function runAutopayRetryPass(
   }
 
   return { retried, charged, failed, exhausted, errors };
+}
+
+// ── W13: Redis cache-aside helpers for mandates ────────────────────────────
+const MANDATE_CACHE_TTL = 60;
+function mandateCacheKey(mandateId: number): string { return `autopay:mandate:${mandateId}`; }
+function policyMandateCacheKey(policyId: number): string { return `autopay:policy:${policyId}:mandate`; }
+
+export async function cacheMandate(mandate: Record<string, unknown> & { id: number; policyId: number }): Promise<void> {
+  try {
+    const { cacheSet } = await import("../redisClient");
+    const json = JSON.stringify(mandate);
+    await cacheSet(mandateCacheKey(mandate.id), json, MANDATE_CACHE_TTL);
+    await cacheSet(policyMandateCacheKey(mandate.policyId), json, MANDATE_CACHE_TTL);
+  } catch { /* non-critical */ }
+}
+
+export async function invalidateMandateCache(mandateId: number, policyId: number): Promise<void> {
+  try {
+    const { cacheDel } = await import("../redisClient");
+    await cacheDel(mandateCacheKey(mandateId));
+    await cacheDel(policyMandateCacheKey(policyId));
+  } catch { /* non-critical */ }
+}
+
+export function autopayTbRef(premiumId: number, dueDate: Date): string {
+  return `AUTOPAY-${premiumId}-${dueDate.toISOString().slice(0, 10)}`;
 }

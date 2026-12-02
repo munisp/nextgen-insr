@@ -235,10 +235,43 @@ export async function startFreemiumUpgradeReminder(input: {
   }
 }
 
+const AUTOPAY_TASK_QUEUE = "autopay-queue";
+export interface AutopayScheduleInput {
+  mandateId: number; policyId: number; customerId: number;
+  paystackAuthorizationCode: string; email: string;
+}
+export async function signalAutopayMandateCreated(input: AutopayScheduleInput): Promise<string | null> {
+  const client = await getTemporalClient();
+  if (!client) { logger.warn("[Temporal] Cannot signal autopay mandate — Temporal unavailable"); return null; }
+  const workflowId = `autopay-mandate-${input.mandateId}`;
+  try {
+    const handle = await client.workflow.start("PremiumCollectionWorkflow", { taskQueue: AUTOPAY_TASK_QUEUE, workflowId, args: [input] });
+    logger.info(`[Temporal] PremiumCollectionWorkflow started: ${workflowId}`);
+    return workflowId;
+  } catch (err) {
+    if (WorkflowExecutionAlreadyStartedErrorRef && err instanceof WorkflowExecutionAlreadyStartedErrorRef) { return workflowId; }
+    logger.error({ err }, "[Temporal] Failed to start PremiumCollectionWorkflow"); return null;
+  }
+}
+export async function startAutopayCollectionWorkflow(): Promise<string | null> {
+  const client = await getTemporalClient();
+  if (!client) { logger.warn("[Temporal] Cannot start autopay collection — Temporal unavailable"); return null; }
+  const workflowId = `autopay-collection-${Date.now()}`;
+  try {
+    const handle = await client.workflow.start("PremiumCollectionWorkflow", { taskQueue: AUTOPAY_TASK_QUEUE, workflowId, args: [{ sweepType: "daily", triggeredAt: new Date().toISOString() }] });
+    logger.info(`[Temporal] Autopay collection workflow started: ${workflowId}`);
+    return workflowId;
+  } catch (err) {
+    logger.error({ err }, "[Temporal] Failed to start autopay collection workflow"); return null;
+  }
+}
+export async function cancelAutopaySchedule(mandateId: number): Promise<void> {
+  const client = await getTemporalClient();
+  if (!client) return;
+  try { await client.workflow.getHandle(`autopay-mandate-${mandateId}`).cancel(); }
+  catch (err) { logger.warn({ err }, "[Temporal] Failed to cancel autopay workflow"); }
+}
 export default {
-  getTemporalClient,
-  triggerSettlement,
-  scheduleSettlementCron,
-  getSettlementStatus,
-  startFreemiumUpgradeReminder,
+  getTemporalClient, triggerSettlement, scheduleSettlementCron, getSettlementStatus,
+  startFreemiumUpgradeReminder, signalAutopayMandateCreated, startAutopayCollectionWorkflow, cancelAutopaySchedule,
 };

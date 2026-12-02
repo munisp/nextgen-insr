@@ -32,6 +32,12 @@ import {
   GatewayNotConfiguredError,
   GatewayRequestError,
 } from "../lib/premiumPaymentGateway";
+import {
+  cacheMandate,
+  invalidateMandateCache,
+} from "../lib/autopayEngine";
+import { signalAutopayMandateCreated, cancelAutopaySchedule } from "../temporal";
+import { permifyCheck } from "../_core/permify";
 
 /** Consent version constant — bump when consent terms change. */
 // W11: explicit opt-in, revocable anytime, no auto-enrollment ever.
@@ -54,6 +60,20 @@ async function resolveSessionCustomer(d: DrizzleDb, userId: number | string) {
     .where(eq(customers.keycloakSub, String(userId)))
     .limit(1);
   return customer ?? null;
+}
+
+async function canManageAutopay(userId: string, role: string | null | undefined): Promise<boolean> {
+  if (role === "admin" || role === "supervisor") return true;
+  // 2026-12-02 W13-leg: fail-closed for authz — when Permify is running in
+  // fail-open mode (PERMIFY_FAIL_OPEN=true), a manage grant can NOT be
+  // distinguished from an unreachable sidecar, so it must NOT bypass the
+  // dual-ownership assertion (member A enrolling on member B's policy).
+  // Fail-open bypass would be an authorization hole; ownership always
+  // re-asserts in that mode. (Caught by memberAutopayW11.test.ts (g).)
+  if (process.env.PERMIFY_FAIL_OPEN === "true") return false;
+  try {
+    return await permifyCheck({ subjectType: "user", subjectId: String(userId), entityType: "autopay_mandate", entityId: "*", permission: "manage" });
+  } catch { return false; }
 }
 
 function callerPolicyScope(userId: number, customer: { id: number } | null) {
@@ -85,9 +105,7 @@ async function verifyAuthorizationCode(params: {
   email: string;
 }): Promise<{
   valid: boolean;
-  cardLast4?: string;
   cardType?: string;
-  bankName?: string;
 }> {
   if (!gatewayConfigured()) {
     throw new GatewayNotConfiguredError();
@@ -135,7 +153,8 @@ export const memberAutopayRouter = router({
       const d = await db();
       const customer = await resolveSessionCustomer(d, ctx.user.id);
       const role = (ctx.user as { role?: string | null }).role;
-      if (role !== "admin" && role !== "supervisor") {
+      const authorized = await canManageAutopay(String(ctx.user.id), role);
+      if (!authorized && role !== "admin" && role !== "supervisor") {
         await assertPolicyOwnershipDual(
           d,
           input.policyId,
@@ -201,22 +220,29 @@ export const memberAutopayRouter = router({
             customerId: customer?.id ?? ctx.user.id,
             policyId: input.policyId,
             paystackAuthorizationCode: input.paystackAuthorizationCode,
-            cardLast4: verification.cardLast4 ?? null,
+            cardLast4: null,
             cardType: verification.cardType ?? null,
-            bankName: verification.bankName ?? null,
+            bankName: null,
             status: "active",
             consentAt,
             consentIp,
             consentVersion: CONSENT_VERSION,
           })
           .returning();
-        return {
-          mandateId: mandate.id,
-          policyId: input.policyId,
-          status: "active",
-          consentVersion: CONSENT_VERSION,
-          consentedAt: consentAt.toISOString(),
-        };
+      const temporalResult = await signalAutopayMandateCreated({
+        mandateId: mandate.id, policyId: input.policyId, customerId: customer?.id ?? ctx.user.id,
+        paystackAuthorizationCode: input.paystackAuthorizationCode,
+        email: (ctx.user as { email?: string | null }).email ?? `member-${ctx.user.id}@portal.local`,
+      });
+      if (temporalResult === null) {
+        await d.update(memberPaymentMandates).set({ status: "cancelled", cancelReason: "Temporal scheduling failed — enrollment rolled back (W13 fail-closed)", cancelledAt: new Date(), updatedAt: new Date() }).where(eq(memberPaymentMandates.id, mandate.id));
+        throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Auto-pay enrollment refused: scheduling service is unavailable. Please try again later." });
+      }
+      await cacheMandate({ id: mandate.id, policyId: input.policyId, customerId: customer?.id ?? ctx.user.id, paystackAuthorizationCode: input.paystackAuthorizationCode, cardType: verification.cardType ?? null, status: "active", consentAt, consentIp, consentVersion: CONSENT_VERSION });
+      return {
+        mandateId: mandate.id, policyId: input.policyId, status: "active",
+        consentVersion: CONSENT_VERSION, consentedAt: consentAt.toISOString(), temporalWorkflowId: temporalResult,
+      };
       } catch (error) {
         // Partial unique index violation: an active mandate already exists.
         const msg = error instanceof Error ? error.message : String(error);
@@ -245,7 +271,8 @@ export const memberAutopayRouter = router({
       const d = await db();
       const customer = await resolveSessionCustomer(d, ctx.user.id);
       const role = (ctx.user as { role?: string | null }).role;
-      if (role !== "admin" && role !== "supervisor") {
+      const authorized = await canManageAutopay(String(ctx.user.id), role);
+      if (!authorized && role !== "admin" && role !== "supervisor") {
         await assertPolicyOwnershipDual(
           d,
           input.policyId,
@@ -286,7 +313,8 @@ export const memberAutopayRouter = router({
       const d = await db();
       const customer = await resolveSessionCustomer(d, ctx.user.id);
       const role = (ctx.user as { role?: string | null }).role;
-      if (role !== "admin" && role !== "supervisor") {
+      const authorized = await canManageAutopay(String(ctx.user.id), role);
+      if (!authorized && role !== "admin" && role !== "supervisor") {
         await assertPolicyOwnershipDual(
           d,
           input.policyId,
@@ -351,7 +379,8 @@ export const memberAutopayRouter = router({
       const d = await db();
       const customer = await resolveSessionCustomer(d, ctx.user.id);
       const role = (ctx.user as { role?: string | null }).role;
-      if (role !== "admin" && role !== "supervisor") {
+      const authorized = await canManageAutopay(String(ctx.user.id), role);
+      if (!authorized && role !== "admin" && role !== "supervisor") {
         await assertPolicyOwnershipDual(
           d,
           input.policyId,

@@ -50,6 +50,7 @@ import { getDb } from "../db";
 import { nairaToKobo } from "../lib/moneyKobo";
 import { screenIndividualStrict } from "../lib/complianceScreening";
 import type { ScreeningRequest } from "../lib/complianceScreening";
+import { enqueueOutboxEventBestEffort } from "../lib/outboxEmit";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -293,6 +294,18 @@ export const partnerNetworkRouter = router({
         type: input.type,
         licenseAuthority: input.licenseAuthority,
       });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(p.id),
+        aggregateType: "partner",
+        eventType: "PartnerOnboarded",
+        topic: "insure.partner_network.onboarded",
+        payload: {
+          partnerId: p.id,
+          type: input.type,
+          legalName: input.legalName,
+          licenseAuthority: input.licenseAuthority,
+        },
+      }); // (W13 2026-12-02)
       return p;
     }),
 
@@ -571,6 +584,17 @@ export const partnerNetworkRouter = router({
         licenseDocId: licenseDoc.id,
         capabilityId: cap.id,
       });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(input.partnerId),
+        aggregateType: "partner",
+        eventType: "PartnerActivated",
+        topic: "insure.partner_network.activated",
+        payload: {
+          partnerId: input.partnerId,
+          licenseDocId: licenseDoc.id,
+          capabilityId: cap.id,
+        },
+      }); // (W13 2026-12-02)
       return { partnerId: input.partnerId, status: "active" };
     }),
 

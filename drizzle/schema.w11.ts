@@ -33,6 +33,9 @@ export const debitStatusEnum = pgEnum("debit_status", [
   "pending",
   "succeeded",
   "failed",
+  // W13 (2026-12-02): gateway charged but the TigerBeetle/credit leg did not
+  // complete — the retry pass resumes WITHOUT re-charging the member's card.
+  "deferred",
 ]);
 
 export const memberPaymentMandates = pgTable(
@@ -81,6 +84,9 @@ export const autopayDebits = pgTable(
     amountKobo: bigint("amount_kobo", { mode: "number" }).notNull(),
     status: debitStatusEnum("status").notNull().default("pending"),
     gatewayReference: varchar("gateway_reference", { length: 128 }).unique(),
+    // W13 (2026-12-02): TigerBeetle transfer id for the premium ledger leg
+    // (migration 0114_w13_autopay_tb.sql).
+    tbTransferId: varchar("tb_transfer_id", { length: 64 }),
     failureCode: varchar("failure_code", { length: 64 }),
     failureMessage: text("failure_message"),
     attemptNo: integer("attempt_no").notNull().default(1),
@@ -95,6 +101,10 @@ export const autopayDebits = pgTable(
     nextRetryIdx: index("apd_next_retry_idx")
       .on(t.nextRetryAt)
       .where(sql`${t.status} = 'failed'`),
+    // W13 (2026-12-02): matches apd_tb_transfer_idx in 0114_w13_autopay_tb.sql.
+    tbTransferIdx: index("apd_tb_transfer_idx")
+      .on(t.tbTransferId)
+      .where(sql`${t.tbTransferId} IS NOT NULL`),
   })
 );
 

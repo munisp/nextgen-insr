@@ -31,6 +31,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 process.env.PERMIFY_FAIL_OPEN = "true";
 
 let pgliteChild: ChildProcess | null = null;
+// 2026-12-02 W13-leg: enrollment is fail-closed on a reachable Temporal
+// (W13 contract change). Provide a REAL local Temporal dev server
+// (@temporalio/testing ephemeral dev server — an actual Temporal server
+// binary, not a mock) and point the app's client at it BEFORE the first
+// dynamic import of server/temporal.ts (TEMPORAL_ADDRESS is captured at
+// module load).
+let temporalEnv: import("@temporalio/testing").TestWorkflowEnvironment | null = null;
 
 async function probeFreePort(): Promise<number> {
   const net = await import("node:net");
@@ -153,6 +160,16 @@ async function createTablesAndSeed() {
   );
   await db.execute(sql.raw(migrationSql));
 
+  // 2026-12-02 W13-leg: ALSO apply the W13 follow-up migration — the engine
+  // (claimDebitRow) inserts tb_transfer_id; without 0114 the mirror silently
+  // diverged from the real schema and every claim insert failed under the
+  // engine's (previously silent) catch.
+  const migrationSqlW13 = fs.readFileSync(
+    path.resolve(__dirname, "../../drizzle/0114_w13_autopay_tb.sql"),
+    "utf8"
+  );
+  await db.execute(sql.raw(migrationSqlW13));
+
   await db.execute(sql`
     INSERT INTO customers (id, "keycloakSub")
     VALUES (${A_CUSTOMER}, ${String(A_USER)}), (${B_CUSTOMER}, ${String(B_USER)})
@@ -253,6 +270,9 @@ const ctxAnon = { user: null } as any;
 let ids: { policyA: number; policyB: number; premiumA: number; premiumB: number };
 
 beforeAll(async () => {
+  const { TestWorkflowEnvironment } = await import("@temporalio/testing");
+  temporalEnv = await TestWorkflowEnvironment.createLocal();
+  process.env.TEMPORAL_ADDRESS = temporalEnv.address;
   await startPglite();
   await startPaystackWire();
   ids = await createTablesAndSeed();
@@ -261,11 +281,12 @@ beforeAll(async () => {
   callerA = memberAutopayRouter.createCaller(ctxA);
   callerB = memberAutopayRouter.createCaller(ctxB);
   anonCaller = memberAutopayRouter.createCaller(ctxAnon);
-}, 60_000);
+}, 180_000);
 
 afterAll(async () => {
   paystackServer?.close();
   pgliteChild?.kill();
+  await temporalEnv?.teardown();
 });
 
 describe("memberAutopay router", () => {
