@@ -4,11 +4,11 @@ import { z } from "zod";
 
 import { commissionRules } from "../../drizzle/schema";
 import {
-  publicProcedure as openProcedure,
   protectedProcedure,
   router,
 } from "../_core/trpc";
 import { getDb } from "../db";
+import { financialProcedure } from "../_core/permifyMiddleware";
 
 
 export const commissionCalculatorRouter = router({
@@ -95,7 +95,8 @@ export const commissionCalculatorRouter = router({
     }),
 
   // ── Sprint 78 domain-specific procedures ──────────────────────────────────
-  getTiers: openProcedure.query(async () => {
+  // 2026-12-02 W20-A: closes unauthenticated access (was openProcedure).
+  getTiers: protectedProcedure.query(async () => {
     const tiers = [
       {
         name: "Bronze",
@@ -148,7 +149,8 @@ export const commissionCalculatorRouter = router({
     return { tiers, multipliers };
   }),
 
-  calculate: openProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  calculate: financialProcedure
     .input(
       z.object({
         agentId: z.string(),
@@ -250,7 +252,8 @@ export const commissionCalculatorRouter = router({
       };
     }),
 
-  simulate: openProcedure
+  // 2026-12-02 W20-A: closes unauthenticated access (was openProcedure).
+  simulate: protectedProcedure
     .input(
       z.object({ volume: z.number(), txCount: z.number(), txType: z.string() })
     )

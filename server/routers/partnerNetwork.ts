@@ -46,6 +46,7 @@ import {
   repairEstimates,
 } from "../../drizzle/schema.w10b";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import { nairaToKobo } from "../lib/moneyKobo";
 import { screenIndividualStrict } from "../lib/complianceScreening";
@@ -759,7 +760,8 @@ export const partnerNetworkRouter = router({
       return { items: rows };
     }),
 
-  decideRepairEstimate: adminProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  decideRepairEstimate: financialProcedure
     .input(
       z.object({
         estimateId: z.number().int().positive(),

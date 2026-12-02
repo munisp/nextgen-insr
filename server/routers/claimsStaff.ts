@@ -51,6 +51,7 @@ import {
   users,
 } from "../../drizzle/schema";
 import { adminProcedure, router } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { publishInsuranceEvent } from "../daprClient";
 import { getDb } from "../db";
 import { ADJUDICATABLE_FROM_STATUSES } from "./insuranceWorkflows";
@@ -545,7 +546,8 @@ export const claimsStaffRouter = router({
    * why this is NOT a createCaller delegation: the financial permify gate
    * maps full paths only; W8-B verifier B3).
    */
-  adjudicate: adminProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  adjudicate: financialProcedure
     .input(
       z.object({
         claimId: z.number().int().positive(),
@@ -561,7 +563,8 @@ export const claimsStaffRouter = router({
     }),
 
   /** Refuse (reject) with a mandatory reason — same real core. */
-  refuse: adminProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  refuse: financialProcedure
     .input(
       z.object({
         claimId: z.number().int().positive(),
@@ -582,7 +585,8 @@ export const claimsStaffRouter = router({
    * guard sequence as insuranceWorkflows.settleClaimPayment (:1958-1990):
    * fail-closed staff identity, then the core does everything else.
    */
-  settle: adminProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  settle: financialProcedure
     .input(
       z.object({
         claimId: z.number().int().positive(),
@@ -626,7 +630,8 @@ export const claimsStaffRouter = router({
     }),
 
   /** Real guarded transition to 'escalated' (non-terminal only). */
-  escalate: adminProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  escalate: financialProcedure
     .input(
       z.object({
         claimId: z.number().int().positive(),

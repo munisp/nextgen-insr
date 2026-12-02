@@ -182,6 +182,45 @@ export const ROUTER_OPERATION_MAP: Record<string, FinancialOperation> = {
   "agentLoanFacility.disburse": "transfer",
   "agentLoanFacility.repay": "transfer",
   "agentLoanFacility.applyLoan": "transfer",
+  // 2026-12-02 W20-A: mappings for 9 money-critical routers migrated to
+  // financialProcedure (claimsStaff, commissionCalculator, settlementNettingEngine,
+  // settlementReconciliation, posDispute, memberPayments, commissionClawback,
+  // settlement, partnerNetwork).
+  // Claims staff
+  "claimsStaff.adjudicate": "claim_settle",
+  "claimsStaff.refuse": "claim_settle",
+  "claimsStaff.settle": "claim_settle",
+  "claimsStaff.escalate": "claim_settle",
+  // Commission calculator
+  "commissionCalculator.calculate": "commission_pay",
+  // Settlement netting engine
+  "settlementNettingEngine.createSession": "billing_reconcile",
+  "settlementNettingEngine.settleSession": "billing_reconcile",
+  // Settlement reconciliation
+  "settlementReconciliation.reconcileDate": "billing_reconcile",
+  "settlementReconciliation.resolve": "billing_reconcile",
+  // POS dispute
+  "posDispute.fileDispute": "refund",
+  // Member payments
+  "memberPayments.initiatePremiumPayment": "premium_collect",
+  "memberPayments.verifyPremiumPayment": "premium_collect",
+  // Commission clawback
+  "commissionClawback.approve": "reversal",
+  "commissionClawback.reject": "reversal",
+  "commissionClawback.initiate": "reversal",
+  "commissionClawback.dispute": "reversal",
+  // Settlement
+  "settlement.runNow": "billing_reconcile",
+  "settlement.initiateIlpTransfer": "transfer",
+  // Partner network
+  "partnerNetwork.decideRepairEstimate": "claim_settle",
+  // 2026-12-02 W20-A: bare-path aliases — router-level test callers
+  // (claimsStaffRouter.createCaller) produce unprefixed tRPC paths; in
+  // production the appRouter prefix always matches the dotted keys above.
+  "adjudicate": "claim_settle",
+  "refuse": "claim_settle",
+  "settle": "claim_settle",
+  "escalate": "claim_settle",
 };
 
 // ── Permify Check Helper ───────────────────────────────────────────────────────

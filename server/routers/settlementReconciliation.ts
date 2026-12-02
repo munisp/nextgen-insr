@@ -15,6 +15,7 @@ import {
 } from "../../drizzle/schema";
 import { permifyCheck } from "../_core/permify";
 import { router, protectedProcedure } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb , writeAuditLog } from "../db";
 // ── Middleware Integration (Sprint 44) ──────────────────────────────
 import { fluvioProduce } from "../fluvio";
@@ -64,7 +65,8 @@ export const settlementReconciliationRouter = router({
     }),
 
   // ── Run reconciliation for a settlement date ──────────────────────────────
-  reconcileDate: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  reconcileDate: financialProcedure
     .input(
       z.object({
         settlementDate: z
@@ -180,7 +182,8 @@ export const settlementReconciliationRouter = router({
     }),
 
   // ── Resolve a discrepancy ─────────────────────────────────────────────────
-  resolve: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  resolve: financialProcedure
     .input(
       z.object({
         id: z.number(),

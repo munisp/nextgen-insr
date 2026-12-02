@@ -11,6 +11,7 @@ import { merchantSettlements } from "../../drizzle/schema";
 import { logger } from "../_core/logger";
 import { permifyCheck } from "../_core/permify";
 import { protectedProcedure, router } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import { fluvioProduce } from "../fluvio";
 import { publishEvent, type KafkaTopic } from "../kafkaClient";
@@ -158,7 +159,8 @@ export const settlementNettingEngineRouter = router({
       };
     }),
 
-  createSession: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  createSession: financialProcedure
     .input(
       z.object({
         type: z.string(),
@@ -213,7 +215,8 @@ export const settlementNettingEngineRouter = router({
       };
     }),
 
-  settleSession: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  settleSession: financialProcedure
     .input(z.object({ sessionId: z.string() }))
     .mutation(async ({ input }) => {
       const db = (await getDb())!;
