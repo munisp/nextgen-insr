@@ -1,7 +1,8 @@
 import { Worker } from "@temporalio/worker";
 import { PremiumCollectionWorkflow } from "./workflows/premiumCollection";
 import * as activities from "./activities/autopayActivities";
-import logger from "../_core/logger";
+// 2026-12-02 W13-leg: named import (import/no-named-as-default ratchet).
+import { logger } from "../_core/logger";
 const AUTOPAY_TASK_QUEUE = "autopay-queue";
 export async function startAutopayWorker(): Promise<void> {
   try {
