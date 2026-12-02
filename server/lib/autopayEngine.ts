@@ -226,7 +226,11 @@ async function claimDebitRow(
       .onConflictDoNothing({ target: autopayDebits.premiumId })
       .returning({ id: autopayDebits.id });
     return row ?? null;
-  } catch {
+  } catch (e) {
+    // 2026-12-02 W13-leg: was a silent catch — a failed claim is NOT the same
+    // as "another process claimed it" and must be diagnosable (CI cycle 6:
+    // sweep examined >=1 premium but inserted zero debit rows).
+    logger.error(`[AutopaySweep] claimDebitRow insert failed for premium ${opts.premiumId}: ${String(e)}`);
     return null;
   }
 }
@@ -588,6 +592,8 @@ export async function runAutopaySweep(
 
   // Charge sweep: premiums already due (dueDate <= now).
   const sweepables = await findSweepablePremiums(db, now);
+  // 2026-12-02 W13-leg: visibility — which premiums the sweep considers due.
+  logger.info(`[AutopaySweep] sweepables: ${sweepables.length} premiums [${sweepables.map(x => x.premiumId).join(",")}]`);
   for (const s of sweepables) {
     examined++;
     const amountKobo = Math.round(s.amount * 100);
