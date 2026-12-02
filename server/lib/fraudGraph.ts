@@ -19,16 +19,38 @@
 
 import { TRPCError } from "@trpc/server";
 
-// falkordb npm package — checked registry availability (v7.1.1).
-// 2026-12-02 W17-B: if unavailable in sandbox, the import guard below
-// prevents crash; Docker build installs the pinned version.
-let FalkorDB: any;
+// Minimal ambient type declaration for the optional falkordb driver.
+// Zero runtime effect — purely enables typed dynamic import below.
+declare module "falkordb" {
+  export class FalkorDB {
+    constructor(url: string);
+    static from_url?(url: string): FalkorDB;
+    select_graph(name: string): {
+      query(q: string): Promise<{ result_set: unknown[][] }>;
+    };
+  }
+  export default FalkorDB;
+}
+
+interface FalkorDBClient {
+  select_graph(name: string): FalkorGraph;
+}
+
+interface FalkorGraph {
+  query(q: string): Promise<{ result_set: unknown[][] }>;
+}
+
+let falkorDBCtor:
+  | { new (url: string): FalkorDBClient; from_url?(url: string): FalkorDBClient }
+  | undefined;
 let falkordbAvailable = false;
 try {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const fk = require("falkordb");
-  FalkorDB = fk.FalkorDB ?? fk.default ?? fk;
-  falkordbAvailable = true;
+  const fk = await import("falkordb");
+  const ctor = fk.FalkorDB ?? fk.default;
+  if (typeof ctor === "function") {
+    falkorDBCtor = ctor;
+    falkordbAvailable = true;
+  }
 } catch {
   falkordbAvailable = false;
 }
@@ -85,7 +107,7 @@ function config() {
 }
 
 function ensureClient() {
-  if (!falkordbAvailable) {
+  if (!falkordbAvailable || !falkorDBCtor) {
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",
       message:
@@ -94,7 +116,9 @@ function ensureClient() {
   }
   const { url, graphName } = config();
   try {
-    const db = FalkorDB.from_url ? FalkorDB.from_url(url) : new FalkorDB(url);
+    const db = falkorDBCtor.from_url
+      ? falkorDBCtor.from_url(url)
+      : new falkorDBCtor(url);
     return { db, graphName };
   } catch (err) {
     throw new TRPCError({
