@@ -220,8 +220,9 @@ export async function applyStpDecision(
         eventType: "claim.approved",
         fromStatus: "submitted",
         toStatus: "approved",
+        // 2026-12-02 W15-fix: system actor omits triggeredByRole (not in
+        // insuranceStakeholderRoleEnum); origin recorded in payload.source.
         triggeredBy: null,
-        triggeredByRole: "system_stp",
         payload: {
           source: "stpAutoDecision",
           approvedAmount,
@@ -247,8 +248,8 @@ export async function applyStpDecision(
       eventType: "claim.triaged",
       fromStatus: "submitted",
       toStatus: targetStatus,
+      // 2026-12-02 W15-fix: system actor omits triggeredByRole (see above).
       triggeredBy: null,
-      triggeredByRole: "system_stp",
       payload: {
         source: "stpAutoDecision",
         stpEligible: false,
