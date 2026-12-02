@@ -193,6 +193,11 @@ export const ROUTER_OPERATION_MAP: Record<string, FinancialOperation> = {
   "claimsStaff.refuse": "claim_settle",
   "claimsStaff.settle": "claim_settle",
   "claimsStaff.escalate": "claim_settle",
+  // W26 (2026-12-05): recoveries + reserves are money mutations
+  "claimsStaff.recordRecovery": "claim_settle",
+  "claimsStaff.approveRecovery": "claim_settle",
+  "claimsStaff.setInitialReserve": "claim_settle",
+  "claimsStaff.adjustReserve": "claim_settle",
   // Commission calculator
   "commissionCalculator.calculate": "commission_pay",
   // Settlement netting engine
@@ -223,6 +228,11 @@ export const ROUTER_OPERATION_MAP: Record<string, FinancialOperation> = {
   "refuse": "claim_settle",
   "settle": "claim_settle",
   "escalate": "claim_settle",
+  // W26 (2026-12-05): bare-path aliases for claimsStaff test callers.
+  "recordRecovery": "claim_settle",
+  "approveRecovery": "claim_settle",
+  "setInitialReserve": "claim_settle",
+  "adjustReserve": "claim_settle",
   // W25 (2026-12-04): bare-path aliases for insuranceWorkflows test callers.
   "bindPolicy": "premium_collect",
 };
