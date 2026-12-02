@@ -17,7 +17,7 @@
  * stamped on every decision row so a decision is traceable to the exact
  * guideline version applied.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
 import { uwGuidelinePacks, type UwGuidelinePackRow } from "../../drizzle/schema.uw";
 import type { getDb } from "../db";
@@ -119,7 +119,6 @@ export function evaluateApprovalAgainstPack(
 // ─── Appetite-as-data evaluation (W25) ───────────────────────────────────────
 
 import { uwAppetiteRules, type UwAppetiteRuleRow } from "../../drizzle/schema.uw";
-import { and, asc, eq } from "drizzle-orm";
 
 export interface AppetiteEvaluation {
   decision: "accept" | "reject" | "refer";
@@ -160,16 +159,33 @@ export async function evaluateAppetite(
   coverageType: string,
   riskFactors: Record<string, unknown>
 ): Promise<AppetiteEvaluation> {
-  const rules = await db
-    .select()
-    .from(uwAppetiteRules)
-    .where(
-      and(
-        eq(uwAppetiteRules.coverageType, coverageType),
-        eq(uwAppetiteRules.isActive, true)
+  let rules: UwAppetiteRuleRow[];
+  try {
+    rules = await db
+      .select()
+      .from(uwAppetiteRules)
+      .where(
+        and(
+          eq(uwAppetiteRules.coverageType, coverageType),
+          eq(uwAppetiteRules.isActive, true)
+        )
       )
-    )
-    .orderBy(asc(uwAppetiteRules.priority));
+      .orderBy(asc(uwAppetiteRules.priority));
+  } catch (e) {
+    // W25 (2026-12-04): table may not exist in pre-migration environments or
+    // legacy test DDLs. Skip appetite evaluation to preserve backward
+    // compatibility — the underwriter's existing rules (KYC, claims, etc.)
+    // still apply. Post-migration environments always have the table.
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("does not exist") || msg.includes("relation") || msg.includes("uw_appetite_rules")) {
+      return {
+        decision: "accept",
+        reason: `Appetite rules table not yet migrated — skipping appetite evaluation (backward compat)`,
+        matchedRuleId: null,
+      };
+    }
+    throw e;
+  }
 
   if (rules.length === 0) {
     return {

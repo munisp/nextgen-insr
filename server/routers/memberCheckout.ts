@@ -52,6 +52,8 @@ import { getDb, writeAuditLog } from "../db";
 import { emitFluvioEvent, runUnderwritingCheck } from "../journey-activities";
 import { logger } from "../_core/logger";
 import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
+import { checkPricingGovernance } from "../lib/pricingGovernance";
+import { auditLog } from "../../drizzle/schema";
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -225,6 +227,35 @@ export const memberCheckoutRouter = router({
         throw new TRPCError({
           code: "PRECONDITION_FAILED",
           message: `Quote '${quoteRef}' has no recorded sumInsured/premium — refusing to bind (fail-closed for funds)`,
+        });
+      }
+
+      // ── Pricing governance gate (W25, 2026-12-04) ──────────────────────
+      // Members cannot hold pricing sign-offs. A deviated premium is rejected
+      // outright with a "re-quote" instruction — honest, never silently accepted.
+      const pricingGov = await checkPricingGovernance(d, quote.id, quotePremium, quote.metadata);
+      if (pricingGov.blocked) {
+        await d.insert(auditLog).values({
+          action: "BIND_PRICING_DEVIATION_DENIED",
+          resource: "policy_quote",
+          resourceId: String(quote.id),
+          agentId: ctx.user?.id ?? null,
+          status: "failure",
+          metadata: {
+            quoteRef,
+            quotePremium,
+            referencePremium: pricingGov.referencePremium,
+            deviationPct: pricingGov.deviationPct,
+            reason: pricingGov.reason,
+            channel: "member_checkout",
+          },
+          createdAt: new Date(),
+        });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            `PRICING_GOVERNANCE: ${pricingGov.reason} ` +
+            `Please generate a new quote — members cannot approve premium deviations.`,
         });
       }
 

@@ -39,11 +39,19 @@
  *   5. Stamp duty: premium * 0.005, added on top.
  */
 import { and, asc, eq, gt, isNull, lte, or } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { ratingFactors, ratingTables } from "../../drizzle/schema";
+import { quoteRatingStages, type InsertQuoteRatingStageRow } from "../../drizzle/schema.uw";
 import type { getDb } from "../db";
 
 export type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
+
+type Schema = Record<string, unknown>;
+/** W25 (2026-12-04): generic db-or-tx so persistRatingStages works inside
+ *  transactions (PgTransaction) as well as outside (NodePgDatabase).
+ *  Pattern: server/lib/outboxEmit.ts DbOrTx. */
+export type DbOrTx = Pick<NodePgDatabase<Schema>, "insert">;
 
 /** NAICOM statutory stamp duty levy (0.5%) — a regulatory constant, never a pricing fallback. */
 const STAMP_DUTY_RATE = 0.005;
@@ -370,10 +378,8 @@ export async function resolveRating(
 
 // W25 (2026-12-04): persist the 6 rating stages for a quote. Called by the
 // quote-generating routers inside the same transaction as the quote insert.
-import { quoteRatingStages, type InsertQuoteRatingStageRow } from "../../drizzle/schema.uw";
-
 export async function persistRatingStages(
-  db: DrizzleDb,
+  db: DbOrTx,
   quoteId: number,
   stages: RatingStage[]
 ): Promise<void> {

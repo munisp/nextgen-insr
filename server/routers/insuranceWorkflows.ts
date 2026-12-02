@@ -90,7 +90,7 @@ import { priceViaActuaryIfManaged, actuaryLineForCoverageType } from "../lib/pri
 import { resolveRating, RatingUnavailableError, persistRatingStages } from "../lib/ratingEngine";
 import { assertRolloutGate } from "../lib/productRolloutGate";
 import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
-import { pricingOverrideSignoffs } from "../../drizzle/schema.uw";
+import { checkPricingGovernance } from "../lib/pricingGovernance";
 import { computeUnderwritingRiskScore } from "../lib/riskScoring";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
@@ -324,6 +324,7 @@ export const insuranceWorkflowsRouter = router({
             engine: "actuary",
             productLine: actuaryLineForCoverageType(p.coverageType),
             rateVersion: actuaryPriced.rateVersion,
+            actuaryPremium: actuaryPriced.premiumNaira,
           };
         } else {
           ratingResult = await resolveRating(db, {
@@ -365,10 +366,23 @@ export const insuranceWorkflowsRouter = router({
       // never looked it up — caller-supplied premiums/sums bound ghost policies.
       // W25 (2026-12-04): rating stages persisted in the SAME transaction as
       // the quote insert — never computed-and-discarded.
-      let quoteRow: typeof policyQuotes.$inferSelect;
-      if (ratingResult) {
-        await db.transaction(async (tx) => {
-          const [q] = await tx.insert(policyQuotes).values({
+      const quoteRow: typeof policyQuotes.$inferSelect = ratingResult
+        ? await db.transaction(async (tx) => {
+            const [q] = await tx.insert(policyQuotes).values({
+              customerId: input.customerId,
+              productId: input.productId,
+              productName: p.name ?? null,
+              sumInsured: String(input.coverageAmount),
+              premiumAmount: String(annualPremium),
+              totalPayable: String(annualPremium),
+              status: "pending",
+              validUntil,
+              metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
+            }).returning();
+            await persistRatingStages(tx, q.id, ratingResult!.stages);
+            return q;
+          })
+        : (await db.insert(policyQuotes).values({
             customerId: input.customerId,
             productId: input.productId,
             productName: p.name ?? null,
@@ -378,24 +392,7 @@ export const insuranceWorkflowsRouter = router({
             status: "pending",
             validUntil,
             metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
-          }).returning();
-          quoteRow = q;
-          await persistRatingStages(tx, q.id, ratingResult!.stages);
-        });
-      } else {
-        const [q] = await db.insert(policyQuotes).values({
-          customerId: input.customerId,
-          productId: input.productId,
-          productName: p.name ?? null,
-          sumInsured: String(input.coverageAmount),
-          premiumAmount: String(annualPremium),
-          totalPayable: String(annualPremium),
-          status: "pending",
-          validUntil,
-          metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
-        }).returning();
-        quoteRow = q;
-      }
+          }).returning())[0];
 
       await emitFluvioEvent(db, "policy-events", {
         eventType: "policy.quote_generated",
@@ -495,38 +492,32 @@ export const insuranceWorkflowsRouter = router({
       const bindProductId = quote.productId ?? input.productId;
       const autoBind = await resolveAutoBindAuthority(db, ctx);
 
-      // ── Pricing governance gate ─────────────────────────────────────────
-      const ratingEnginePremium = Number((quote.metadata as Record<string, unknown>)?.pricing?.ratingEnginePremium ?? NaN);
-      if (Number.isFinite(ratingEnginePremium) && Math.abs(quotePremium - ratingEnginePremium) > 0.01) {
-        const [signoff] = await db
-          .select()
-          .from(pricingOverrideSignoffs)
-          .where(eq(pricingOverrideSignoffs.quoteId, quote.id))
-          .limit(1);
-        if (!signoff) {
-          await db.insert(auditLog).values({
-            action: "BIND_PRICING_DEVIATION_DENIED",
-            resource: "policy_quote",
-            resourceId: String(quote.id),
-            agentId: ctx.user?.id ?? null,
-            status: "failure",
-            metadata: {
-              quoteRef: input.quoteRef,
-              quotePremium,
-              ratingEnginePremium,
-              deviationPct: ((quotePremium - ratingEnginePremium) / ratingEnginePremium * 100).toFixed(2),
-              reason: "Premium deviates from rating-engine output and no pricing override sign-off exists",
-            },
-            createdAt: new Date(),
-          });
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message:
-              `PRICING_GOVERNANCE: quote premium ₦${quotePremium.toLocaleString()} deviates from the rating-engine output ` +
-              `(₦${ratingEnginePremium.toLocaleString()}) — a pricing override sign-off is required before bind. ` +
-              `Refer to underwriting for premium approval.`,
-          });
-        }
+      // ── Pricing governance gate (W25, 2026-12-04) ───────────────────────
+      // Fail-closed: actuary-priced quotes compare against actuaryPremium;
+      // rating_tables compare against ratingEnginePremium; anything else
+      // (missing provenance, unknown engine) is treated as a deviation.
+      const pricingGov = await checkPricingGovernance(db, quote.id, quotePremium, quote.metadata);
+      if (pricingGov.blocked) {
+        await db.insert(auditLog).values({
+          action: "BIND_PRICING_DEVIATION_DENIED",
+          resource: "policy_quote",
+          resourceId: String(quote.id),
+          agentId: ctx.user?.id ?? null,
+          status: "failure",
+          metadata: {
+            quoteRef: input.quoteRef,
+            quotePremium,
+            referencePremium: pricingGov.referencePremium,
+            deviationPct: pricingGov.deviationPct,
+            reason: pricingGov.reason,
+          },
+          createdAt: new Date(),
+        });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            `PRICING_GOVERNANCE: ${pricingGov.reason}`,
+        });
       }
 
       // ── Underwriting authority gate ─────────────────────────────────────
