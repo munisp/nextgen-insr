@@ -189,3 +189,89 @@ export const uwCessionQueue = pgTable(
 );
 export type UwCessionQueueRow = typeof uwCessionQueue.$inferSelect;
 export type InsertUwCessionQueueRow = typeof uwCessionQueue.$inferInsert;
+
+// ─── Quote Rating Stages (6-stage rating persistence, W25) ───────────────────
+/**
+ * W25 (2026-12-04): Each of the 6 rating pipeline stages is persisted per
+ * quote — base rate, factor loadings, experience/credibility, expense/profit
+ * load, discounts, final premium. Honest rows: each stage records its inputs
+ * and output so the computation is reproducible from stored data (spec U10).
+ */
+export const quoteRatingStages = pgTable(
+  "quote_rating_stages",
+  {
+    id: serial("id").primaryKey(),
+    quoteId: integer("quote_id").notNull(),
+    stageNumber: integer("stage_number").notNull(), // 1..6
+    stageName: varchar("stage_name", { length: 32 }).notNull(),
+    inputJson: jsonb("input_json").notNull(),
+    outputAmount: numeric("output_amount", { precision: 18, scale: 2 }).notNull(),
+    computedAt: timestamp("computed_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    quoteStageIdx: uniqueIndex("qrs_quote_stage_idx").on(t.quoteId, t.stageNumber),
+    quoteIdx: index("qrs_quote_idx").on(t.quoteId),
+  })
+);
+export type QuoteRatingStageRow = typeof quoteRatingStages.$inferSelect;
+export type InsertQuoteRatingStageRow = typeof quoteRatingStages.$inferInsert;
+
+// ─── Pricing Override Sign-offs (W25 pricing governance) ─────────────────────
+/**
+ * W25 (2026-12-04): When a quote's premium deviates from the rating-engine
+ * output, an underwriter sign-off is required before bind. This table records
+ * who approved the deviation, why, and when — the durable record the bind
+ * gate reads (fail-closed: no row = bind denied for deviated premium).
+ */
+export const pricingOverrideSignoffs = pgTable(
+  "pricing_override_signoffs",
+  {
+    id: serial("id").primaryKey(),
+    quoteId: integer("quote_id").notNull().unique(),
+    ratingEnginePremium: numeric("rating_engine_premium", { precision: 18, scale: 2 }).notNull(),
+    approvedPremium: numeric("approved_premium", { precision: 18, scale: 2 }).notNull(),
+    deviationPct: numeric("deviation_pct", { precision: 7, scale: 2 }).notNull(),
+    reason: text("reason").notNull(),
+    approvedBy: integer("approved_by").notNull(),
+    approvedByTier: varchar("approved_by_tier", { length: 32 }).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    quoteIdx: index("pos_quote_idx").on(t.quoteId),
+    approvedByIdx: index("pos_approved_by_idx").on(t.approvedBy),
+  })
+);
+export type PricingOverrideSignoffRow = typeof pricingOverrideSignoffs.$inferSelect;
+export type InsertPricingOverrideSignoffRow = typeof pricingOverrideSignoffs.$inferInsert;
+
+// ─── UW Appetite Rules (appetite-as-data, W25) ────────────────────────────────
+/**
+ * W25 (2026-12-04): Underwriting appetite rules as data — per-LoB rules that
+ * drive accept/reject/refer decisions. The decision path reads this table;
+ * unknown class = REFER (fail-closed, never auto-accept). Replaces any
+ * hardcoded accept/reject lists in the UW decision path.
+ */
+export const uwAppetiteRules = pgTable(
+  "uw_appetite_rules",
+  {
+    id: serial("id").primaryKey(),
+    coverageType: varchar("coverage_type", { length: 32 }).notNull(),
+    ruleClass: varchar("rule_class", { length: 64 }).notNull(), // e.g. "vehicle_age", "flood_zone"
+    conditionField: varchar("condition_field", { length: 64 }).notNull(), // field name in risk factors
+    conditionOp: varchar("condition_op", { length: 16 }).notNull(), // eq | ne | gt | gte | lt | lte | in
+    conditionValue: text("condition_value").notNull(), // JSON-serialised comparator
+    decision: varchar("decision", { length: 16 }).notNull(), // accept | reject | refer
+    priority: integer("priority").default(100).notNull(), // lower = evaluated first
+    isActive: boolean("is_active").default(true).notNull(),
+    reasonTemplate: text("reason_template"), // human-readable rationale template
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    lobClassIdx: index("uar_lob_class_idx").on(t.coverageType, t.ruleClass),
+    activeIdx: index("uar_active_idx").on(t.coverageType, t.isActive, t.priority),
+  })
+);
+export type UwAppetiteRuleRow = typeof uwAppetiteRules.$inferSelect;
+export type InsertUwAppetiteRuleRow = typeof uwAppetiteRules.$inferInsert;

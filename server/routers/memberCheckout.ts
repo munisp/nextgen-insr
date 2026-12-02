@@ -51,11 +51,12 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { getDb, writeAuditLog } from "../db";
 import { emitFluvioEvent, runUnderwritingCheck } from "../journey-activities";
 import { logger } from "../_core/logger";
+import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
-/** Same ₦50m auto-bind authority cap as bindPolicy/embeddedBind (W5-A). */
-const BIND_AUTO_UW_AUTHORITY_CAP_NGN = 50_000_000;
+// W25 (2026-12-04): flat cap removed — tiered auto-bind authority via
+// resolveAutoBindAuthority (agent/broker/junior ₦250k, senior ₦2m, CUO unlimited).
 
 // Local copy of the member-router convention (memberRenewals.ts:63 et al.):
 // resolve the customers row bound to this session user, if any.
@@ -132,8 +133,10 @@ export const memberCheckoutRouter = router({
       const sumInsured = Number(quote.sumInsured ?? NaN);
       const premium = Number(quote.premiumAmount ?? NaN);
 
+      // W25 (2026-12-04): tiered auto-bind preview replaces flat cap.
+      const autoBind = await resolveAutoBindAuthority(d, ctx);
       let uwPreview: "approved" | "would_refer" | "inline_check" = "inline_check";
-      if (Number.isFinite(sumInsured) && sumInsured > BIND_AUTO_UW_AUTHORITY_CAP_NGN) {
+      if (Number.isFinite(sumInsured) && sumInsured > autoBind.maxSumInsured) {
         const [approved] = await d
           .select({ id: underwritingApplications.id })
           .from(underwritingApplications)
@@ -226,6 +229,7 @@ export const memberCheckoutRouter = router({
       }
 
       // ── W5-A UNDERWRITING GATE (canonical, never bypassed) ─────────────
+      // W25 (2026-12-04): tiered auto-bind authority replaces flat ₦50M cap.
       const bindProductId = quote.productId;
       if (bindProductId == null) {
         throw new TRPCError({
@@ -233,6 +237,7 @@ export const memberCheckoutRouter = router({
           message: `Quote '${quoteRef}' has no product — refusing to bind (fail-closed)`,
         });
       }
+      const autoBind = await resolveAutoBindAuthority(d, ctx);
       const [uwApproval] = await d
         .select({ id: underwritingApplications.id })
         .from(underwritingApplications)
@@ -245,7 +250,7 @@ export const memberCheckoutRouter = router({
         )
         .limit(1);
       if (!uwApproval) {
-        if (quoteSumInsured > BIND_AUTO_UW_AUTHORITY_CAP_NGN) {
+        if (quoteSumInsured > autoBind.maxSumInsured) {
           await d.insert(underwritingApplications).values({
             applicationRef: `UW-REF-CHECKOUT-${quoteRef}`,
             customerId: ctx.user.id,
@@ -254,15 +259,15 @@ export const memberCheckoutRouter = router({
             status: "referred",
             riskCategory: "referred",
             conditions: [
-              `memberCheckout authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()} auto-bind cap — underwriter review required`,
+              `memberCheckout authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${autoBind.maxSumInsured.toLocaleString()} auto-bind limit for ${autoBind.tier} — underwriter review required`,
             ],
             decisionAt: new Date(),
           });
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message:
-              `UNDERWRITING_AUTHORITY: sum insured exceeds the auto-bind authority cap ` +
-              `(₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()}). This application is referred to an underwriter — ` +
+              `UNDERWRITING_AUTHORITY: sum insured exceeds your auto-bind limit ` +
+              `(₦${autoBind.maxSumInsured.toLocaleString()}). This application is referred to an underwriter — ` +
               `your quote stays pending and the referral is visible on your policies page.`,
           });
         }
