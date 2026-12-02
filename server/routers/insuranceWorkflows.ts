@@ -43,6 +43,7 @@ import {
   stakeholderProfiles,
   ifrs17MeasurementGroups,
   insuranceProducts,
+  partnerProducts,
   claimDocuments,
   claimDocumentHashes,
   daprWorkflowState,
@@ -54,6 +55,7 @@ import {
   commissionClawbacks,
 } from "../../drizzle/schema";
 import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
+import { policyCaptures } from "../../drizzle/schema.w14";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { publishInsuranceEvent } from "../daprClient";
@@ -526,6 +528,37 @@ export const insuranceWorkflowsRouter = router({
       // This is the ONLY enforcement point — no parallel path.
       const quoteSumInsuredKobo = nairaToKobo(quoteSumInsured);
       await assertRolloutGate(db, bindProductId, quoteSumInsuredKobo);
+
+      // 2026-12-02 W14: CLAUSE-14 CAPTURE COMPLETENESS BIND BLOCK.
+      // This gate fires ONLY for partner-channel binds. We determine
+      // partner-channel by checking whether the quote's product is listed
+      // in partner_products (the source of truth for partner-distributed
+      // products). Direct binds (product not in partner_products) pass
+      // through with NO capture row required. For partner binds, we look
+      // up the capture record by quote.id (pre-bind capture at point of
+      // sale) and enforce completeness before the policy can be bound.
+      const partnerProductRows = await db
+        .select()
+        .from(partnerProducts)
+        .where(eq(partnerProducts.productId, bindProductId))
+        .limit(1);
+      const isPartnerChannel = partnerProductRows.length > 0;
+
+      if (isPartnerChannel) {
+        const [captureRow] = await db
+          .select()
+          .from(policyCaptures)
+          .where(eq(policyCaptures.quoteId, quote.id))
+          .limit(1);
+        if (!captureRow || !captureRow.captureComplete) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message:
+              "CLAUSE_14_CAPTURE_INCOMPLETE: this partner-channel policy cannot be bound until all Required Capture Fields are captured at the point of sale. " +
+              "Please complete capture via partnerStp.recordCapture and retry.",
+          });
+        }
+      }
 
       // brokerId derives from the caller's OWN active broker record (never
       // caller-supplied); agentId from the quote.
