@@ -1,0 +1,14 @@
+# 2026-12-02 W17-B: GNN Fraud Service dependencies
+# Runtime boundary: torch+torch_geometric are heavy; Docker build installs them.
+# Sandbox verification tests only import light deps (grpcio, numpy, protobuf).
+grpcio>=1.62.0
+grpcio-health-checking>=1.62.0
+grpcio-tools>=1.62.0
+protobuf>=4.25.0
+numpy>=1.26.0
+psycopg2-binary>=2.9.0
+falkordb>=1.0.0
+httpx>=0.27.0
+# Heavy deps — installed in Docker, may fail in sandbox:
+torch>=2.1.0
+torch-geometric>=2.4.0

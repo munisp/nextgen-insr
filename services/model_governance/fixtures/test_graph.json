@@ -1,0 +1,27 @@
+{
+  "nodes": [
+    {"id": "CLM-001", "label": "Claim", "properties": {"amount": "500000", "status": "open"}},
+    {"id": "CLM-002", "label": "Claim", "properties": {"amount": "2000000", "status": "open"}},
+    {"id": "M-001", "label": "Member", "properties": {"name": "Alice"}},
+    {"id": "P-001", "label": "Policy", "properties": {"premium": "50000"}},
+    {"id": "A-001", "label": "Agent", "properties": {"tier": "Gold"}},
+    {"id": "G-001", "label": "Garage", "properties": {"location": "Lagos"}}
+  ],
+  "edges": [
+    {"source_id": "CLM-001", "target_id": "P-001", "relation_type": "CLAIM_ON_POLICY"},
+    {"source_id": "CLM-001", "target_id": "M-001", "relation_type": "FILED_BY"},
+    {"source_id": "CLM-001", "target_id": "A-001", "relation_type": "HANDLED_BY"},
+    {"source_id": "CLM-001", "target_id": "G-001", "relation_type": "REPAIRED_AT"},
+    {"source_id": "CLM-002", "target_id": "P-001", "relation_type": "CLAIM_ON_POLICY"},
+    {"source_id": "CLM-002", "target_id": "M-001", "relation_type": "FILED_BY"},
+    {"source_id": "CLM-002", "target_id": "A-001", "relation_type": "HANDLED_BY"}
+  ],
+  "features": [
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  ]
+}

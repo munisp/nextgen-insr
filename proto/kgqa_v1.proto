@@ -1,0 +1,37 @@
+// kgqa_v1.proto — EPR-KGQA Service Contract
+// Version: 1.0.0
+// 2026-12-02 W17-B: Natural Language → Cypher over insurance knowledge graph.
+
+syntax = "proto3";
+
+package graphintelligence.kgqa.v1;
+
+option go_package = "github.com/munisp/nextgen-insr/proto/kgqav1";
+
+message QueryRequest {
+  string question = 1;
+  string tenant_id = 2;
+  // Optional max results override (default: service-configured cap)
+  int32 max_results = 3;
+}
+
+message QueryResponse {
+  string answer = 1;
+  string cypher_query = 2;
+  int32 row_count = 3;
+  double latency_ms = 4;
+  string model_version = 5;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string ollama_status = 2;
+  string graph_status = 3;
+}
+
+service KGQAService {
+  rpc Query(QueryRequest) returns (QueryResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
