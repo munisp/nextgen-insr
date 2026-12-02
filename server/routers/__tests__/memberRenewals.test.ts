@@ -292,13 +292,19 @@ describe("memberRenewals router (2026-10-01, R3-b5)", () => {
     const r2 = await caller.requestRenewal({ policyId: POLICY_OWN_CUST });
     expect(r2.renewal.status).toBe("pending");
 
-    // Fluvio event rows really written.
+    // 2026-12-03 W21: event durable-write target changed from fluvio_event_log
+    // to the transactional outbox (memberRenewals.ts: requestRenewal now writes
+    // the renewal row + outbox event in ONE db.transaction — the outbox row is
+    // the at-least-once source the relay publishes to 'policy-events').
+    // Same eventType/topic/count assertions, now against the atomic record.
     const { getDb } = await import("../../db");
     const { sql } = await import("drizzle-orm");
     const db = (await getDb())!;
     const ev = await db.execute(
-      sql`SELECT COUNT(*)::int AS n FROM fluvio_event_log
+      sql`SELECT COUNT(*)::int AS n FROM outbox_messages
           WHERE topic = 'policy-events'
+            AND aggregate_type = 'policy'
+            AND status = 'pending'
             AND payload->>'eventType' = 'policy.renewal_requested'`
     );
     expect(Number((ev as any).rows?.[0]?.n ?? (ev as any)[0]?.n)).toBe(2);

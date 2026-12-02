@@ -58,15 +58,6 @@ jobs:
         env:
           POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/insurance_portal_test
 
-      # 2026-12-03 W21: drizzle.config.ts schema glob is ./drizzle/schema.ts only,
-      # so drizzle-kit push never creates outbox_messages (it lives in
-      # drizzle/schema.enhancements.ts). W21 money paths enqueue outbox events
-      # inside the state transaction — apply the real idempotent migration here.
-      - name: Apply W21 outbox migration
-        run: psql "$POSTGRES_URL" -v ON_ERROR_STOP=1 -f drizzle/0119_w21_outbox.sql
-        env:
-          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/insurance_portal_test
-
       - name: Run integration tests
         run: pnpm test:integration
         env:
