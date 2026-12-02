@@ -8093,3 +8093,11 @@ export {
   type PartnerStpLadderRow,
   type InsertPartnerStpLadderRow,
 } from "./schema.w14";
+
+// W16 (2026-12-02): public LLM advisor — leads capture (NDPR-minimal).
+export {
+  leadSourceEnum,
+  leads,
+  type Lead,
+  type InsertLead,
+} from "./schema.w16";

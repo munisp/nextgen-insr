@@ -602,6 +602,8 @@ import { productRolloutRouter } from "./routers/productRollout";
 import { cyberRiskRouter } from "./routers/cyberRisk";
 // 2026-12-02 (W11 lead merge): automatic premium payments (mandates + dunning)
 import { memberAutopayRouter } from "./routers/memberAutopay";
+// 2026-12-02 (W16): public LLM advisor router
+import { publicAdvisorRouter } from "./routers/publicAdvisor";
 // 2026-12-02 W17-A: lakehouse admin router (additive)
 import { lakehouseAdminRouter } from "./routers/lakehouseAdmin";
 // 2026-12-02 W14: spec-alignment core — public dashboard, declinature, clause-14
@@ -1405,6 +1407,9 @@ export const appRouter = router({
   publicDashboard: publicDashboardRouter,
   declinature: declinatureRouter,
   partnerStp: partnerStpRouter,
+  // 2026-12-02 (W16): public LLM advisor — estimate (real ratingEngine),
+  // advise (catalog-grounded LLM, abuse-guarded), captureLead (NDPR-minimal).
+  publicAdvisor: publicAdvisorRouter,
 });
 
 export type AppRouter = typeof appRouter;
