@@ -1,0 +1,102 @@
+// gnn_fraud_v1.proto — Graph Neural Network Fraud Scoring Service
+// Version: 1.0.0
+// 2026-12-02 W17-B: protobuf contract for GNN fraud scoring over insurance
+// claim subgraphs. Never embedded — versioned standalone contract.
+//
+// BI-DIRECTIONAL INTEGRATION:
+//   - GNN→FalkorDB: ScoreRequest/Response carries model_version; server
+//     writes back fraud_score, score_model_version, scored_at as node props.
+//   - FalkorDB→GNN: ExportGraphRequest/Response exports subgraph from
+//     FalkorDB for GNN inference (avoids re-extracting from Postgres).
+
+syntax = "proto3";
+
+package graphintelligence.gnnfraud.v1;
+
+option go_package = "github.com/munisp/nextgen-insr/proto/gnnfraudv1";
+
+// ── Subgraph Export (FalkorDB → GNN) ───────────────────────────────────────
+
+message ExportGraphRequest {
+  // Tenant-scoped graph export. Empty tenant_id rejected.
+  string tenant_id = 1;
+  // Entity references to center the subgraph around (claim IDs, member IDs, etc.)
+  repeated string entity_refs = 2;
+  // Hop radius for neighborhood extraction (default: 2)
+  int32 hop_radius = 3;
+  // Optional node-label filter (e.g. ["Claim", "Policy", "Member"])
+  repeated string node_labels = 4;
+}
+
+message GraphNode {
+  string id = 1;
+  string label = 2;
+  map<string, string> properties = 3;
+}
+
+message GraphEdge {
+  string source_id = 1;
+  string target_id = 2;
+  string relation_type = 3;
+  map<string, string> properties = 4;
+}
+
+message ExportGraphResponse {
+  repeated GraphNode nodes = 1;
+  repeated GraphEdge edges = 2;
+  // Feature matrix shape: [num_nodes, num_features]
+  repeated FloatList node_features = 3;
+  // Edge index shape: [2, num_edges] — COO format
+  repeated IntList edge_index = 4;
+  string model_version_hint = 5;
+}
+
+message FloatList { repeated float values = 1; }
+message IntList { repeated int64 values = 1; }
+
+// ── Fraud Scoring (GNN inference) ──────────────────────────────────────────
+
+message ScoreRequest {
+  // Subgraph to score — can be supplied directly OR fetched via entity_refs
+  ExportGraphResponse subgraph = 1;
+  // If subgraph omitted, GNN service fetches from FalkorDB using these refs
+  repeated string entity_refs = 2;
+  string tenant_id = 3;
+  // Caller-requested model version; empty = use latest
+  string model_version = 4;
+}
+
+message ScoreResponse {
+  // Fraud score [0.0, 1.0]
+  double fraud_score = 1;
+  // Model version that produced the score
+  string model_version = 2;
+  // Timestamp of scoring (ISO-8601)
+  string scored_at = 3;
+  // Per-node attention/score contributions (diagnostic)
+  map<string, double> node_contributions = 4;
+  // Confidence interval [lower, upper]
+  double confidence_lower = 5;
+  double confidence_upper = 6;
+  // Service status
+  string status = 7;
+}
+
+// ── Health ─────────────────────────────────────────────────────────────────
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string model_version = 2;
+  int64 graph_node_count = 3;
+  int64 graph_edge_count = 4;
+}
+
+// ── Service ────────────────────────────────────────────────────────────────
+
+service GNNFraudService {
+  rpc ExportSubgraph(ExportGraphRequest) returns (ExportGraphResponse);
+  rpc Score(ScoreRequest) returns (ScoreResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}

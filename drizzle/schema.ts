@@ -7876,3 +7876,50 @@ export {
   type AutopayDebit,
   type InsertAutopayDebit,
 } from "./schema.w11";
+
+// ─── W17-B Graph Intelligence (2026-12-02) ─────────────────────────────────
+// model_inventory + kgqa_audit — additive only, spec §06 governance.
+
+export const modelInventory = pgTable(
+  "model_inventory",
+  {
+    id: serial("id").primaryKey(),
+    name: varchar("name", { length: 128 }).notNull(),
+    owner: varchar("owner", { length: 128 }).notNull(),
+    purpose: text("purpose").notNull(),
+    version: varchar("version", { length: 64 }).notNull(),
+    validationReportRef: varchar("validation_report_ref", { length: 512 }),
+    validatedByIndependent: boolean("validated_by_independent").notNull().default(false),
+    approvedAt: timestamp("approved_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    nameVerUniq: uniqueIndex("model_inventory_name_version_uidx").on(t.name, t.version),
+    nameIdx: index("model_inventory_name_idx").on(t.name),
+    approvedIdx: index("model_inventory_approved_idx").on(t.approvedAt),
+  })
+);
+export type ModelInventoryRow = typeof modelInventory.$inferSelect;
+export type InsertModelInventoryRow = typeof modelInventory.$inferInsert;
+
+export const kgqaAudit = pgTable(
+  "kgqa_audit",
+  {
+    id: serial("id").primaryKey(),
+    question: text("question").notNull(),
+    generatedCypher: text("generated_cypher"),
+    rowCount: integer("row_count"),
+    latencyMs: numeric("latency_ms"),
+    modelVersion: text("model_version"),
+    tenantId: text("tenant_id"),
+    error: text("error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    tenantCreatedIdx: index("kgqa_audit_tenant_created_idx").on(t.tenantId, t.createdAt),
+    createdIdx: index("kgqa_audit_created_idx").on(t.createdAt),
+  })
+);
+export type KgqaAuditRow = typeof kgqaAudit.$inferSelect;
+export type InsertKgqaAuditRow = typeof kgqaAudit.$inferInsert;

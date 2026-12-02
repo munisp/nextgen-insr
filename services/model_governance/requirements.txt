@@ -1,0 +1,10 @@
+# 2026-12-02 W17-B: Model Governance harness dependencies
+# Runtime boundary: adversarial-robustness-toolbox + torch are heavy.
+# Docker build installs them; sandbox tests verify structure + light deps.
+numpy>=1.26.0
+psycopg2-binary>=2.9.0
+httpx>=0.27.0
+# Heavy deps — installed in Docker:
+# torch>=2.1.0
+# adversarial-robustness-toolbox>=1.18.0
+# pillow>=10.0.0

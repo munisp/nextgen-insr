@@ -24,6 +24,8 @@ volumes:
   ai_ml_logs:
   # 2026-11-30 (W2-D): neo4j fraud-ring graph store.
   neo4j_data:
+  # 2026-12-02 W17-B: FalkorDB graph data (primary graph store).
+  falkordb_data:
 
 services:
 
@@ -728,6 +730,94 @@ services:
     networks:
       - insureportal
 
+  # ── GNN Fraud Scoring (Python gRPC) ───────────────────────────────────────
+  # 2026-12-02 W17-B: GraphSAGE fraud scorer over insurance KG subgraphs.
+  # BI-DIRECTIONAL: scores write back to FalkorDB; subgraphs exported from FalkorDB.
+  gnn-fraud:
+    build:
+      context: .
+      dockerfile: services/gnn_fraud/Dockerfile
+    container_name: insureportal-gnn-fraud
+    restart: unless-stopped
+    environment:
+      PORT: "8200"
+      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_dev}@postgres:5432/insureportal
+      FALKORDB_URL: redis://falkordb:6379
+      FALKORDB_GRAPH: ${FALKORDB_GRAPH:-fraud_graph}
+      MODEL_ARTIFACTS_DIR: /app/models
+      # GRAPH_STORE_TYPE: falkordb (default) or neo4j when profile active
+    depends_on:
+      postgres:
+        condition: service_healthy
+      falkordb:
+        condition: service_healthy
+    ports:
+      - "8200:8200"
+    networks:
+      - insureportal
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8200/health', timeout=4).status==200 else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── EPR-KGQA (Python gRPC) ────────────────────────────────────────────────
+  # 2026-12-02 W17-B: NL→Cypher over insurance KG. READ-ONLY enforcement.
+  kgqa:
+    build:
+      context: .
+      dockerfile: services/kgqa/Dockerfile
+    container_name: insureportal-kgqa
+    restart: unless-stopped
+    environment:
+      PORT: "8201"
+      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_dev}@postgres:5432/insureportal
+      FALKORDB_URL: redis://falkordb:6379
+      FALKORDB_GRAPH: ${FALKORDB_GRAPH:-fraud_graph}
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.2:3b}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      falkordb:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    ports:
+      - "8201:8201"
+    networks:
+      - insureportal
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8201/health', timeout=4).status==200 else 1)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Model Governance / ART Harness (Python) ───────────────────────────────
+  # 2026-12-02 W17-B: adversarial evaluation producing signed validation reports.
+  # Run on-demand (not a long-lived service by default); exposed as sidecar.
+  model-governance:
+    build:
+      context: .
+      dockerfile: services/model_governance/Dockerfile
+    container_name: insureportal-model-governance
+    restart: "no"
+    profiles: ["model-governance"]
+    environment:
+      PORT: "8202"
+      DATABASE_URL: postgresql://insureportal:${POSTGRES_PASSWORD:-insureportal_dev}@postgres:5432/insureportal
+      MODEL_VALIDATION_REPORTS_DIR: /app/reports
+      MODEL_GOVERNANCE_HMAC_KEY: ${MODEL_GOVERNANCE_HMAC_KEY:-}
+    volumes:
+      - ./services/model_governance/reports:/app/reports
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - insureportal
+
   # ══════════════════════════════════════════════════════════════════════════
   # Innovation journey services (J21–J28) — these DNS names + ports are the
   # exact defaults resolved by server/routers/innovationRouters.ts (SVC map).
@@ -983,6 +1073,12 @@ services:
       # lakehouse-mojaloop sidecar (docker-compose.sprint42.yml), NOT MinIO's
       # S3 endpoint. Bring the stack up with -f docker-compose.sprint42.yml.
       LAKEHOUSE_URL: http://lakehouse-mojaloop:8090
+      # 2026-12-02 W17-B: Graph Intelligence wave wiring
+      FALKORDB_URL: redis://falkordb:6379
+      FALKORDB_GRAPH: ${FALKORDB_GRAPH:-fraud_graph}
+      GNN_FRAUD_SERVICE_URL: http://gnn-fraud:8200
+      GNN_FRAUD_TIMEOUT_MS: "600"
+      KGQA_SERVICE_URL: http://kgqa:8201
     depends_on:
       postgres:
         condition: service_healthy
@@ -1164,11 +1260,35 @@ services:
       timeout: 5s
       retries: 5
 
-  # 2026-11-30 (W2-D, ml-audit follow-up): REAL Neo4j for fraud-ring graph
-  # analysis (fraud_graph/graph_sync.py — analysis sidecar, NOT a scoring
-  # path). Memory bounded for the dev box; the same service shape ships in
-  # k8s/base/services/ai-ml-platform.yaml.
+  # ── FalkorDB (Primary Graph Store) ────────────────────────────────────────
+  # 2026-12-02 W17-B: FalkorDB primary graph store for insurance fraud KG.
+  # RedisGraph-based; cheaper ops than Neo4j. BI-DIRECTIONAL with GNN service.
+  falkordb:
+    image: falkordb/falkordb:latest
+    container_name: insureportal-falkordb
+    restart: unless-stopped
+    environment:
+      # FalkorDB uses Redis protocol; no auth by default in dev
+      FALKORDB_GRAPH_NAME: ${FALKORDB_GRAPH:-fraud_graph}
+    volumes:
+      - falkordb_data:/data
+    ports:
+      - "6378:6379"
+    networks:
+      - insureportal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # ── Neo4j (Honest Deferral Profile) ───────────────────────────────────────
+  # 2026-12-02 W17-B: Neo4j activates when FRAUD_INVESTIGATION_TEAM_SIZE > 2
+  # (dedicated analysts need GDS/Bloom). FalkorDB primary for ops cost.
+  # Mirror of spec's Sedona deferral style.
   neo4j:
+    profiles: ["neo4j-gds"]
     image: neo4j:5-community
     container_name: insureportal-neo4j
     restart: unless-stopped
