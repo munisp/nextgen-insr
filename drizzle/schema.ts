@@ -32,7 +32,7 @@ import {
   bigint,
   bigserial,
   boolean,
-  customType,
+  real,
   date,
   index,
   integer,
@@ -8017,18 +8017,15 @@ export const lakehouseSyncStaging = pgTable(
 export type LakehouseSyncStagingRow = typeof lakehouseSyncStaging.$inferSelect;
 export type InsertLakehouseSyncStagingRow = typeof lakehouseSyncStaging.$inferInsert;
 
-// 2026-12-02 W17-A: custom vector column type for doc_embeddings.
-// The SQL migration (drizzle/0116_w17a_lakehouse.sql) creates the column as
-// vector(384) when pgvector is present, or REAL[] when absent.  This custom
-// type emits REAL[] in the Drizzle layer; the pgvector path is handled by
-// the raw SQL migration.  The Python pipeline always reads/writes embeddings
-// as a flat list of floats, so the runtime shape is identical.
-const realArray = customType<{ data: number[]; driverData: number[] }>({
-  dataType() {
-    return "REAL[]";
-  },
-});
-
+// 2026-12-02 W17-A (lead compose fix, CI E2E seed evidence): doc_embeddings.embedding
+// uses drizzle's NATIVE real[] array — the repo's first customType attempt
+// (dataType "REAL[]") broke `drizzle-kit push` (0.31.10 quotes custom type
+// names → Postgres "type REAL[] does not exist", seed abort). The SQL migration
+// (drizzle/0116_w17a_lakehouse.sql) creates the column as vector(384) when
+// pgvector is present (production similarity path, raw SQL only), or REAL[]
+// when absent — matching this declaration. The Python pipeline reads/writes
+// embeddings as flat float lists in both paths; TS code must treat this column
+// as an opaque number[] and run similarity via raw SQL, never drizzle operators.
 export const docEmbeddings = pgTable(
   "doc_embeddings",
   {
@@ -8037,7 +8034,7 @@ export const docEmbeddings = pgTable(
     sourceId: integer("source_id").notNull(),
     chunkIndex: integer("chunk_index").notNull().default(0),
     chunkText: text("chunk_text").notNull(),
-    embedding: realArray("embedding").notNull(),
+    embedding: real("embedding").array().notNull(),
     modelName: varchar("model_name", { length: 64 }).notNull().default("sentence-transformers/all-MiniLM-L6-v2"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
