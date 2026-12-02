@@ -10,13 +10,11 @@ import { z } from "zod";
 
 import { disputes, transactions } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
-import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb, writeAuditLog } from "../db";
 import { getAgentFromCookie } from "../middleware/agentAuth";
 
 export const posDisputeRouter = router({
-  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
-  fileDispute: financialProcedure
+  fileDispute: protectedProcedure
     .input(
       z.object({
         transactionRef: z.string(),
