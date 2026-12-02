@@ -12,6 +12,7 @@ import {
 } from "../../drizzle/schema";
 import logger from "../_core/logger";
 import { protectedProcedure, router } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import { nairaToKobo } from "../lib/moneyKobo";
 import {
@@ -55,7 +56,8 @@ export const commissionClawbackRouter = router({
       return { items, total: Number(total ?? 0), page: input.page, limit: input.limit };
     }),
 
-  approve: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  approve: financialProcedure
     .input(z.object({ id: z.number(), note: z.string().optional() }))
     .mutation(async ({ input }) => {
       const db = await getDb();
@@ -118,7 +120,8 @@ export const commissionClawbackRouter = router({
       return { success: true, id: row.id, status: "applied" as const };
     }),
 
-  reject: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  reject: financialProcedure
     .input(z.object({ id: z.number(), reason: z.string().optional() }))
     .mutation(async ({ input }) => {
       const db = await getDb();
@@ -182,7 +185,8 @@ export const commissionClawbackRouter = router({
     };
   }),
 
-  initiate: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  initiate: financialProcedure
     .input(
       z.object({
         agentId: z.number(),
@@ -249,7 +253,8 @@ export const commissionClawbackRouter = router({
       return { success: true, id: clawback.id, message: "Clawback initiated" };
     }),
 
-  dispute: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  dispute: financialProcedure
     .input(z.object({ id: z.number(), reason: z.string() }))
     .mutation(async ({ input, ctx }) => {
       try {

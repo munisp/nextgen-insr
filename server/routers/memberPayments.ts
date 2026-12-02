@@ -82,6 +82,7 @@ import {
   type VerifyResult,
 } from "../lib/premiumPaymentGateway";
 import { protectedProcedure, router } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import type { DrizzleDb } from "../lib/memberGuards";
 
@@ -332,7 +333,8 @@ export const memberPaymentsRouter = router({  /**
    *   Unconfigured → PRECONDITION_FAILED (503-style honest error), the
    *   reservation is released and NOTHING is written.
    */
-  initiatePremiumPayment: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  initiatePremiumPayment: financialProcedure
     .input(
       z.object({
         policyId: z.number().int().positive(),
@@ -566,7 +568,8 @@ export const memberPaymentsRouter = router({  /**
    * an already-credited reference returns the existing result and NEVER
    * credits twice (conditional pending→success UPDATE is the claim).
    */
-  verifyPremiumPayment: protectedProcedure
+  // 2026-12-02 W20-A: fail-closed RBAC — money path moved to financialProcedure.
+  verifyPremiumPayment: financialProcedure
     .input(z.object({ reference: z.string().min(8).max(128) }))
     .mutation(async ({ input, ctx }) => {
       const d = await db();

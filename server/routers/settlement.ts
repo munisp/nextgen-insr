@@ -25,6 +25,7 @@ import { ENV } from "../_core/env";
 import logger from "../_core/logger";
 import { settlementPlatform } from "../_core/platformClient.js";
 import { router, protectedProcedure } from "../_core/trpc";
+import { financialProcedure } from "../_core/permifyMiddleware";
 import { getDb } from "../db";
 import { getAgentFromCookie } from "../middleware/agentAuth";
 import {
@@ -62,6 +63,26 @@ const agentAdminProcedure = protectedProcedure.use(async ({ ctx, next }) => {
   return next({ ctx: { ...ctx, agent } });
 });
 
+// 2026-12-02 W20-A: agentFinancialProcedure = financialProcedure + agent cookie
+// check. Preserves the existing agent-auth contract while adding Permify RBAC
+// (fail-closed) for money-moving settlement mutations.
+const agentFinancialProcedure = financialProcedure.use(async ({ ctx, next }) => {
+  const agent = await getAgentFromCookie(ctx.req);
+  if (!agent) {
+    throw new TRPCError({
+      code: "UNAUTHORIZED",
+      message: "Agent session required",
+    });
+  }
+  if (agent.role !== "admin") {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Admin access required",
+    });
+  }
+  return next({ ctx: { ...ctx, agent } });
+});
+
 export const settlementRouter = router({
   /**
    * Manually trigger the settlement run.
@@ -70,7 +91,8 @@ export const settlementRouter = router({
    * [TigerBeetle] Records settlement transfers via Go sidecar.
    * [Fluvio] Streams settlement events via Rust sidecar.
    */
-  runNow: agentAdminProcedure.mutation(async ({ ctx }) => {
+  // 2026-12-02 W20-A: settlement run triggers funds movement — money path, fail-closed RBAC.
+  runNow: agentFinancialProcedure.mutation(async ({ ctx }) => {
     try {
       const batchId = `SETTLE-${crypto.randomUUID().toUpperCase()}`;
 
@@ -337,7 +359,8 @@ export const settlementRouter = router({
   }),
 
   /** [Mojaloop] Initiate ILP settlement transfer for interbank */
-  initiateIlpTransfer: agentAdminProcedure
+  // 2026-12-02 W20-A: ILP interbank transfer — money path, fail-closed RBAC.
+  initiateIlpTransfer: agentFinancialProcedure
     .input(
       z.object({
         batchId: z.string(),
