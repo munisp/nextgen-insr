@@ -230,7 +230,7 @@ async function claimDebitRow(
     // 2026-12-02 W13-leg: was a silent catch — a failed claim is NOT the same
     // as "another process claimed it" and must be diagnosable (CI cycle 6:
     // sweep examined >=1 premium but inserted zero debit rows).
-    logger.error(`[AutopaySweep] claimDebitRow insert failed for premium ${opts.premiumId}: ${String(e)}`);
+    logger.error(`[AutopaySweep] claimDebitRow insert failed for premium ${opts.premiumId}: ${String(e)} | cause: ${String((e as { cause?: unknown })?.cause)}`);
     return null;
   }
 }
