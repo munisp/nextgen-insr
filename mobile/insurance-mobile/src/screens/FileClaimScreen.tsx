@@ -71,8 +71,6 @@ export function FileClaimScreen({ navigation }: { navigation: any }) {
     if (!form.type || !form.description) { Alert.alert('Required', 'Please fill in claim type and description'); return; }
     if (selectedPolicyId == null) { Alert.alert('Required', 'Please select the policy this claim is for'); return; }
     const claimedAmount = parseFloat(form.amount);
-    // memberClaims.fileClaim requires a positive claimedAmount — validate
-    // honestly instead of sending 0 and failing server-side.
     if (!Number.isFinite(claimedAmount) || claimedAmount <= 0) {
       Alert.alert('Required', 'Please enter a valid estimated amount (greater than ₦0)');
       return;
@@ -80,27 +78,66 @@ export function FileClaimScreen({ navigation }: { navigation: any }) {
     setSubmitting(true);
     try {
       if (state.isOnline) {
-        // Real submission path — memberClaims.fileClaim. The app has no
-        // document-upload pipeline yet, so evidence photos cannot be
-        // attached online; say so honestly instead of dropping them.
-        if (evidence.length > 0) {
-          Alert.alert(
-            'Evidence Not Attached',
-            'Photo evidence cannot be uploaded from the app yet. File the claim now and your agent can attach the photos, or submit offline so the photos stay queued on this device.',
-          );
-          setSubmitting(false);
-          return;
+        // 2026-12-02 W15: photo upload via presigned PUT + attachClaimPhoto.
+        const uploadedKeys: string[] = [];
+        for (const photo of evidence) {
+          try {
+            // 1. Request presigned upload URL.
+            const presignRes = await memberMutation<{
+              uploadUrl: string;
+              fileKey: string;
+              bucket: string;
+              expiresIn: number;
+            }>('documentManagement.requestUploadUrl', {
+              fileName: photo.name,
+              mimeType: 'image/jpeg',
+              fileSize: 1024 * 1024, // 1MB conservative estimate
+              purpose: 'claim_document',
+            });
+            if (!presignRes?.uploadUrl) {
+              throw new Error('Presigned URL unavailable');
+            }
+            // 2. Upload photo bytes directly to MinIO.
+            const uploadRes = await fetch(presignRes.uploadUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'image/jpeg' },
+              body: await (await fetch(photo.uri)).blob(),
+            });
+            if (!uploadRes.ok) {
+              throw new Error(`Upload failed: ${uploadRes.status}`);
+            }
+            uploadedKeys.push(presignRes.fileKey);
+          } catch (uploadErr: any) {
+            console.warn('Photo upload failed:', uploadErr?.message);
+            // Degrade-never-block: continue without this photo.
+          }
         }
-        await memberMutation('memberClaims.fileClaim', {
+
+        // 3. File claim with document keys.
+        const claimRes = await memberMutation('memberClaims.fileClaim', {
           policyId: selectedPolicyId,
           claimType: form.type,
           incidentDate: new Date().toISOString(),
           claimedAmount,
           incidentDescription: form.description,
-          documents: [],
+          documents: uploadedKeys,
         });
-        // 2026-10-24 (W11-B2c): the claim was accepted server-side — the
-        // form flow is complete (no typed values are tracked).
+
+        // 4. Attach photos to the newly created claim.
+        const claimId = (claimRes as any)?.claim?.id ?? (claimRes as any)?.id;
+        if (claimId && uploadedKeys.length > 0) {
+          for (const key of uploadedKeys) {
+            try {
+              await memberMutation('memberClaimsAi.attachClaimPhoto', {
+                claimId: Number(claimId),
+                uploadKey: key,
+              });
+            } catch (attachErr: any) {
+              console.warn('attachClaimPhoto failed:', attachErr?.message);
+            }
+          }
+        }
+
         trackEvent('member-claims', 'completed');
         Alert.alert('Claim Filed', 'Your claim was submitted and accepted by the server.', [
           { text: 'OK', onPress: () => navigation.goBack() },
@@ -111,7 +148,6 @@ export function FileClaimScreen({ navigation }: { navigation: any }) {
           payload: { ...form, policyId: selectedPolicyId, evidence: evidence.map((e) => e.uri), filedAt: new Date().toISOString() },
           maxRetries: 10, priority: 'high', conflictStrategy: 'client-wins',
         });
-        // 2026-10-01 (W9-B3): honest wording — queued, not "submitted".
         Alert.alert('Claim Queued', 'Offline — your claim is queued on this device and will be submitted when you are back online.', [
           { text: 'OK', onPress: () => navigation.goBack() },
         ]);

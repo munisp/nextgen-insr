@@ -95,6 +95,9 @@ import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
 import { getTemporalClient } from "../temporal";
 import { flagRefundLoopIfAbusive } from "../lib/refundLoopDetection";
+// 2026-12-02 W15: intake-time AI wiring + STP auto-decision.
+import { runClaimIntakeAi } from "../lib/claimIntakeAi";
+import { applyStpDecision } from "../lib/stpAutoDecision";
 
 // ─── Claim state-machine guards (F11-1/F11-3, DD-TSSTATE) ────────────────────
 /**
@@ -970,6 +973,19 @@ export const insuranceWorkflowsRouter = router({
 
       await emitFluvioEvent(db, "claims-events", { eventType: "claim.submitted", claimId: claim.id, claimNumber });
       await emitAuditLog(db, "CLAIM_FILED", "claim", claim.id, ctx.user?.id, { claimNumber });
+
+      // 2026-12-02 W15: fire-and-flag intake AI + STP (non-blocking).
+      // AI down -> human queue + flag, filing still succeeds (spec principle 5).
+      void (async () => {
+        try {
+          await runClaimIntakeAi(db, claim.id);
+          await applyStpDecision(db, claim.id);
+        } catch (err) {
+          // Intentionally silent: filing succeeded; any AI/STP failure is
+          // logged in claim metadata or workflow events, never thrown.
+          console.error(`[claimIntakeAi] fire-and-flag failed for claim ${claim.id}:`, err);
+        }
+      })();
 
       return { claim, claimNumber };
     }),

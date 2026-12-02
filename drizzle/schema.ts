@@ -4979,6 +4979,8 @@ export const claims = pgTable(
     fraudScore: numeric("fraudScore", { precision: 5, scale: 4 }),
     documents: json("documents").$type<string[]>(),
     metadata: json("metadata"),
+    // 2026-12-02 W15: dedup key for idempotent WhatsApp FNOL.
+    dedupKey: varchar("dedupKey", { length: 64 }).unique(),
     tenantId: integer("tenantId"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),

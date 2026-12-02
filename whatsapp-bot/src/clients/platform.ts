@@ -218,6 +218,27 @@ export class PlatformClient extends CorePlatformClient {
     }
     return result;
   }
+
+  // 2026-12-02 W15: WhatsApp FNOL via phone-scoped channelFileClaim.
+  async channelFileClaim(params: {
+    phone: string;
+    policyNumber: string;
+    claimType: string;
+    incidentDescription: string;
+    claimedAmount: number;
+    photos?: string[];
+  }): Promise<{ claimId: number; claimNumber: string; status: string }> {
+    const result = await this.mutate<{ claimId: number; claimNumber: string; status: string }>(
+      "memberChannel.channelFileClaim",
+      params
+    );
+    if (!result || typeof result.claimId !== "number") {
+      throw new PlatformUnavailableError(
+        "platform channelFileClaim returned an unexpected shape"
+      );
+    }
+    return result;
+  }
 }
 
 // 2026-12-01 (W8-A item 3): response shapes for the memberChannel surface.

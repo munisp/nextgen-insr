@@ -582,6 +582,8 @@ import { whiteLabelOnboardingRouter } from "./routers/whiteLabelOnboarding";
 // (WhatsApp/USSD deep-link surface) routers. Lead-applied registration.
 import { memberCheckoutRouter } from "./routers/memberCheckout";
 import { memberChannelRouter } from "./routers/memberChannel";
+// 2026-12-02 W15: claims AI wiring (photo attach + intake AI + STP).
+import { memberClaimsAiRouter } from "./routers/memberClaimsAi";
 // 2026-12-01 (W8-B): claims staff workbench + USSD channel routers.
 // Lead-applied registration.
 import { claimsStaffRouter } from "./routers/claimsStaff";
@@ -1289,6 +1291,7 @@ export const appRouter = router({
   memberPolicies: memberPoliciesRouter,
   memberTelematics: memberTelematicsRouter, // 2026-12-02 W9-C lead merge
   memberClaims: memberClaimsRouter,
+  memberClaimsAi: memberClaimsAiRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,
   memberReferrals: memberReferralsRouter,

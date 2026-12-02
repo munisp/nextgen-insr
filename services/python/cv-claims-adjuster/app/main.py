@@ -202,3 +202,110 @@ def get_recommendation(severity: str, total_cost: float) -> str:
     elif total_cost < 100000:
         return "auto_approve"
     return "standard_review"
+
+
+# ─── 2026-12-02 W15: perceptual hash duplicate-image detection ──────────────
+# Real PIL + imagehash code. Requires `imagehash` package (added to pyproject).
+
+import base64
+import io
+from typing import Optional
+
+try:
+    import imagehash
+    from PIL import Image
+    _PHASH_AVAILABLE = True
+except ImportError:
+    _PHASH_AVAILABLE = False
+
+
+# In-memory store for phash lookups (production: PostgreSQL or Redis).
+# Key: phash string; Value: list of {claim_id, doc_id}.
+_phash_store: dict[str, list[dict]] = {}
+
+
+class PhashCheckRequest(BaseModel):
+    image_url: Optional[str] = None
+    image_base64: Optional[str] = None
+
+
+class PhashCheckResponse(BaseModel):
+    phash: str
+    matches: list[dict]
+
+
+def _compute_phash(image_bytes: bytes) -> str:
+    """Compute dHash (difference hash) of image bytes."""
+    img = Image.open(io.BytesIO(image_bytes))
+    # Convert to grayscale and resize for consistency
+    img = img.convert("L")
+    h = imagehash.dhash(img)
+    return str(h)
+
+
+def _hamming_distance(a: str, b: str) -> int:
+    """Hamming distance between two hex hash strings."""
+    if len(a) != len(b):
+        return 64
+    return sum(c1 != c2 for c1, c2 in zip(a, b))
+
+
+@app.post("/api/v1/cv/phash/check", response_model=PhashCheckResponse)
+async def phash_check(request: PhashCheckRequest):
+    """Compute perceptual hash of a claim photo and check for prior duplicates."""
+    if not _PHASH_AVAILABLE:
+        raise HTTPException(status_code=503, detail="phash engine not available (imagehash not installed)")
+
+    image_bytes: bytes = b""
+    if request.image_base64:
+        image_bytes = base64.b64decode(request.image_base64)
+    elif request.image_url:
+        # Download from URL (MinIO/S3 public URL).
+        import urllib.request
+        try:
+            with urllib.request.urlopen(request.image_url, timeout=10) as resp:
+                image_bytes = resp.read()
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to download image: {e}")
+    else:
+        raise HTTPException(status_code=400, detail="image_url or image_base64 required")
+
+    phash = _compute_phash(image_bytes)
+
+    # Check for near-duplicates (Hamming distance <= 5).
+    matches: list[dict] = []
+    for stored_hash, entries in _phash_store.items():
+        dist = _hamming_distance(phash, stored_hash)
+        if dist <= 5:
+            for entry in entries:
+                matches.append({
+                    "claimId": entry["claim_id"],
+                    "docId": entry["doc_id"],
+                    "hammingDistance": dist,
+                })
+
+    return PhashCheckResponse(phash=phash, matches=matches)
+
+
+@app.post("/api/v1/cv/phash/register")
+async def phash_register(claim_id: int, doc_id: int, request: PhashCheckRequest):
+    """Register a phash for a claim document after it is stored."""
+    if not _PHASH_AVAILABLE:
+        raise HTTPException(status_code=503, detail="phash engine not available")
+
+    image_bytes: bytes = b""
+    if request.image_base64:
+        image_bytes = base64.b64decode(request.image_base64)
+    elif request.image_url:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(request.image_url, timeout=10) as resp:
+                image_bytes = resp.read()
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to download image: {e}")
+    else:
+        raise HTTPException(status_code=400, detail="image_url or image_base64 required")
+
+    phash = _compute_phash(image_bytes)
+    _phash_store.setdefault(phash, []).append({"claim_id": claim_id, "doc_id": doc_id})
+    return {"phash": phash, "registered": True}

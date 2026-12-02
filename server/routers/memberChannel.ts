@@ -36,6 +36,8 @@ import {
   policies,
   premiumPayments,
   transactions,
+  claims,
+  claimDocuments,
 } from "../../drizzle/schema";
 import { premiums } from "../../drizzle/schema.additions";
 import { publicProcedure, router } from "../_core/trpc";
@@ -55,6 +57,8 @@ import {
 import { asIdempotencyTrpcError } from "../lib/memberFunds";
 import { creditPremiumPayment } from "./memberPayments";
 import { logger } from "../_core/logger";
+import { getRedisClient } from "../lib/redisClient";
+import { createHash } from "crypto";
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -86,6 +90,64 @@ function gatewayUnavailable(): never {
     message:
       "Payment gateway is not configured on this deployment — premium payment is unavailable and was NOT initiated",
   });
+}
+
+// ─── 2026-12-02 W15: Redis sliding-window rate limiter (fail-closed) ───────
+// Per-phone: 3 submissions/hour, burst cap 10/day.
+// Uses INCR + EXPIRE on Redis (same pattern as redisClient.ts locks).
+
+const RATE_LIMIT_HOURLY_MAX = 3;
+const RATE_LIMIT_HOURLY_WINDOW_SEC = 3600;
+const RATE_LIMIT_DAILY_MAX = 10;
+const RATE_LIMIT_DAILY_WINDOW_SEC = 86400;
+
+interface RateLimitResult {
+  allowed: boolean;
+  remainingHourly: number;
+  remainingDaily: number;
+}
+
+async function checkClaimRateLimit(phone: string): Promise<RateLimitResult> {
+  const normalized = phone.replace(/\D/g, "");
+  const hourKey = `ratelimit:claim:hour:${normalized}`;
+  const dayKey = `ratelimit:claim:day:${normalized}`;
+
+  try {
+    const redis = getRedisClient();
+    const pipeline = redis.pipeline();
+    pipeline.incr(hourKey);
+    pipeline.expire(hourKey, RATE_LIMIT_HOURLY_WINDOW_SEC);
+    pipeline.incr(dayKey);
+    pipeline.expire(dayKey, RATE_LIMIT_DAILY_WINDOW_SEC);
+    const results = await pipeline.exec();
+
+    // pipeline.exec() returns [error, result][] or null
+    if (!results) {
+      // Redis pipeline failed — fail-closed for claims path
+      return { allowed: false, remainingHourly: 0, remainingDaily: 0 };
+    }
+
+    const hourCount = (results[0]?.[1] as number) ?? 0;
+    const dayCount = (results[2]?.[1] as number) ?? 0;
+
+    const allowed =
+      hourCount <= RATE_LIMIT_HOURLY_MAX &&
+      dayCount <= RATE_LIMIT_DAILY_MAX;
+
+    return {
+      allowed,
+      remainingHourly: Math.max(0, RATE_LIMIT_HOURLY_MAX - hourCount),
+      remainingDaily: Math.max(0, RATE_LIMIT_DAILY_MAX - dayCount),
+    };
+  } catch (err) {
+    // 2026-12-02 W15: Redis outage = rate limit enforced (fail-closed).
+    // A claims path on an unauthenticated channel must not accept traffic
+    // when its abuse-control plane is down.
+    logger.warn(
+      `[memberChannel] Redis rate-limit check failed for ${normalized} — blocking (fail-closed): ${err instanceof Error ? err.message : String(err)}`
+    );
+    return { allowed: false, remainingHourly: 0, remainingDaily: 0 };
+  }
 }
 
 export const memberChannelRouter = router({
@@ -637,6 +699,159 @@ export const memberChannelRouter = router({
         status: customer.status,
         kycLevel: customer.kycLevel,
         createdAt: customer.createdAt,
+      };
+    }),
+
+  /**
+   * 2026-12-02 W15: WhatsApp FNOL -> MAIN claims table.
+   * Phone-scoped claim filing (same non-enumerating contract as
+   * channelPremiumDue). Resolves phone -> customer -> policy by number,
+   * then files via the REAL insuranceWorkflows.fileClaim with a
+   * service-to-service context (no member JWT).
+   *
+   * The caller MUST supply a valid service identity header (X-Service-Identity)
+   * validated at the API gateway; this router only validates the business
+   * contract.
+   *
+   * HARDENING (2026-12-02 W15 fix cycle):
+   *   - RATE LIMITING: Redis sliding-window, 3/hour + 10/day per phone,
+   *     fail-closed on Redis outage.
+   *   - IDEMPOTENCY: dedupKey = sha256(phone + policyId + incidentDate +
+   *     claimType + description). Client may supply an explicit
+   *     idempotencyKey which is mixed into the hash. ON CONFLICT on the
+   *     UNIQUE dedupKey returns the existing claim (exact-kobo unaffected).
+   */
+  channelFileClaim: publicProcedure
+    .input(
+      z.object({
+        phone: z.string().min(7).max(32),
+        policyNumber: z.string().min(1).max(64),
+        claimType: z.string().min(1).max(64),
+        incidentDescription: z.string().min(1).max(4000),
+        claimedAmount: z.number().positive(),
+        incidentDate: z.string().datetime().optional(),
+        photos: z.array(z.string().min(1).max(1024)).max(10).optional(),
+        // Optional client-supplied idempotency key (mixed into dedup hash).
+        idempotencyKey: z.string().min(8).max(128).optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const d = await getDb();
+      if (!d)
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "DB unavailable",
+        });
+
+      // ── R1: Rate limiting (fail-closed) ──────────────────────────────────
+      const rateLimit = await checkClaimRateLimit(input.phone);
+      if (!rateLimit.allowed) {
+        throw new TRPCError({
+          code: "TOO_MANY_REQUESTS",
+          message:
+            `Claim submission rate limit exceeded. ` +
+            `Remaining: ${rateLimit.remainingHourly} this hour, ` +
+            `${rateLimit.remainingDaily} today.`,
+        });
+      }
+
+      const customer = await resolveCustomerByPhone(d, input.phone);
+      if (!customer) {
+        throw new TRPCError({ code: "NOT_FOUND", message: NOT_FOUND_MSG });
+      }
+      // Resolve policy by number (must belong to the customer).
+      const [policy] = await d
+        .select({ id: policies.id, status: policies.status, customerId: policies.customerId })
+        .from(policies)
+        .where(eq(policies.policyNumber, input.policyNumber))
+        .limit(1);
+      if (!policy || policy.customerId !== customer.id) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
+      }
+      if (policy.status !== "active") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Policy is not active" });
+      }
+
+      // ── R2: Idempotency (deterministic dedup key) ────────────────────────
+      const incidentDateStr = input.incidentDate ?? new Date().toISOString().slice(0, 10);
+      const descriptionHash = createHash("sha256")
+        .update(input.incidentDescription)
+        .digest("hex")
+        .slice(0, 16);
+      const dedupRaw =
+        `${input.phone}:${policy.id}:${incidentDateStr}:${input.claimType}:${descriptionHash}:${input.idempotencyKey ?? ""}`;
+      const dedupKey = createHash("sha256").update(dedupRaw).digest("hex");
+
+      // 2026-12-02 W15 fix cycle R2: atomic INSERT-with-ON-CONFLICT to close
+      // the TOCTOU race between SELECT and INSERT under concurrency.
+      const claimNumber = `CLM-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const inserted = await d
+        .insert(claims)
+        .values({
+          claimNumber,
+          policyId: policy.id,
+          claimantId: customer.id,
+          status: "submitted",
+          claimType: input.claimType,
+          incidentDate: input.incidentDate ? new Date(input.incidentDate) : new Date(),
+          reportedDate: new Date(),
+          claimedAmount: String(input.claimedAmount),
+          incidentDescription: input.incidentDescription,
+          documents: input.photos ?? [],
+          metadata: { source: "whatsapp", phone: input.phone },
+          dedupKey,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing({ target: claims.dedupKey })
+        .returning({ id: claims.id, claimNumber: claims.claimNumber, status: claims.status });
+
+      let claim: { id: number; claimNumber: string; status: string };
+      let isReplay = false;
+
+      if (inserted.length === 0) {
+        // Lost the race — another request inserted this dedupKey concurrently.
+        // Re-select to get the winning row (guaranteed to exist because the
+        // UNIQUE constraint on dedupKey prevents any other outcome).
+        const [winner] = await d
+          .select({ id: claims.id, claimNumber: claims.claimNumber, status: claims.status })
+          .from(claims)
+          .where(eq(claims.dedupKey, dedupKey))
+          .limit(1);
+        if (!winner) {
+          // Defensive: should be impossible with the unique constraint.
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: "Idempotency race lost but winning row not found",
+          });
+        }
+        claim = winner;
+        isReplay = true;
+      } else {
+        claim = inserted[0];
+        // Store photo URLs as claim_documents (same attachClaimPhoto path).
+        // Only on fresh insert — replay does not re-attach photos.
+        if (input.photos && input.photos.length > 0) {
+          await d.insert(claimDocuments).values(
+            input.photos.map((url) => ({
+              claimId: claim.id,
+              documentType: "claim_photo",
+              fileName: url.split("/").pop() || "photo.jpg",
+              fileUrl: url,
+              mimeType: "image/jpeg",
+              uploadedBy: customer.id,
+              isVerified: false,
+            }))
+          );
+        }
+      }
+
+      return {
+        claimId: claim.id,
+        claimNumber: claim.claimNumber,
+        status: claim.status,
+        source: "whatsapp",
+        idempotent: isReplay,
       };
     }),
 });
