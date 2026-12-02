@@ -32,6 +32,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  real,
   date,
   index,
   integer,
@@ -7923,3 +7924,145 @@ export const kgqaAudit = pgTable(
 );
 export type KgqaAuditRow = typeof kgqaAudit.$inferSelect;
 export type InsertKgqaAuditRow = typeof kgqaAudit.$inferInsert;
+// ═══════════════════════════════════════════════════════════════════════════════
+// W17-A Lakehouse + Indexing tables (2026-12-02)
+// Additive schema entries for lakehouse_checkpoints, gold_freshness,
+// lakehouse_gold_dashboard, lakehouse_sync_staging, doc_embeddings, kg_entity_staging.
+// Drizzle ORM types for query use; raw SQL migration is drizzle/0116_w17a_lakehouse.sql
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const lakehouseCheckpoints = pgTable(
+  "lakehouse_checkpoints",
+  {
+    id: serial("id").primaryKey(),
+    jobName: varchar("job_name", { length: 128 }).notNull(),
+    tableName: varchar("table_name", { length: 128 }).notNull(),
+    checkpoint: timestamp("checkpoint", { withTimezone: true }).notNull(),
+    rowCount: bigint("row_count", { mode: "number" }).notNull().default(0),
+    runAt: timestamp("run_at", { withTimezone: true }).notNull().defaultNow(),
+    durationMs: integer("duration_ms"),
+    success: boolean("success").notNull().default(false),
+    errorMsg: text("error_msg"),
+  },
+  (t) => ({
+    jobTableUniq: uniqueIndex("lakehouse_cp_job_table_idx").on(t.jobName, t.tableName),
+    jobIdx: index("lakehouse_cp_job_idx").on(t.jobName),
+    runIdx: index("lakehouse_cp_run_idx").on(t.runAt),
+  })
+);
+export type LakehouseCheckpointRow = typeof lakehouseCheckpoints.$inferSelect;
+export type InsertLakehouseCheckpointRow = typeof lakehouseCheckpoints.$inferInsert;
+
+export const goldFreshness = pgTable(
+  "gold_freshness",
+  {
+    id: serial("id").primaryKey(),
+    tableName: varchar("table_name", { length: 128 }).notNull().unique(),
+    lastRun: timestamp("last_run", { withTimezone: true }),
+    rowCount: bigint("row_count", { mode: "number" }).notNull().default(0),
+    owner: varchar("owner", { length: 128 }).notNull(),
+    slaHours: integer("sla_hours").notNull().default(24),
+    stale: boolean("stale").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    staleIdx: index("gold_freshness_stale_idx").on(t.stale),
+  })
+);
+export type GoldFreshnessRow = typeof goldFreshness.$inferSelect;
+export type InsertGoldFreshnessRow = typeof goldFreshness.$inferInsert;
+
+// 2026-12-02 W17-A: renamed from dashboard_metrics — W14 owns the spec-weekly
+// public dashboard_metrics (migration 0112); this is the lakehouse daily-grain
+// gold table. Both tables coexist; W14's is the public-facing snapshot.
+export const lakehouseGoldDashboard = pgTable(
+  "lakehouse_gold_dashboard",
+  {
+    id: serial("id").primaryKey(),
+    metricDate: date("metric_date").notNull().unique(),
+    d1Received: bigint("d1_received", { mode: "number" }).notNull().default(0),
+    d2PaidCount: bigint("d2_paid_count", { mode: "number" }).notNull().default(0),
+    d3PaidValue: numeric("d3_paid_value", { precision: 18, scale: 2 }).notNull().default("0"),
+    d4MedianDays: numeric("d4_median_days", { precision: 8, scale: 2 }),
+    d5Inside48hPct: numeric("d5_inside_48h_pct", { precision: 5, scale: 2 }),
+    d6Open30dCount: bigint("d6_open_30d_count", { mode: "number" }).notNull().default(0),
+    d6Open30dValue: numeric("d6_open_30d_value", { precision: 18, scale: 2 }).notNull().default("0"),
+    grossLossRatio: numeric("gross_loss_ratio", { precision: 8, scale: 4 }),
+    netLossRatio: numeric("net_loss_ratio", { precision: 8, scale: 4 }),
+    sampleSizeFlag: boolean("sample_size_flag").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    dateIdx: index("lakehouse_gold_dashboard_date_idx").on(t.metricDate),
+  })
+);
+export type LakehouseGoldDashboardRow = typeof lakehouseGoldDashboard.$inferSelect;
+export type InsertLakehouseGoldDashboardRow = typeof lakehouseGoldDashboard.$inferInsert;
+
+export const lakehouseSyncStaging = pgTable(
+  "lakehouse_sync_staging",
+  {
+    id: serial("id").primaryKey(),
+    targetTable: varchar("target_table", { length: 128 }).notNull(),
+    syncBatchId: uuid("sync_batch_id").notNull().defaultRandom(),
+    payload: jsonb("payload").notNull().default("{}"),
+    syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    targetIdx: index("lakehouse_sync_target_idx").on(t.targetTable),
+    uniq: uniqueIndex("lakehouse_sync_target_batch_idx").on(t.targetTable, t.syncBatchId),
+  })
+);
+export type LakehouseSyncStagingRow = typeof lakehouseSyncStaging.$inferSelect;
+export type InsertLakehouseSyncStagingRow = typeof lakehouseSyncStaging.$inferInsert;
+
+// 2026-12-02 W17-A (lead compose fix, CI E2E seed evidence): doc_embeddings.embedding
+// uses drizzle's NATIVE real[] array — the repo's first customType attempt
+// (dataType "REAL[]") broke `drizzle-kit push` (0.31.10 quotes custom type
+// names → Postgres "type REAL[] does not exist", seed abort). The SQL migration
+// (drizzle/0116_w17a_lakehouse.sql) creates the column as vector(384) when
+// pgvector is present (production similarity path, raw SQL only), or REAL[]
+// when absent — matching this declaration. The Python pipeline reads/writes
+// embeddings as flat float lists in both paths; TS code must treat this column
+// as an opaque number[] and run similarity via raw SQL, never drizzle operators.
+export const docEmbeddings = pgTable(
+  "doc_embeddings",
+  {
+    id: serial("id").primaryKey(),
+    sourceTable: varchar("source_table", { length: 64 }).notNull(),
+    sourceId: integer("source_id").notNull(),
+    chunkIndex: integer("chunk_index").notNull().default(0),
+    chunkText: text("chunk_text").notNull(),
+    embedding: real("embedding").array().notNull(),
+    modelName: varchar("model_name", { length: 64 }).notNull().default("sentence-transformers/all-MiniLM-L6-v2"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    sourceIdx: index("doc_embeddings_source_idx").on(t.sourceTable, t.sourceId),
+    uniq: uniqueIndex("doc_embeddings_source_chunk_idx").on(t.sourceTable, t.sourceId, t.chunkIndex),
+  })
+);
+export type DocEmbeddingRow = typeof docEmbeddings.$inferSelect;
+export type InsertDocEmbeddingRow = typeof docEmbeddings.$inferInsert;
+
+export const kgEntityStaging = pgTable(
+  "kg_entity_staging",
+  {
+    id: serial("id").primaryKey(),
+    sourceTable: varchar("source_table", { length: 64 }).notNull(),
+    sourceId: integer("source_id").notNull(),
+    entityType: varchar("entity_type", { length: 32 }).notNull(),
+    entityValue: varchar("entity_value", { length: 256 }).notNull(),
+    confidence: numeric("confidence", { precision: 4, scale: 3 }).notNull().default("1.0"),
+    extractedAt: timestamp("extracted_at", { withTimezone: true }).notNull().defaultNow(),
+    loadedAt: timestamp("loaded_at", { withTimezone: true }),
+  },
+  (t) => ({
+    typeIdx: index("kg_entity_type_idx").on(t.entityType),
+    pendingIdx: index("kg_entity_pending_idx").on(t.loadedAt),
+  })
+);
+export type KgEntityStagingRow = typeof kgEntityStaging.$inferSelect;
+export type InsertKgEntityStagingRow = typeof kgEntityStaging.$inferInsert;

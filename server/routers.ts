@@ -600,6 +600,8 @@ import { productRolloutRouter } from "./routers/productRollout";
 import { cyberRiskRouter } from "./routers/cyberRisk";
 // 2026-12-02 (W11 lead merge): automatic premium payments (mandates + dunning)
 import { memberAutopayRouter } from "./routers/memberAutopay";
+// 2026-12-02 W17-A: lakehouse admin router (additive)
+import { lakehouseAdminRouter } from "./routers/lakehouseAdmin";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1389,6 +1391,8 @@ export const appRouter = router({
   // 2026-12-02 (W11 lead merge): autopay enroll/pause/resume/cancel + debit
   // history. Ownership dual-asserted; cancel requires a reason.
   memberAutopay: memberAutopayRouter,
+  // 2026-12-02 (W17-A): lakehouse freshness + bronze lag admin surface
+  lakehouseAdmin: lakehouseAdminRouter,
 });
 
 export type AppRouter = typeof appRouter;
