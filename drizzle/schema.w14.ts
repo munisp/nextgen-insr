@@ -98,7 +98,11 @@ export const policyCaptures = pgTable(
   "policy_captures",
   {
     id: serial("id").primaryKey(),
-    policyId: integer("policy_id").notNull().unique(),
+    // At least one of policyId or quoteId must be set (enforced in code).
+    // quoteId is used for pre-bind capture (point of sale); policyId is
+    // back-filled after bind.
+    policyId: integer("policy_id"),
+    quoteId: integer("quote_id"),
     verifiedMobile: varchar("verified_mobile", { length: 20 }),
     ninBvnTokenRef: varchar("nin_bvn_token_ref", { length: 256 }),
     imeiSerial: varchar("imei_serial", { length: 64 }),
@@ -113,6 +117,7 @@ export const policyCaptures = pgTable(
   },
   t => ({
     policyIdx: uniqueIndex("policy_captures_policy_uidx").on(t.policyId),
+    quoteIdx: uniqueIndex("policy_captures_quote_uidx").on(t.quoteId),
   })
 );
 export type PolicyCaptureRow = typeof policyCaptures.$inferSelect;

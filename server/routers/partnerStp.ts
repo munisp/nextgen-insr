@@ -23,7 +23,9 @@ import { claims, policies } from "../../drizzle/schema";
 import { policyCaptures, partnerStpMonthly, partnerStpLadder } from "../../drizzle/schema.w14";
 
 const recordCaptureInput = z.object({
-  policyId: z.number().int().positive(),
+  // At least one of policyId or quoteId must be provided.
+  policyId: z.number().int().positive().optional(),
+  quoteId: z.number().int().positive().optional(),
   verifiedMobile: z.string().min(10).max(20).optional(),
   ninBvnTokenRef: z.string().max(256).optional(),
   imeiSerial: z.string().max(64).optional(),
@@ -41,11 +43,17 @@ export const partnerStpRouter = router({
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Database unavailable" });
-      const policyRows = await db.select().from(policies).where(eq(policies.id, input.policyId)).limit(1);
-      if (policyRows.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
+      if (!input.policyId && !input.quoteId) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Either policyId or quoteId is required" });
+      }
+      if (input.policyId) {
+        const policyRows = await db.select().from(policies).where(eq(policies.id, input.policyId)).limit(1);
+        if (policyRows.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
+      }
 
-      await db.insert(policyCaptures).values({
-        policyId: input.policyId,
+      const captureValues = {
+        policyId: input.policyId ?? null,
+        quoteId: input.quoteId ?? null,
         verifiedMobile: input.verifiedMobile ?? null,
         ninBvnTokenRef: input.ninBvnTokenRef ?? null,
         imeiSerial: input.imeiSerial ?? null,
@@ -55,23 +63,17 @@ export const partnerStpRouter = router({
         capturedAt: input.capturedAt ? new Date(input.capturedAt) : null,
         agentTerminalId: input.agentTerminalId ?? null,
         captureComplete: input.captureComplete,
-      }).onConflictDoUpdate({
-        target: policyCaptures.policyId,
-        set: {
-          verifiedMobile: input.verifiedMobile ?? null,
-          ninBvnTokenRef: input.ninBvnTokenRef ?? null,
-          imeiSerial: input.imeiSerial ?? null,
-          itemPhotoRef: input.itemPhotoRef ?? null,
-          geoLat: input.geoLat !== undefined ? String(input.geoLat) : null,
-          geoLng: input.geoLng !== undefined ? String(input.geoLng) : null,
-          capturedAt: input.capturedAt ? new Date(input.capturedAt) : null,
-          agentTerminalId: input.agentTerminalId ?? null,
-          captureComplete: input.captureComplete,
-          updatedAt: new Date(),
-        },
-      });
+      };
+      if (input.policyId) {
+        await db.insert(policyCaptures).values(captureValues).onConflictDoUpdate({
+          target: policyCaptures.policyId,
+          set: { ...captureValues, updatedAt: new Date() },
+        });
+      } else {
+        await db.insert(policyCaptures).values(captureValues);
+      }
 
-      return { policyId: input.policyId, captureComplete: input.captureComplete, bindBlocked: !input.captureComplete };
+      return { policyId: input.policyId, quoteId: input.quoteId, captureComplete: input.captureComplete, bindBlocked: !input.captureComplete };
     }),
 
   getMonthlyReport: protectedProcedure

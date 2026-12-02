@@ -72,7 +72,8 @@ CREATE INDEX IF NOT EXISTS claim_declines_coded_by_idx ON claim_declines(coded_b
 -- ───────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS policy_captures (
   id                  SERIAL PRIMARY KEY,
-  policy_id           INTEGER NOT NULL UNIQUE,
+  policy_id           INTEGER,
+  quote_id            INTEGER,
   verified_mobile     VARCHAR(20),
   nin_bvn_token_ref   VARCHAR(256),
   imei_serial         VARCHAR(64),
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS policy_captures (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS policy_captures_policy_uidx ON policy_captures(policy_id);
+CREATE UNIQUE INDEX IF NOT EXISTS policy_captures_quote_uidx ON policy_captures(quote_id);
 
 -- ───────────────────────────────────────────────────────────────────────────
 -- §13 — Partner STP monthly reporting + consequence ladder
