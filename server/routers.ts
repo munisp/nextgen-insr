@@ -604,7 +604,11 @@ import { cyberRiskRouter } from "./routers/cyberRisk";
 import { memberAutopayRouter } from "./routers/memberAutopay";
 // 2026-12-02 (W19): partner-networks expansion — bancassurance, fintech/wallets,
 // verification hub (BVN/NIN/FRSC), telco billing, group schemes.
-import { bancassuranceRouter } from "./routers/bancassurance";
+// 2026-12-02 W19-leg: aliased — main already registers a Q-wave
+// bancassuranceRouter (innovationRouters) under `bancassurance`. W19's bank-
+// partner router is distinct (bank mandates, bordereaux); registered as
+// bancassurancePartner to avoid the collision.
+import { bancassuranceRouter as bancassurancePartnerRouter } from "./routers/bancassurance";
 import { fintechPartnerRouter } from "./routers/fintechPartner";
 import { verificationHubRouter } from "./routers/verificationHub";
 import { telcoBillingRouter } from "./routers/telcoBilling";
@@ -1419,7 +1423,7 @@ export const appRouter = router({
   // advise (catalog-grounded LLM, abuse-guarded), captureLead (NDPR-minimal).
   publicAdvisor: publicAdvisorRouter,
   // 2026-12-02 (W19): partner-networks expansion.
-  bancassurance: bancassuranceRouter,
+  bancassurancePartner: bancassurancePartnerRouter,
   fintechPartner: fintechPartnerRouter,
   verificationHub: verificationHubRouter,
   telcoBilling: telcoBillingRouter,
