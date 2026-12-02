@@ -47,6 +47,7 @@ import { amlScreeningRouter } from "../../../server/routers/amlScreening";
 import { agentFloatTransferRouter } from "../../../server/routers/agentFloatTransfer";
 import { transactionsRouter } from "../../../server/routers/transactions";
 import { insuranceWorkflowsRouter } from "../../../server/routers/insuranceWorkflows";
+import { memberChannelRouter } from "../../../server/routers/memberChannel";
 import { agentRouter } from "../../../server/routers/agent";
 import { multiTenantIsolationRouter } from "../../../server/routers/multiTenantIsolation";
 import { pinResetRouter } from "../../../server/routers/pinReset";
@@ -119,6 +120,7 @@ export const integrationRouter = router({
   mlScoring: mlScoringServiceRouter,
   amlScreening: amlScreeningRouter,
   insuranceWorkflows: insuranceWorkflowsRouter,
+  memberChannel: memberChannelRouter,
   agent: agentRouter,
   multiTenantIsolation: multiTenantIsolationRouter,
   pinReset: pinResetRouter,

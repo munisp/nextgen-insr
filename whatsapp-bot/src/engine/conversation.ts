@@ -426,18 +426,62 @@ export class ConversationEngine {
         text: "Please send a photo of the damage/incident (or type *skip*):",
       });
     }
+    if (state.step === 4) {
+      // Photo step: accept media or skip.
+      if (text.toLowerCase() === "skip") {
+        state.data.photos = [];
+      } else {
+        // Media URL would be populated by the webhook handler (not shown here).
+        // For now, we treat any non-skip as proceeding without photos.
+        state.data.photos = state.data.photos ?? [];
+      }
+      state.step = 5;
+      return Promise.resolve({
+        text: `Please confirm your claim details:\n\nPolicy: ${state.data.policyNumber}\nType: ${state.data.claimType}\nDescription: ${state.data.description}\n\nReply *CONFIRM* to submit or *CANCEL* to discard.`,
+      });
+    }
+    if (state.step === 5) {
+      if (text.toUpperCase() === "CONFIRM") {
+        if (!this.platform) {
+          state.intent = null;
+          state.step = 0;
+          return Promise.resolve({ text: UNAVAILABLE_MESSAGE });
+        }
+        try {
+          const result = await this.platform.channelFileClaim({
+            phone: state.phone,
+            policyNumber: state.data.policyNumber as string,
+            claimType: state.data.claimType as string,
+            incidentDescription: state.data.description as string,
+            claimedAmount: 0, // WhatsApp FNOL: amount collected later by adjuster
+            photos: (state.data.photos as string[]) ?? [],
+          });
+          state.intent = null;
+          state.step = 0;
+          return {
+            text:
+              `*Claim Filed* ✅\n\n` +
+              `Claim Number: ${result.claimNumber}\n` +
+              `Status: ${result.status}\n\n` +
+              `An adjuster will review and contact you if more information is needed.`,
+          };
+        } catch (err) {
+          logLoud("file_claim submit", state.phone, err);
+          state.intent = null;
+          state.step = 0;
+          return { text: UNAVAILABLE_MESSAGE };
+        }
+      }
+      if (text.toUpperCase() === "CANCEL") {
+        state.intent = null;
+        state.step = 0;
+        return { text: "Claim cancelled. Type *menu* anytime." };
+      }
+      return Promise.resolve({ text: "Reply *CONFIRM* to submit or *CANCEL* to discard." });
+    }
 
-    // 2026-10-01 (R1a): previously this fabricated a claim reference
-    // ("NGA-CLM-...") without registering anything. The real claims endpoint
-    // (insuranceWorkflows.fileClaim) requires an authenticated customer
-    // session and a numeric policyId — neither exists on this channel — so we
-    // FAIL CLOSED: register nothing, invent nothing, tell the user honestly.
     state.intent = null;
     state.step = 0;
-    logLoud(
-      `file_claim (policy=${state.data.policyNumber}, type=${state.data.claimType})`,
-      state.phone
-    );
     return Promise.resolve({ text: UNAVAILABLE_MESSAGE });
   }
 

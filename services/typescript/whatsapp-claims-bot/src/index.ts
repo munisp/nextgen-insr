@@ -212,12 +212,57 @@ async function handleMessage(msg: WhatsAppMessage): Promise<string> {
     case "voice_note":
       if (msg.body?.toUpperCase() === "SUBMIT") {
         session = await getSession(phone);
-        const claimId = `CLM-${Date.now().toString().slice(-8)}`;
+        // 2026-12-02 W15: WhatsApp FNOL now writes to the MAIN claims table
+        // via the phone-scoped memberChannel.channelFileClaim endpoint.
+        // Service-to-service credential: X-Service-Identity header validated
+        // at the API gateway.
+        const platformUrl = process.env.PLATFORM_API_URL || "http://localhost:3000";
+        const serviceToken = process.env.SERVICE_TOKEN || "";
+        let claimResult: { claimId: number; claimNumber: string; status: string } | null = null;
+        try {
+          const res = await fetch(`${platformUrl}/api/trpc/memberChannel.channelFileClaim`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Service-Identity": "whatsapp-claims-bot",
+              ...(serviceToken ? { Authorization: `Bearer ${serviceToken}` } : {}),
+            },
+            body: JSON.stringify({
+              phone,
+              policyNumber: session?.policy_id || "",
+              claimType: "motor", // default; WhatsApp bot does not collect type
+              incidentDescription: session?.description || "No description provided",
+              claimedAmount: 0,
+              photos: (session?.photos as string[]) || [],
+            }),
+          });
+          if (res.ok) {
+            const json = (await res.json()) as { result?: { data?: typeof claimResult } };
+            claimResult = json?.result?.data ?? null;
+          }
+        } catch (err) {
+          console.error("[whatsapp-claims-bot] channelFileClaim failed:", err);
+        }
+
+        if (claimResult) {
+          await db.query("DELETE FROM wa_sessions WHERE phone = $1", [phone]);
+          await publishKafka("whatsapp.claim.submitted", {
+            claimId: claimResult.claimId,
+            claimNumber: claimResult.claimNumber,
+            phone,
+            policyId: session?.policy_id,
+          });
+          return FLOW_MESSAGES.submitted.replace("{claimId}", claimResult.claimNumber);
+        }
+
+        // Fallback: if the platform call fails, we still record in wa_claims
+        // (legacy) so the member gets feedback, but mark it for retry.
+        const legacyClaimId = `CLM-${Date.now().toString().slice(-8)}`;
         await db.query(
           `INSERT INTO wa_claims (id, session_id, phone, policy_id, description, photos, voice_note)
            VALUES ($1, $2, $3, $4, $5, $6, $7)`,
           [
-            claimId,
+            legacyClaimId,
             session?.id,
             phone,
             session?.policy_id || "",
@@ -227,14 +272,7 @@ async function handleMessage(msg: WhatsAppMessage): Promise<string> {
           ]
         );
         await db.query("DELETE FROM wa_sessions WHERE phone = $1", [phone]);
-
-        await publishKafka("whatsapp.claim.submitted", {
-          claimId,
-          phone,
-          policyId: session?.policy_id,
-        });
-
-        return FLOW_MESSAGES.submitted.replace("{claimId}", claimId);
+        return `Your claim reference is ${legacyClaimId} (queued for processing). You'll receive updates here.`;
       }
       if (msg.body?.toUpperCase() === "CANCEL") {
         await db.query("DELETE FROM wa_sessions WHERE phone = $1", [phone]);

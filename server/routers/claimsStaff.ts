@@ -409,6 +409,9 @@ export const claimsStaffRouter = router({
       const targets = await loadClaimSlaTargets(d);
       const out = rows.map((r) => {
         const deadlines = slaDeadlinesFor(targets, r.coverageType, r.claim.createdAt);
+        // 2026-12-02 W15: additive triage fields from claim metadata.
+        const meta = (r.claim.metadata ?? {}) as Record<string, unknown>;
+        const intakeScores = meta.intakeScores as Record<string, unknown> | undefined;
         return {
           id: r.claim.id,
           claimNumber: r.claim.claimNumber,
@@ -421,6 +424,15 @@ export const claimsStaffRouter = router({
           createdAt: r.claim.createdAt,
           slaBreached: breached.has(r.claim.id),
           slaDeadlines: deadlines,
+          // W15 triage surface (additive):
+          intakeFraudScore: intakeScores?.fraudScore ?? r.claim.fraudScore ?? null,
+          damageSummary: {
+            score: intakeScores?.damageScore ?? null,
+            labels: (intakeScores?.damageLabels as string[]) ?? [],
+          },
+          duplicateFlags: (intakeScores?.duplicateFlags as string[]) ?? [],
+          stpEligible: (intakeScores?.stpEligible as boolean | undefined) ?? null,
+          stpReasons: (intakeScores?.stpReasons as string[]) ?? [],
         };
       });
       // SLA-breach-first ordering (breaches surface above non-breached).
@@ -490,6 +502,10 @@ export const claimsStaffRouter = router({
         .where(eq(beneficiaries.policyId, row.claim.policyId))
         .limit(1);
 
+      // 2026-12-02 W15: additive triage fields from claim metadata.
+      const meta = (row.claim.metadata ?? {}) as Record<string, unknown>;
+      const intakeScores = meta.intakeScores as Record<string, unknown> | undefined;
+
       return {
         claim: row.claim,
         policyNumber: row.policyNumber,
@@ -508,6 +524,18 @@ export const claimsStaffRouter = router({
           settleable: !TERMINAL_STATES.includes(row.claim.status),
           hasApprovedAmount: row.claim.approvedAmount != null,
           hasBeneficiary: !!beneficiary,
+        },
+        // W15 triage surface (additive):
+        triage: {
+          intakeFraudScore: intakeScores?.fraudScore ?? row.claim.fraudScore ?? null,
+          damageSummary: {
+            score: intakeScores?.damageScore ?? null,
+            labels: (intakeScores?.damageLabels as string[]) ?? [],
+          },
+          duplicateFlags: (intakeScores?.duplicateFlags as string[]) ?? [],
+          stpEligible: (intakeScores?.stpEligible as boolean | undefined) ?? null,
+          stpReasons: (intakeScores?.stpReasons as string[]) ?? [],
+          ocrStatus: (intakeScores?.ocrStatus as string | undefined) ?? null,
         },
       };
     }),
