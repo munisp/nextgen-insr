@@ -17,39 +17,46 @@
  *     directly from FalkorDB.
  */
 
+import { createRequire } from "node:module";
+
 import { TRPCError } from "@trpc/server";
 
-// Minimal ambient type declaration for the optional falkordb driver.
-// Zero runtime effect — purely enables typed dynamic import below.
-declare module "falkordb" {
-  export class FalkorDB {
-    constructor(url: string);
-    static from_url?(url: string): FalkorDB;
-    select_graph(name: string): {
-      query(q: string): Promise<{ result_set: unknown[][] }>;
-    };
-  }
-  export default FalkorDB;
+// Minimal local interfaces for the optional falkordb driver.
+// Zero runtime effect — purely enables typed usage below.
+interface FalkorGraph {
+  query(q: string): Promise<{ result_set: unknown[][] }>;
 }
 
 interface FalkorDBClient {
   select_graph(name: string): FalkorGraph;
 }
 
-interface FalkorGraph {
-  query(q: string): Promise<{ result_set: unknown[][] }>;
+interface FalkorDBCtor {
+  new (url: string): FalkorDBClient;
+  from_url?(url: string): FalkorDBClient;
 }
 
-let falkorDBCtor:
-  | { new (url: string): FalkorDBClient; from_url?(url: string): FalkorDBClient }
-  | undefined;
+// 2026-12-02 W17-B: falkordb is an OPTIONAL runtime dependency — it is deliberately
+// absent from package.json. Probe via createRequire (no tsc/eslint module resolution).
+const nodeRequire = createRequire(import.meta.url);
 let falkordbAvailable = false;
+let falkorDBCtor: FalkorDBCtor | undefined;
 try {
-  const fk = await import("falkordb");
-  const ctor = fk.FalkorDB ?? fk.default;
-  if (typeof ctor === "function") {
-    falkorDBCtor = ctor;
-    falkordbAvailable = true;
+  const mod: unknown = nodeRequire("falkordb");
+  if (
+    typeof mod === "function" ||
+    (typeof mod === "object" && mod !== null)
+  ) {
+    const ctor =
+      (typeof mod === "object" && "FalkorDB" in mod)
+        ? (mod as Record<string, unknown>).FalkorDB
+        : (typeof mod === "object" && "default" in mod)
+          ? (mod as Record<string, unknown>).default
+          : mod;
+    if (typeof ctor === "function") {
+      falkorDBCtor = ctor as FalkorDBCtor;
+      falkordbAvailable = true;
+    }
   }
 } catch {
   falkordbAvailable = false;
