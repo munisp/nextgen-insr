@@ -40,23 +40,31 @@ import {
   beneficiaries,
   claimDocuments,
   claimReserves,
+  claimStpRuleTraces,
   claims,
   claimSlaBreaches,
   claimWorkflowEvents,
   coverageItems,
-  fluvioEventLog,
   fraudAssessments,
   insuranceProducts,
   policies,
   users,
 } from "../../drizzle/schema";
-import { adminProcedure, router } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
-import { publishInsuranceEvent } from "../daprClient";
+import { adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { ADJUDICATABLE_FROM_STATUSES } from "./insuranceWorkflows";
 import { checkClaimExclusions } from "../lib/claimExclusions";
-import { enqueueOutboxEvent } from "../lib/outboxEmit";
+import {
+  approveRecovery,
+  listRecoveriesForClaim,
+  recordRecovery,
+} from "../lib/claimRecoveries";
+import {
+  adjustReserve,
+  listReserveHistory,
+  setInitialCaseReserve,
+} from "../lib/claimReserves";
 import { settleClaimPaymentCore } from "../lib/claimSettlement";
 import {
   computeClaimSlaDeadlines,
@@ -66,6 +74,8 @@ import {
   type ClaimSlaTarget,
 } from "../lib/claimSla";
 import { nairaToKobo, koboToNaira } from "../lib/moneyKobo";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
+import { evaluateStpDecision } from "../lib/stpAutoDecision";
 // Exported contract only (const); insuranceWorkflows.ts is NOT edited.
 
 /**
@@ -115,25 +125,6 @@ async function auditStaffAction(
     });
   } catch {
     // Non-blocking (same convention as insuranceWorkflows.emitAuditLog)
-  }
-}
-
-/** Non-blocking Fluvio event log + Dapr publish (same convention). */
-async function emitStaffFluvioEvent(
-  d: DbHandle,
-  topic: string,
-  payload: Record<string, unknown>
-) {
-  try {
-    await d.insert(fluvioEventLog).values({
-      topic,
-      payload,
-      processedAt: new Date(),
-      status: "processed",
-    });
-    await publishInsuranceEvent(topic, payload);
-  } catch {
-    // Non-blocking (same convention as insuranceWorkflows.emitFluvioEvent)
   }
 }
 
@@ -723,5 +714,155 @@ export const claimsStaffRouter = router({
         note: input.note,
       });
       return { success: true, recorded: true };
+    }),
+
+  // ─── W26: Recoveries ledger ───────────────────────────────────────────────
+  /** Record a recovery (salvage/subrogation/third-party) against a claim. */
+  recordRecovery: financialProcedure
+    .input(
+      z.object({
+        claimId: z.number().int().positive(),
+        recoveryType: z.enum(["salvage", "subrogation", "third_party"]),
+        amount: z.number().positive(),
+        currency: z.string().max(3).optional(),
+        thirdParty: z.string().max(500).optional(),
+        notes: z.string().max(2000).optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      if (ctx.user?.id == null) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "recordRecovery: caller identity not verifiable" });
+      }
+      const rec = await recordRecovery(d, {
+        claimId: input.claimId,
+        recoveryType: input.recoveryType,
+        amount: input.amount,
+        currency: input.currency,
+        thirdParty: input.thirdParty,
+        notes: input.notes,
+        recordedBy: ctx.user.id,
+      });
+      await auditStaffAction(d, "CLAIM_RECOVERY_RECORDED", input.claimId, ctx.user.id, {
+        recoveryId: rec.id,
+        recoveryType: input.recoveryType,
+        amount: input.amount,
+      });
+      return { recoveryId: rec.id, status: rec.status };
+    }),
+
+  /** Approve a recorded recovery and net against claim incurred. */
+  approveRecovery: financialProcedure
+    .input(
+      z.object({
+        recoveryId: z.number().int().positive(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      if (ctx.user?.id == null) {
+        throw new TRPCError({ code: "FORBIDDEN", message: "approveRecovery: caller identity not verifiable" });
+      }
+      const rec = await approveRecovery(d, {
+        recoveryId: input.recoveryId,
+        approvedBy: ctx.user.id,
+      });
+      await auditStaffAction(d, "CLAIM_RECOVERY_APPROVED", rec.claimId, ctx.user.id, {
+        recoveryId: rec.id,
+        amount: rec.amount,
+      });
+      return { recoveryId: rec.id, status: rec.status };
+    }),
+
+  /** List recoveries for a claim. */
+  listRecoveries: adminProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const rows = await listRecoveriesForClaim(d, input.claimId);
+      return rows;
+    }),
+
+  // ─── W26: Case reserves ───────────────────────────────────────────────────
+  /** Set initial case reserve on claim registration (product-as-data formula). */
+  setInitialReserve: financialProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const result = await setInitialCaseReserve(d, {
+        claimId: input.claimId,
+        actorId: ctx.user?.id ?? null,
+      });
+      await auditStaffAction(d, "CLAIM_RESERVE_INITIAL_SET", input.claimId, ctx.user?.id ?? undefined, {
+        reserveAmount: result.reserveAmount,
+        source: result.source,
+      });
+      return result;
+    }),
+
+  /** Adjust (increase/decrease) a claim reserve with reason + actor + audit. */
+  adjustReserve: financialProcedure
+    .input(
+      z.object({
+        claimId: z.number().int().positive(),
+        newAmount: z.number().min(0),
+        reason: z.string().min(3).max(2000),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const result = await adjustReserve(d, {
+        claimId: input.claimId,
+        newAmount: input.newAmount,
+        reason: input.reason,
+        actorId: ctx.user?.id ?? null,
+      });
+      await auditStaffAction(d, "CLAIM_RESERVE_ADJUSTED", input.claimId, ctx.user?.id ?? undefined, {
+        priorAmount: result.priorAmount,
+        newAmount: result.newAmount,
+        movementType: result.movementType,
+        reason: input.reason,
+      });
+      return result;
+    }),
+
+  /** List reserve history for a claim. */
+  listReserves: adminProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const rows = await listReserveHistory(d, input.claimId);
+      return rows;
+    }),
+
+  // ─── W26: STP rule traces ─────────────────────────────────────────────────
+  /** Run STP decision manually and return rule traces (read-only, no state change). */
+  evaluateStp: adminProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const decision = await evaluateStpDecision(d, input.claimId);
+      return decision;
+    }),
+
+  /** List STP rule traces for a claim. */
+  listStpTraces: adminProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .query(async ({ input }) => {
+      const d = await getDb();
+      if (!d) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      const rows = await d
+        .select()
+        .from(claimStpRuleTraces)
+        .where(eq(claimStpRuleTraces.claimId, input.claimId))
+        .orderBy(claimStpRuleTraces.evaluatedAt);
+      return rows;
     }),
 });

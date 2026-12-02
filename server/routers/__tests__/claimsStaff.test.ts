@@ -309,6 +309,9 @@ async function createTablesAndSeed() {
       reserve_type varchar(16) NOT NULL DEFAULT 'rbns',
       reason text,
       set_by integer,
+      movement_type varchar(16) NOT NULL DEFAULT 'initial',
+      prior_amount numeric(18,2),
+      actor_id integer,
       created_at timestamp DEFAULT now()
     )`);
   await db.execute(sql`

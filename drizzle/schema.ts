@@ -32,6 +32,7 @@ import {
   bigint,
   bigserial,
   boolean,
+  check,
   real,
   date,
   index,
@@ -5086,6 +5087,12 @@ export const claimRecoveries = pgTable(
     notes: text("notes"),
     recordedBy: integer("recorded_by"),
     tbRef: varchar("tb_ref", { length: 64 }),
+    reviewedBy: integer("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at"),
+    approvedBy: integer("approved_by"),
+    approvedAt: timestamp("approved_at"),
+    glPosted: boolean("gl_posted").notNull().default(false),
+    tbTransferId: varchar("tb_transfer_id", { length: 128 }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
@@ -5107,6 +5114,9 @@ export const claimReserves = pgTable(
     reserveType: varchar("reserve_type", { length: 16 }).default("rbns").notNull(),
     reason: text("reason"),
     setBy: integer("set_by"),
+    movementType: varchar("movement_type", { length: 16 }).notNull().default("initial"),
+    priorAmount: numeric("prior_amount", { precision: 18, scale: 2 }),
+    actorId: integer("actor_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   t => ({
@@ -5115,6 +5125,61 @@ export const claimReserves = pgTable(
 );
 export type ClaimReserve = typeof claimReserves.$inferSelect;
 export type InsertClaimReserve = typeof claimReserves.$inferInsert;
+
+// ─── W26: STP rule trace rows (2026-12-05, migration 0121) ────────────────────
+// Every auto-decision must persist WHICH rules fired — auditable, fail-closed.
+export const claimStpRuleTraces = pgTable(
+  "claim_stp_rule_traces",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    ruleFamily: varchar("rule_family", { length: 32 }).notNull(),
+    ruleName: varchar("rule_name", { length: 64 }).notNull(),
+    passed: boolean("passed").notNull(),
+    reason: text("reason"),
+    evaluatedAt: timestamp("evaluated_at").defaultNow().notNull(),
+    evaluatedBy: integer("evaluated_by"),
+  },
+  t => ({
+    claimIdx: index("cstrt_claim_idx").on(t.claimId),
+    familyIdx: index("cstrt_family_idx").on(t.ruleFamily, t.evaluatedAt),
+    // 2026-12-05 W26: match migration 0121 CHECK constraint exactly
+    ruleFamilyCheck: check(
+      "cstrt_rule_family",
+      sql`${t.ruleFamily} IN ('eligibility','amount','fraud_gate','document_completeness','waiting_period','exclusion','coverage_match','duplicate_claim')`
+    ),
+  })
+);
+export type ClaimStpRuleTrace = typeof claimStpRuleTraces.$inferSelect;
+export type InsertClaimStpRuleTrace = typeof claimStpRuleTraces.$inferInsert;
+
+// ─── W26: Per-LOB initial case reserve formulas (product-as-data, 0121) ───────
+// Actuarial-configured table: claim registration reads the matching row.
+export const claimInitialReserveFormulas = pgTable(
+  "claim_initial_reserve_formulas",
+  {
+    id: serial("id").primaryKey(),
+    lob: varchar("lob", { length: 32 }).notNull(),
+    causeCode: varchar("cause_code", { length: 32 }),
+    severityBand: varchar("severity_band", { length: 16 }),
+    baseAmount: numeric("base_amount", { precision: 18, scale: 2 }).notNull(),
+    multiplier: numeric("multiplier", { precision: 5, scale: 4 }).notNull().default("1.0000"),
+    minAmount: numeric("min_amount", { precision: 18, scale: 2 }).notNull().default("0.00"),
+    maxAmount: numeric("max_amount", { precision: 18, scale: 2 }).notNull().default("999999999.99"),
+    isActive: boolean("is_active").notNull().default(true),
+    effectiveFrom: timestamp("effective_from").notNull().defaultNow(),
+    effectiveTo: timestamp("effective_to"),
+    createdBy: integer("created_by"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    lobIdx: index("cirf_lob_idx").on(t.lob, t.isActive, t.effectiveFrom),
+    lobUnique: uniqueIndex("cirf_lob_severity_unique").on(t.lob, t.causeCode, t.severityBand, t.effectiveFrom),
+  })
+);
+export type ClaimInitialReserveFormula = typeof claimInitialReserveFormulas.$inferSelect;
+export type InsertClaimInitialReserveFormula = typeof claimInitialReserveFormulas.$inferInsert;
 
 // ─── Underwriting Assessments ─────────────────────────────────────────────────
 export const underwritingAssessments = pgTable(
