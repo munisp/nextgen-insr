@@ -8101,3 +8101,17 @@ export {
   type Lead,
   type InsertLead,
 } from "./schema.w16";
+
+// W19 (2026-12-02): partner-networks expansion — bancassurance, fintech/wallet
+// mandates, telco billing, group schemes, verification hub. +9 tables (0118).
+export {
+  partnerTypePacks,
+  bankMandates,
+  bordereauxRuns,
+  walletMandates,
+  walletTransactions,
+  verificationResults,
+  telcoMandates,
+  groupSchemes,
+  groupSchemeMembers,
+} from "./schema.w19";
