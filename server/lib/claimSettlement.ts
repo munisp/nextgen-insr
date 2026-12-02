@@ -491,8 +491,11 @@ export async function settleClaimPaymentCore(
          VALUES ($1, $2, 'rbns', 'settled_reserve_consumed', $3)`,
         [input.claimId, "0.00", input.actor.kind === "staff" ? input.actor.userId : null]
       );
+      // 2026-12-03 W21 cycle-4: camelCase columns must be double-quoted in
+      // raw SQL — unquoted resourceId folds to "resourceid" and 42P01/42703s
+      // against the real quoted schema (8 integration settlement tests).
       await client.query(
-        `INSERT INTO audit_log (action, resource, resourceId, agentId, metadata, createdAt)
+        `INSERT INTO audit_log (action, resource, "resourceId", "agentId", metadata, "createdAt")
          VALUES ($1, $2, $3, $4, $5, now())`,
         [
           "CLAIM_SETTLED",
