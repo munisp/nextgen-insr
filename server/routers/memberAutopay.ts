@@ -64,6 +64,13 @@ async function resolveSessionCustomer(d: DrizzleDb, userId: number | string) {
 
 async function canManageAutopay(userId: string, role: string | null | undefined): Promise<boolean> {
   if (role === "admin" || role === "supervisor") return true;
+  // 2026-12-02 W13-leg: fail-closed for authz — when Permify is running in
+  // fail-open mode (PERMIFY_FAIL_OPEN=true), a manage grant can NOT be
+  // distinguished from an unreachable sidecar, so it must NOT bypass the
+  // dual-ownership assertion (member A enrolling on member B's policy).
+  // Fail-open bypass would be an authorization hole; ownership always
+  // re-asserts in that mode. (Caught by memberAutopayW11.test.ts (g).)
+  if (process.env.PERMIFY_FAIL_OPEN === "true") return false;
   try {
     return await permifyCheck({ subjectType: "user", subjectId: String(userId), entityType: "autopay_mandate", entityId: "*", permission: "manage" });
   } catch { return false; }
