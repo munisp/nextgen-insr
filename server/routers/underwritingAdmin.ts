@@ -23,6 +23,8 @@ import {
   uwAuthorityMatrix,
   uwGuidelinePacks,
   uwUnderwriterTiers,
+  uwAppetiteRules,
+  pricingOverrideSignoffs,
 } from "../../drizzle/schema.uw";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
@@ -262,6 +264,131 @@ export const underwritingAdminRouter = router({
       await emitAdminAudit(db, "uw.guideline_pack_activated", row.id, ctx.user?.id, {
         coverageType: input.coverageType,
         version: nextVersion,
+      });
+      return row;
+    }),
+
+  // ── Appetite rules (W25 appetite-as-data) ───────────────────────────────────
+  listAppetiteRules: protectedProcedure
+    .input(z.object({ coverageType: z.string().max(32).optional() }).optional())
+    .query(async ({ input, ctx }) => {
+      const db = await requireDb();
+      await resolveCallerAuthority(db, ctx);
+      const condition = input?.coverageType
+        ? eq(uwAppetiteRules.coverageType, input.coverageType)
+        : undefined;
+      return db
+        .select()
+        .from(uwAppetiteRules)
+        .where(condition)
+        .orderBy(uwAppetiteRules.coverageType, uwAppetiteRules.priority);
+    }),
+
+  createAppetiteRule: adminProcedure
+    .input(
+      z.object({
+        coverageType: z.string().min(1).max(32),
+        ruleClass: z.string().min(1).max(64),
+        conditionField: z.string().min(1).max(64),
+        conditionOp: z.enum(["eq", "ne", "gt", "gte", "lt", "lte", "in"]),
+        conditionValue: z.string().min(1).max(256),
+        decision: z.enum(["accept", "reject", "refer"]),
+        priority: z.number().int().min(0).max(10000).default(100),
+        reasonTemplate: z.string().max(500).optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const db = await requireDb();
+      const [row] = await db
+        .insert(uwAppetiteRules)
+        .values({
+          coverageType: input.coverageType,
+          ruleClass: input.ruleClass,
+          conditionField: input.conditionField,
+          conditionOp: input.conditionOp,
+          conditionValue: input.conditionValue,
+          decision: input.decision,
+          priority: input.priority,
+          reasonTemplate: input.reasonTemplate ?? null,
+          createdBy: ctx.user?.id ?? null,
+        })
+        .returning();
+      await emitAdminAudit(db, "uw.appetite_rule_created", row.id, ctx.user?.id, input);
+      return row;
+    }),
+
+  updateAppetiteRule: adminProcedure
+    .input(
+      z.object({
+        ruleId: z.number().int().positive(),
+        coverageType: z.string().min(1).max(32).optional(),
+        ruleClass: z.string().min(1).max(64).optional(),
+        conditionField: z.string().min(1).max(64).optional(),
+        conditionOp: z.enum(["eq", "ne", "gt", "gte", "lt", "lte", "in"]).optional(),
+        conditionValue: z.string().min(1).max(256).optional(),
+        decision: z.enum(["accept", "reject", "refer"]).optional(),
+        priority: z.number().int().min(0).max(10000).optional(),
+        isActive: z.boolean().optional(),
+        reasonTemplate: z.string().max(500).optional(),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const db = await requireDb();
+      const { ruleId, ...updates } = input;
+      const [row] = await db
+        .update(uwAppetiteRules)
+        .set({ ...updates, updatedAt: new Date() })
+        .where(eq(uwAppetiteRules.id, ruleId))
+        .returning();
+      if (!row) throw new TRPCError({ code: "NOT_FOUND", message: "Appetite rule not found" });
+      await emitAdminAudit(db, "uw.appetite_rule_updated", row.id, ctx.user?.id, input);
+      return row;
+    }),
+
+  deleteAppetiteRule: adminProcedure
+    .input(z.object({ ruleId: z.number().int().positive() }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await requireDb();
+      const deleted = await db
+        .delete(uwAppetiteRules)
+        .where(eq(uwAppetiteRules.id, input.ruleId))
+        .returning({ id: uwAppetiteRules.id });
+      await emitAdminAudit(db, "uw.appetite_rule_deleted", input.ruleId, ctx.user?.id, {
+        deleted: deleted.length,
+      });
+      return { deleted: deleted.length };
+    }),
+
+  // ── Pricing override sign-off (W25 pricing governance) ──────────────────────
+  recordPricingOverrideSignoff: adminProcedure
+    .input(
+      z.object({
+        quoteId: z.number().int().positive(),
+        ratingEnginePremium: z.number().positive(),
+        approvedPremium: z.number().positive(),
+        reason: z.string().min(10).max(4000),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const db = await requireDb();
+      const deviationPct = Number(((input.approvedPremium - input.ratingEnginePremium) / input.ratingEnginePremium * 100).toFixed(2));
+      const caller = await resolveCallerAuthority(db, ctx);
+      const [row] = await db
+        .insert(pricingOverrideSignoffs)
+        .values({
+          quoteId: input.quoteId,
+          ratingEnginePremium: String(input.ratingEnginePremium),
+          approvedPremium: String(input.approvedPremium),
+          deviationPct: String(deviationPct),
+          reason: input.reason,
+          approvedBy: ctx.user?.id ?? 0,
+          approvedByTier: caller.tier,
+        })
+        .returning();
+      await emitAdminAudit(db, "pricing.override_approved", row.id, ctx.user?.id, {
+        quoteId: input.quoteId,
+        deviationPct,
+        tier: caller.tier,
       });
       return row;
     }),

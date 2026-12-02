@@ -466,7 +466,9 @@ describe("Sprint 46: Data Integrity", () => {
     // query_performance_log, rls_policies, schema_versions, search_index_entries)
     // are now pushed/counted. Measured in CI postgres+redis job (expected 354,
     // got 367). Zero name overlap with schema.ts verified before glob change.
-    expect(stats.totalTables).toBe(367); // 2026-12-02 W19: +9 partner-network tables (measured from 0118; W16=345)
+    // 2026-12-04 (W25): 367 + 3 = 370 — quote_rating_stages, pricing_override_signoffs,
+    // uw_appetite_rules (migration 0120). Honest-count drift, not a weakening.
+    expect(stats.totalTables).toBe(370); // 2026-12-02 W19: +9 partner-network tables (measured from 0118; W16=345)
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

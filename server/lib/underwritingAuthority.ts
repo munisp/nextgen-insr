@@ -186,6 +186,94 @@ export async function assertDecisionAuthority(
 }
 
 /**
+ * W25 (2026-12-04): Auto-bind authority tiers for the bind path.
+ * These are the SUM-INSURED limits below which a caller may bind WITHOUT
+ * an explicit underwriting approval. Above the limit → referred to UW.
+ *
+ *   agent                → ₦250,000  (distribution channel)
+ *   senior_underwriter   → ₦2,000,000
+ *   chief_underwriter    → no limit (CUO sign-off authority)
+ *   board                → no limit
+ *   member/unauthorised  → 0 (always requires UW approval)
+ *
+ * Distinct from the referral-decision authority matrix (uw_authority_matrix),
+ * which governs what an underwriter may APPROVE. Auto-bind governs what a
+ * caller may BIND without prior approval.
+ */
+export const AUTO_BIND_LIMITS_NGN: Record<string, number> = {
+  agent: 250_000,
+  broker: 250_000,
+  junior_underwriter: 250_000,
+  senior_underwriter: 2_000_000,
+  chief_underwriter: Number.MAX_SAFE_INTEGER,
+  board: Number.MAX_SAFE_INTEGER,
+};
+
+export interface AutoBindAuthority {
+  tier: string;
+  maxSumInsured: number;
+  source: "platform_role" | "underwriter_tier" | "unauthorised";
+}
+
+/**
+ * Resolve the caller's auto-bind authority for the bind path.
+ * Fail-closed: unknown/unauthorised callers get maxSumInsured = 0.
+ */
+export async function resolveAutoBindAuthority(
+  db: Db,
+  ctx: { user?: { id?: number | null; role?: string | null } | null }
+): Promise<AutoBindAuthority> {
+  const userId = ctx.user?.id;
+  const role = ctx.user?.role ?? "";
+
+  // Platform staff roles map directly to auto-bind tiers.
+  if (role === "admin" || role === "super_admin") {
+    return { tier: "chief_underwriter", maxSumInsured: AUTO_BIND_LIMITS_NGN.chief_underwriter, source: "platform_role" };
+  }
+  if (role === "supervisor") {
+    return { tier: "senior_underwriter", maxSumInsured: AUTO_BIND_LIMITS_NGN.senior_underwriter, source: "platform_role" };
+  }
+  if (role === "agent" || role === "broker") {
+    return { tier: "agent", maxSumInsured: AUTO_BIND_LIMITS_NGN.agent, source: "platform_role" };
+  }
+  // Members self-serving through memberCheckout: same conservative limit as agents.
+  if (role === "user") {
+    return { tier: "member", maxSumInsured: AUTO_BIND_LIMITS_NGN.agent, source: "platform_role" };
+  }
+
+  // Underwriter stakeholder holders: tier grant determines limit.
+  if (userId != null) {
+    const [profile] = await db
+      .select()
+      .from(stakeholderProfiles)
+      .where(
+        and(
+          eq(stakeholderProfiles.userId, userId),
+          eq(stakeholderProfiles.isActive, true),
+          inArray(stakeholderProfiles.role, ["underwriter"])
+        )
+      )
+      .limit(1);
+    if (profile) {
+      const [grant] = await db
+        .select()
+        .from(uwUnderwriterTiers)
+        .where(eq(uwUnderwriterTiers.userId, userId))
+        .limit(1);
+      const tier = grant?.tier ?? "junior_underwriter";
+      return {
+        tier,
+        maxSumInsured: AUTO_BIND_LIMITS_NGN[tier] ?? 0,
+        source: grant ? "underwriter_tier" : "unauthorised",
+      };
+    }
+  }
+
+  // Everyone else (members, plain users, unknown) — no auto-bind authority.
+  return { tier: "unauthorised", maxSumInsured: 0, source: "unauthorised" };
+}
+
+/**
  * Fail-closed Keycloak identity for segregation-of-duties comparisons
  * (mirrors insuranceWorkflows.callerKeycloakSub, AB-8/I-wave convention:
  * unverifiable identity → refuse, never assume distinct).

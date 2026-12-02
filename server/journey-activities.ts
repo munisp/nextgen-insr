@@ -37,6 +37,7 @@ import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
 import { validateIncidentWindow, validateWaitingPeriod } from "./lib/policyLifecycle";
 import { resolveRating, RatingUnavailableError } from "./lib/ratingEngine";
+import { evaluateAppetite } from "./lib/uwGuidelines";
 import { acquireLock, releaseLock, getRedisClient } from "./lib/redisClient";
 import { tbCreateTransfer, tbEnsureAgentAccount, tbGetAgentBalance } from "./tbClient";
 import {
@@ -523,6 +524,29 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
     conditions.push("Sum insured > ₦50M requires reinsurance cession");
   }
 
+  // W25 (2026-12-04): appetite-as-data evaluation. Fail-closed: no rules or
+  // no match → REFER (never auto-accept unknown classes).
+  let coverageClass: string | null = null;
+  if (input.productId) {
+    const [prod] = await d.select({ coverageType: insuranceProducts.coverageType })
+      .from(insuranceProducts).where(eq(insuranceProducts.id, input.productId)).limit(1);
+    coverageClass = prod?.coverageType ?? null;
+  }
+  coverageClass ??= input.policyType ?? null;
+  if (coverageClass) {
+    const appetite = await evaluateAppetite(d, coverageClass, {
+      sumInsured: input.sumInsured,
+      ...(input.riskFactors ?? {}),
+    });
+    if (appetite.decision === "reject") {
+      riskCategory = "declined";
+      conditions.push(`Appetite rule ${appetite.matchedRuleId}: ${appetite.reason}`);
+    } else if (appetite.decision === "refer" && riskCategory !== "declined") {
+      riskCategory = "referred";
+      conditions.push(`Appetite rule ${appetite.matchedRuleId}: ${appetite.reason}`);
+    }
+  }
+
   const applicationRef = `UW-${Date.now().toString(36).toUpperCase()}`;
 
   // ── Referral path (2026-11-29, W1-S): no real score and no hard decline →
@@ -576,13 +600,6 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
   // never a ₦0 binding (downstream binds premiumAmount = suggested ?? 0).
   let suggestedPremium: number | null = null;
   if (approved && riskScore !== null) {
-    let coverageClass: string | null = null;
-    if (input.productId) {
-      const [prod] = await d.select({ coverageType: insuranceProducts.coverageType })
-        .from(insuranceProducts).where(eq(insuranceProducts.id, input.productId)).limit(1);
-      coverageClass = prod?.coverageType ?? null;
-    }
-    coverageClass ??= input.policyType ?? null;
     try {
       if (!coverageClass) {
         throw new RatingUnavailableError(

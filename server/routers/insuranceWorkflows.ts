@@ -87,8 +87,10 @@ import {
   validateWaitingPeriod,
 } from "../lib/policyLifecycle";
 import { priceViaActuaryIfManaged, actuaryLineForCoverageType } from "../lib/pricingRouter";
-import { resolveRating, RatingUnavailableError } from "../lib/ratingEngine";
+import { resolveRating, RatingUnavailableError, persistRatingStages } from "../lib/ratingEngine";
 import { assertRolloutGate } from "../lib/productRolloutGate";
+import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
+import { checkPricingGovernance } from "../lib/pricingGovernance";
 import { computeUnderwritingRiskScore } from "../lib/riskScoring";
 import { assertTenantOwnership } from "../middleware/tenantIsolation";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
@@ -307,6 +309,7 @@ export const insuranceWorkflowsRouter = router({
 
       let annualPremium: number;
       let pricingProvenance: Record<string, unknown>;
+      let ratingResult: Awaited<ReturnType<typeof resolveRating>> | null = null;
       try {
         const actuaryPriced = await priceViaActuaryIfManaged({
           db,
@@ -321,16 +324,17 @@ export const insuranceWorkflowsRouter = router({
             engine: "actuary",
             productLine: actuaryLineForCoverageType(p.coverageType),
             rateVersion: actuaryPriced.rateVersion,
+            actuaryPremium: actuaryPriced.premiumNaira,
           };
         } else {
-          const rating = await resolveRating(db, {
+          ratingResult = await resolveRating(db, {
             productCode: p.productCode ?? undefined,
             coverageClass: p.coverageType ?? undefined,
             sumInsured: input.coverageAmount,
             age,
           });
-          annualPremium = rating.totalPayable;
-          pricingProvenance = { engine: "rating_tables", tableId: rating.tableId, version: rating.version };
+          annualPremium = ratingResult.totalPayable;
+          pricingProvenance = { engine: "rating_tables", tableId: ratingResult.tableId, version: ratingResult.version, ratingEnginePremium: ratingResult.totalPayable };
         }
       } catch (err) {
         if (err instanceof RatingUnavailableError || (err instanceof TRPCError && err.code === "PRECONDITION_FAILED")) {
@@ -360,17 +364,35 @@ export const insuranceWorkflowsRouter = router({
       // QUOTE_OWNERSHIP/QUOTE_CONSUMED pattern as journey-activities.ts).
       // Previously quoteRef was only echoed into a Fluvio event and bindPolicy
       // never looked it up — caller-supplied premiums/sums bound ghost policies.
-      const [quoteRow] = await db.insert(policyQuotes).values({
-        customerId: input.customerId,
-        productId: input.productId,
-        productName: p.name ?? null,
-        sumInsured: String(input.coverageAmount),
-        premiumAmount: String(annualPremium),
-        totalPayable: String(annualPremium),
-        status: "pending",
-        validUntil,
-        metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
-      }).returning();
+      // W25 (2026-12-04): rating stages persisted in the SAME transaction as
+      // the quote insert — never computed-and-discarded.
+      const quoteRow: typeof policyQuotes.$inferSelect = ratingResult
+        ? await db.transaction(async (tx) => {
+            const [q] = await tx.insert(policyQuotes).values({
+              customerId: input.customerId,
+              productId: input.productId,
+              productName: p.name ?? null,
+              sumInsured: String(input.coverageAmount),
+              premiumAmount: String(annualPremium),
+              totalPayable: String(annualPremium),
+              status: "pending",
+              validUntil,
+              metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
+            }).returning();
+            await persistRatingStages(tx, q.id, ratingResult!.stages);
+            return q;
+          })
+        : (await db.insert(policyQuotes).values({
+            customerId: input.customerId,
+            productId: input.productId,
+            productName: p.name ?? null,
+            sumInsured: String(input.coverageAmount),
+            premiumAmount: String(annualPremium),
+            totalPayable: String(annualPremium),
+            status: "pending",
+            validUntil,
+            metadata: { quoteRef, source: "insuranceWorkflows.getQuote", pricing: pricingProvenance },
+          }).returning())[0];
 
       await emitFluvioEvent(db, "policy-events", {
         eventType: "policy.quote_generated",
@@ -460,21 +482,45 @@ export const insuranceWorkflowsRouter = router({
         });
       }
 
-      // 2026-11-30 (W5-A item 1c): UNDERWRITING GATE. Previously bindPolicy
-      // converted ANY pending quote with no underwriting whatsoever
-      // (underwriting-audit §1.2.1 — the parallel unguarded bind path).
-      // Now, fail-closed:
-      //   • an approved underwriting_applications row for (customer,
-      //     product) satisfies the gate (journey UW, assessRisk, or the
-      //     inline check below all persist one);
-      //   • with NO approval and SI above the auto-bind authority cap, the
-      //     bind REFERS — an inline auto-check is not authority for
-      //     high-SI business (underwriter review required);
-      //   • otherwise the canonical runUnderwritingCheck runs inline (it
-      //     persists its own durable approved/declined/referred row);
-      //   • not approved → PRECONDITION_FAILED; no UW, no bind.
-      const BIND_AUTO_UW_AUTHORITY_CAP_NGN = 50_000_000; // platform high-SI threshold (journey-activities conditions convention)
+      // W25 (2026-12-04): TIERED AUTO-BIND AUTHORITY + PRICING GOVERNANCE.
+      // Replaces the flat ₦50M cap with caller-role-based limits:
+      //   agent/broker/junior → ₦250k
+      //   senior_underwriter  → ₦2m
+      //   chief_underwriter   → no limit
+      //   member/unauthorised → 0 (always requires UW approval)
+      // Pricing deviation from rating-engine output requires a sign-off row.
       const bindProductId = quote.productId ?? input.productId;
+      const autoBind = await resolveAutoBindAuthority(db, ctx);
+
+      // ── Pricing governance gate (W25, 2026-12-04) ───────────────────────
+      // Fail-closed: actuary-priced quotes compare against actuaryPremium;
+      // rating_tables compare against ratingEnginePremium; anything else
+      // (missing provenance, unknown engine) is treated as a deviation.
+      const pricingGov = await checkPricingGovernance(db, quote.id, quotePremium, quote.metadata);
+      if (pricingGov.blocked) {
+        await db.insert(auditLog).values({
+          action: "BIND_PRICING_DEVIATION_DENIED",
+          resource: "policy_quote",
+          resourceId: String(quote.id),
+          agentId: ctx.user?.id ?? null,
+          status: "failure",
+          metadata: {
+            quoteRef: input.quoteRef,
+            quotePremium,
+            referencePremium: pricingGov.referencePremium,
+            deviationPct: pricingGov.deviationPct,
+            reason: pricingGov.reason,
+          },
+          createdAt: new Date(),
+        });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            `PRICING_GOVERNANCE: ${pricingGov.reason}`,
+        });
+      }
+
+      // ── Underwriting authority gate ─────────────────────────────────────
       const [uwApproval] = await db
         .select({ id: underwritingApplications.id })
         .from(underwritingApplications)
@@ -487,7 +533,7 @@ export const insuranceWorkflowsRouter = router({
         )
         .limit(1);
       if (!uwApproval) {
-        if (quoteSumInsured > BIND_AUTO_UW_AUTHORITY_CAP_NGN) {
+        if (quoteSumInsured > autoBind.maxSumInsured) {
           await db.insert(underwritingApplications).values({
             applicationRef: `UW-REF-BIND-${input.quoteRef}`,
             customerId: input.customerId,
@@ -496,15 +542,31 @@ export const insuranceWorkflowsRouter = router({
             status: "referred",
             riskCategory: "referred",
             conditions: [
-              `bindPolicy authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()} auto-bind cap — underwriter review required`,
+              `bindPolicy authority cap: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds the ₦${autoBind.maxSumInsured.toLocaleString()} auto-bind limit for ${autoBind.tier} — underwriter review required`,
             ],
             decisionAt: new Date(),
+          });
+          await db.insert(auditLog).values({
+            action: "BIND_AUTHORITY_DENIED",
+            resource: "underwriting_application",
+            resourceId: `UW-REF-BIND-${input.quoteRef}`,
+            agentId: ctx.user?.id ?? null,
+            status: "failure",
+            metadata: {
+              quoteRef: input.quoteRef,
+              sumInsured: quoteSumInsured,
+              callerTier: autoBind.tier,
+              maxAllowed: autoBind.maxSumInsured,
+              reason: `Auto-bind limit exceeded for ${autoBind.tier}`,
+            },
+            createdAt: new Date(),
           });
           throw new TRPCError({
             code: "PRECONDITION_FAILED",
             message:
-              `UNDERWRITING_AUTHORITY: sum insured exceeds the auto-bind authority cap ` +
-              `(₦${BIND_AUTO_UW_AUTHORITY_CAP_NGN.toLocaleString()}). This application is referred to an underwriter.`,
+              `UNDERWRITING_AUTHORITY: sum insured ₦${quoteSumInsured.toLocaleString()} exceeds your ` +
+              `${autoBind.tier} auto-bind limit (₦${autoBind.maxSumInsured.toLocaleString()}). ` +
+              `This application is referred to an underwriter.`,
           });
         }
         const uw = await runUnderwritingCheck({

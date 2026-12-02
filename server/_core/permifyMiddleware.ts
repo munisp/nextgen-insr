@@ -68,7 +68,9 @@ const ROLE_PERMISSIONS: Record<string, Set<FinancialOperation>> = {
   // refund-approval tier (supervisor, ₦5,001–₦100,000 — see disputeRefund.ts
   // REFUND_TIERS) is actually reachable. Processing still requires SoD vs the
   // initiating user, enforced inside disputeRefund.processRefund.
-  supervisor: new Set(["float_topup", "commission_pay", "read", "reversal", "claim_settle", "refund"]),
+  // W25 (2026-12-04): supervisor maps to senior_underwriter auto-bind tier
+  // (≤ ₦2m). premium_collect is required for the bindPolicy path.
+  supervisor: new Set(["float_topup", "commission_pay", "read", "reversal", "claim_settle", "refund", "premium_collect"]),
   agent: new Set(["transfer", "premium_collect", "float_debit", "read"]),
   underwriter: new Set(["read"]),
   compliance_officer: new Set(["read"]),
@@ -221,6 +223,8 @@ export const ROUTER_OPERATION_MAP: Record<string, FinancialOperation> = {
   "refuse": "claim_settle",
   "settle": "claim_settle",
   "escalate": "claim_settle",
+  // W25 (2026-12-04): bare-path aliases for insuranceWorkflows test callers.
+  "bindPolicy": "premium_collect",
 };
 
 // ── Permify Check Helper ───────────────────────────────────────────────────────

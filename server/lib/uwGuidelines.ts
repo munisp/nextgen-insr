@@ -17,9 +17,9 @@
  * stamped on every decision row so a decision is traceable to the exact
  * guideline version applied.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
-import { uwGuidelinePacks, type UwGuidelinePackRow } from "../../drizzle/schema.uw";
+import { uwGuidelinePacks, uwAppetiteRules, type UwGuidelinePackRow, type UwAppetiteRuleRow } from "../../drizzle/schema.uw";
 import type { getDb } from "../db";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -114,4 +114,88 @@ export function evaluateApprovalAgainstPack(
     }
   }
   return violations;
+}
+
+// ─── Appetite-as-data evaluation (W25) ───────────────────────────────────────
+
+export interface AppetiteEvaluation {
+  decision: "accept" | "reject" | "refer";
+  reason: string;
+  matchedRuleId: number | null;
+}
+
+function evaluateCondition(
+  op: string,
+  ruleValue: unknown,
+  inputValue: unknown
+): boolean {
+  if (inputValue == null) return false;
+  switch (op) {
+    case "eq": return String(inputValue) === String(ruleValue);
+    case "ne": return String(inputValue) !== String(ruleValue);
+    case "gt": return Number(inputValue) > Number(ruleValue);
+    case "gte": return Number(inputValue) >= Number(ruleValue);
+    case "lt": return Number(inputValue) < Number(ruleValue);
+    case "lte": return Number(inputValue) <= Number(ruleValue);
+    case "in": {
+      const vals = Array.isArray(ruleValue) ? ruleValue : String(ruleValue).split(",");
+      return vals.map(String).includes(String(inputValue));
+    }
+    default: return false;
+  }
+}
+
+/**
+ * W25 (2026-12-04): Evaluate appetite rules for a coverage type against the
+ * provided risk factors. Fail-closed: no rules for the LoB → REFER;
+ * no matching rules → REFER (never auto-accept unknown classes).
+ * Priority-ordered: lower priority numbers win; first reject or refer
+ * terminates evaluation.
+ */
+export async function evaluateAppetite(
+  db: Db,
+  coverageType: string,
+  riskFactors: Record<string, unknown>
+): Promise<AppetiteEvaluation> {
+  const rules = await db
+    .select()
+    .from(uwAppetiteRules)
+    .where(
+      and(
+        eq(uwAppetiteRules.coverageType, coverageType),
+        eq(uwAppetiteRules.isActive, true)
+      )
+    )
+    .orderBy(asc(uwAppetiteRules.priority));
+
+  if (rules.length === 0) {
+    return {
+      decision: "refer",
+      reason: `No appetite rules configured for ${coverageType} — referred to underwriting (fail-closed)`,
+      matchedRuleId: null,
+    };
+  }
+
+  for (const rule of rules) {
+    const inputValue = riskFactors[rule.conditionField];
+    let parsedRuleValue: unknown = rule.conditionValue;
+    try { parsedRuleValue = JSON.parse(rule.conditionValue); } catch { /* keep as string */ }
+    if (evaluateCondition(rule.conditionOp, parsedRuleValue, inputValue)) {
+      const reason = rule.reasonTemplate
+        ? rule.reasonTemplate.replace(/\{\{value\}\}/g, String(inputValue))
+        : `${rule.ruleClass}: condition matched (${rule.conditionField} ${rule.conditionOp} ${rule.conditionValue})`;
+      return {
+        decision: rule.decision as "accept" | "reject" | "refer",
+        reason,
+        matchedRuleId: rule.id,
+      };
+    }
+  }
+
+  // No rule matched → fail-closed REFER (never auto-accept unknowns).
+  return {
+    decision: "refer",
+    reason: `Risk profile does not match any configured appetite rule for ${coverageType} — referred to underwriting (fail-closed)`,
+    matchedRuleId: null,
+  };
 }
