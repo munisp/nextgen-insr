@@ -24,10 +24,12 @@
  *
  * Honest states only: loading skeletons, empty state, error card.
  */
+import { CalendarCheck, CreditCard, Receipt } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -40,7 +42,6 @@ import { trpc } from "@/lib/trpc";
 
 import MemberLayout, {
   MemberError,
-  MemberLoading,
   MemberSection,
 } from "./MemberLayout";
 
@@ -269,13 +270,19 @@ export default function MemberPayments() {
           }
         >
           {dueQuery.isLoading ? (
-            <MemberLoading label="Loading due premiums" />
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-6 w-48" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
           ) : dueQuery.isError ? (
             <MemberError message={dueQuery.error.message} />
           ) : duePremiums.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-6 text-center">
-              You have no premiums currently due.
-            </p>
+            <div className="py-8 text-center space-y-2">
+              <CalendarCheck className="h-8 w-8 mx-auto text-muted-foreground/60" />
+              <p className="text-sm text-muted-foreground">You have no premiums currently due.</p>
+              <p className="text-xs text-muted-foreground">All premiums are up to date.</p>
+            </div>
           ) : (
             <>
               {payError && (
@@ -375,13 +382,18 @@ export default function MemberPayments() {
           description="Automatic premium debit by saved card."
         >
           {mandatesQuery.isLoading ? (
-            <MemberLoading label="Loading auto-pay setup" />
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-6 w-40" />
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-20 w-full" />
+            </div>
           ) : mandatesQuery.isError ? (
             <MemberError message={mandatesQuery.error?.message ?? "Unknown error"} />
           ) : mandates.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-6 text-center">
-              No auto-pay set up — premiums are paid manually each due date.
-            </p>
+            <div className="py-8 text-center space-y-2">
+              <CreditCard className="h-8 w-8 mx-auto text-muted-foreground/60" />
+              <p className="text-sm text-muted-foreground">No auto-pay set up — premiums are paid manually each due date.</p>
+            </div>
           ) : (
             <div className="space-y-4">
               {mandates.map((m: MandateItem) => (
@@ -566,13 +578,20 @@ export default function MemberPayments() {
           description="Premium payments recorded on your account."
         >
           {premiumsQuery.isLoading ? (
-            <MemberLoading label="Loading payment history" />
+            <div className="space-y-3" aria-busy="true">
+              <Skeleton className="h-6 w-52" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+              <Skeleton className="h-16 w-full" />
+            </div>
           ) : premiumsQuery.isError ? (
             <MemberError message={premiumsQuery.error.message} />
           ) : premiums.length === 0 ? (
-            <p className="text-sm text-muted-foreground py-6 text-center">
-              No premium payments have been recorded on your account yet.
-            </p>
+            <div className="py-8 text-center space-y-2">
+              <Receipt className="h-8 w-8 mx-auto text-muted-foreground/60" />
+              <p className="text-sm text-muted-foreground">No premium payments have been recorded on your account yet.</p>
+              <p className="text-xs text-muted-foreground">Payments will appear here once processed.</p>
+            </div>
           ) : (
             <>
               <Table>

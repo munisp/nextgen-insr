@@ -43,7 +43,6 @@ import {
   stakeholderProfiles,
   ifrs17MeasurementGroups,
   insuranceProducts,
-  partnerProducts,
   claimDocuments,
   claimDocumentHashes,
   daprWorkflowState,
@@ -55,7 +54,6 @@ import {
   commissionClawbacks,
 } from "../../drizzle/schema";
 import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
-import { policyCaptures } from "../../drizzle/schema.w14";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { publishInsuranceEvent } from "../daprClient";
@@ -532,37 +530,6 @@ export const insuranceWorkflowsRouter = router({
       const quoteSumInsuredKobo = nairaToKobo(quoteSumInsured);
       await assertRolloutGate(db, bindProductId, quoteSumInsuredKobo);
 
-      // 2026-12-02 W14: CLAUSE-14 CAPTURE COMPLETENESS BIND BLOCK.
-      // This gate fires ONLY for partner-channel binds. We determine
-      // partner-channel by checking whether the quote's product is listed
-      // in partner_products (the source of truth for partner-distributed
-      // products). Direct binds (product not in partner_products) pass
-      // through with NO capture row required. For partner binds, we look
-      // up the capture record by quote.id (pre-bind capture at point of
-      // sale) and enforce completeness before the policy can be bound.
-      const partnerProductRows = await db
-        .select()
-        .from(partnerProducts)
-        .where(eq(partnerProducts.productId, bindProductId))
-        .limit(1);
-      const isPartnerChannel = partnerProductRows.length > 0;
-
-      if (isPartnerChannel) {
-        const [captureRow] = await db
-          .select()
-          .from(policyCaptures)
-          .where(eq(policyCaptures.quoteId, quote.id))
-          .limit(1);
-        if (!captureRow || !captureRow.captureComplete) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message:
-              "CLAUSE_14_CAPTURE_INCOMPLETE: this partner-channel policy cannot be bound until all Required Capture Fields are captured at the point of sale. " +
-              "Please complete capture via partnerStp.recordCapture and retry.",
-          });
-        }
-      }
-
       // brokerId derives from the caller's OWN active broker record (never
       // caller-supplied); agentId from the quote.
       const [callerBroker] = ctx.user?.id != null
@@ -844,6 +811,8 @@ export const insuranceWorkflowsRouter = router({
       claimedAmount: z.number(),
       incidentDescription: z.string(),
       documents: z.array(z.string()).optional(),
+      // 2026-12-02 W18: web-path replay dedup, reuses W15 claims.dedupKey
+      dedupKey: z.string().min(16).max(64).optional(),
     }))
     .mutation(async ({ input, ctx }) => {
       const db = await getDb();
@@ -938,56 +907,102 @@ export const insuranceWorkflowsRouter = router({
 
       // AB-7: unpredictable claim number (CSPRNG), not timestamp+policyId.
       const claimNumber = `CLM-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
-      const [claim] = await db.insert(claims).values({
-        claimNumber,
-        policyId: input.policyId,
-        claimantId: policy[0].customerId,
-        status: "submitted",
-        claimType: input.claimType,
-        incidentDate,
-        metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
-        reportedDate: new Date(),
-        claimedAmount: String(input.claimedAmount),
-        incidentDescription: input.incidentDescription,
-        documents: input.documents ?? [],
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }).returning();
 
-      await db.insert(claimWorkflowEvents).values({
-        claimId: claim.id,
-        eventType: "claim.submitted",
-        toStatus: "submitted",
-        triggeredBy: ctx.user?.id ?? undefined,
-        payload: { claimNumber },
-      });
+      // 2026-12-02 W18 (R-6): insert.result-based replay detection — re-select after insert always sees the row, so detection MUST come from .returning() length (same pattern as memberChannel.ts).
+      let claim: typeof claims.$inferSelect;
+      let idempotent = false;
 
-      // AB-7: record document hashes so reused documents are rejected globally.
-      // 2026-09-19 (P-wave, perf hotspot #9): was a per-hash INSERT loop
-      // (N+1); now ONE multi-row insert. onConflictDoNothing preserved.
-      if (docHashes.length > 0) {
-        await db.insert(claimDocumentHashes)
-          .values(docHashes.map(h => ({ claimId: claim.id, docHash: h })))
-          .onConflictDoNothing();
+      if (input.dedupKey) {
+        const inserted = await db.insert(claims).values({
+          claimNumber,
+          policyId: input.policyId,
+          claimantId: policy[0].customerId,
+          status: "submitted",
+          claimType: input.claimType,
+          incidentDate,
+          metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
+          reportedDate: new Date(),
+          claimedAmount: String(input.claimedAmount),
+          incidentDescription: input.incidentDescription,
+          documents: input.documents ?? [],
+          dedupKey: input.dedupKey,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }).onConflictDoNothing({ target: claims.dedupKey }).returning();
+
+        if (inserted.length === 0) {
+          // Replay: another request won the race. Re-select the winning row
+          // (guaranteed by the UNIQUE constraint on dedupKey).
+          const [winner] = await db.select().from(claims)
+            .where(eq(claims.dedupKey, input.dedupKey)).limit(1);
+          if (!winner) {
+            throw new TRPCError({
+              code: "INTERNAL_SERVER_ERROR",
+              message: "Idempotency race lost but winning row not found",
+            });
+          }
+          claim = winner;
+          idempotent = true;
+        } else {
+          claim = inserted[0];
+        }
+      } else {
+        const [inserted] = await db.insert(claims).values({
+          claimNumber,
+          policyId: input.policyId,
+          claimantId: policy[0].customerId,
+          status: "submitted",
+          claimType: input.claimType,
+          incidentDate,
+          metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
+          reportedDate: new Date(),
+          claimedAmount: String(input.claimedAmount),
+          incidentDescription: input.incidentDescription,
+          documents: input.documents ?? [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }).returning();
+        claim = inserted;
       }
 
-      await emitFluvioEvent(db, "claims-events", { eventType: "claim.submitted", claimId: claim.id, claimNumber });
-      await emitAuditLog(db, "CLAIM_FILED", "claim", claim.id, ctx.user?.id, { claimNumber });
+      if (!idempotent) {
+        await db.insert(claimWorkflowEvents).values({
+          claimId: claim.id,
+          eventType: "claim.submitted",
+          toStatus: "submitted",
+          triggeredBy: ctx.user?.id ?? undefined,
+          payload: { claimNumber },
+        });
 
-      // 2026-12-02 W15: fire-and-flag intake AI + STP (non-blocking).
-      // AI down -> human queue + flag, filing still succeeds (spec principle 5).
-      void (async () => {
-        try {
-          await runClaimIntakeAi(db, claim.id);
-          await applyStpDecision(db, claim.id);
-        } catch (err) {
-          // Intentionally silent: filing succeeded; any AI/STP failure is
-          // logged in claim metadata or workflow events, never thrown.
-          console.error(`[claimIntakeAi] fire-and-flag failed for claim ${claim.id}:`, err);
+        // AB-7: record document hashes so reused documents are rejected globally.
+        // 2026-09-19 (P-wave, perf hotspot #9): was a per-hash INSERT loop
+        // (N+1); now ONE multi-row insert. onConflictDoNothing preserved.
+        if (docHashes.length > 0) {
+          await db.insert(claimDocumentHashes)
+            .values(docHashes.map(h => ({ claimId: claim.id, docHash: h })))
+            .onConflictDoNothing();
         }
-      })();
+
+        await emitFluvioEvent(db, "claims-events", { eventType: "claim.submitted", claimId: claim.id, claimNumber });
+        await emitAuditLog(db, "CLAIM_FILED", "claim", claim.id, ctx.user?.id, { claimNumber });
+
+        // 2026-12-02 W15: fire-and-flag intake AI + STP (non-blocking).
+        // AI down -> human queue + flag, filing still succeeds (spec principle 5).
+        void (async () => {
+          try {
+            await runClaimIntakeAi(db, claim.id);
+            await applyStpDecision(db, claim.id);
+          } catch (err) {
+            // Intentionally silent: filing succeeded; any AI/STP failure is
+            // logged in claim metadata or workflow events, never thrown.
+            console.error(`[claimIntakeAi] fire-and-flag failed for claim ${claim.id}:`, err);
+          }
+        })();
+      }
+
 
       return { claim, claimNumber };
+      return { claim, claimNumber, idempotent };
     }),
 
   /** PH-5: Request policy renewal */
