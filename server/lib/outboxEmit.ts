@@ -27,3 +27,26 @@ export async function enqueueOutboxEventBestEffort(db: DbOrTx, intent: OutboxEve
   try { await enqueueOutboxEvent(db, intent); }
   catch { logger.warn(`[OutboxEmit] best-effort dropped (${intent.eventType} / ${intent.aggregateId})`); }
 }
+
+/**
+ * 2026-12-03 W21: raw-pg-client variant for call sites that run their
+ * business transaction through withClientTransaction (e.g.
+ * settleClaimPayment). Same semantics as enqueueOutboxEvent: THROWS so
+ * the caller's transaction rolls back on outbox insert failure.
+ */
+export async function enqueueOutboxEventRaw(
+  client: { query: (text: string, params?: unknown[]) => Promise<unknown> },
+  intent: OutboxEventIntent
+): Promise<void> {
+  const headers = JSON.stringify({
+    producing_service: PRODUCING_SERVICE,
+    schema_version: SCHEMA_VERSION,
+    correlation_id: intent.correlationId ?? randomUUID(),
+  });
+  await client.query(
+    `INSERT INTO outbox_messages
+       (aggregate_id, aggregate_type, event_type, topic, payload, headers, status, attempts, max_attempts, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, 'pending', 0, 5, now())`,
+    [intent.aggregateId, intent.aggregateType, intent.eventType, intent.topic, JSON.stringify(intent.payload), headers]
+  );
+}

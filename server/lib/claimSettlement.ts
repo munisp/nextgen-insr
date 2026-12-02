@@ -53,6 +53,7 @@ import type { getDb } from "../db";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
 import { assessClaimForSettlement } from "./claimFraudGate";
 import { enqueueGlPostingRaw } from "./glBridge";
+import { enqueueOutboxEvent, enqueueOutboxEventRaw } from "./outboxEmit";
 import { nairaToKobo, koboToNaira } from "./moneyKobo";
 import { acquireLock, releaseLock } from "./redisClient";
 
@@ -144,42 +145,62 @@ async function holdClaimForFraudReview(
   input: SettleClaimPaymentCoreInput,
   assessment: { score: number; reason: string; riskBand: string },
 ): Promise<void> {
-  await db
-    .update(claims)
-    .set({
-      status: "investigation",
-      isFraudSuspected: true,
-      fraudScore: assessment.score.toFixed(4),
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(claims.id, input.claimId),
-        inArray(claims.status, [...SETTLEABLE_STATES]),
-      ),
-    );
-  await db.insert(claimWorkflowEvents).values({
-    claimId: input.claimId,
-    eventType: "claim.fraud_hold",
-    toStatus: "investigation",
-    triggeredBy: input.actor.kind === "staff" ? input.actor.userId : null,
-    payload: {
-      source: input.source,
-      reason: assessment.reason,
-      score: assessment.score,
-      riskBand: assessment.riskBand,
-    },
-  });
-  await emitSettleAudit(db, "CLAIM_FRAUD_HOLD", input.claimId, input.actor, {
-    reason: assessment.reason,
-    score: assessment.score,
-    riskBand: assessment.riskBand,
-  });
-  await emitSettleFluvio(db, "claims-events", {
-    eventType: "claim.fraud_hold",
-    claimId: input.claimId,
-    score: assessment.score,
-    reason: assessment.reason,
+  // 2026-12-03 W21: atomic fraud-hold — state + outbox + audit in ONE tx.
+  await db.transaction(async (tx) => {
+    await tx
+      .update(claims)
+      .set({
+        status: "investigation",
+        isFraudSuspected: true,
+        fraudScore: assessment.score.toFixed(4),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(claims.id, input.claimId),
+          inArray(claims.status, [...SETTLEABLE_STATES]),
+        ),
+      );
+    await tx.insert(claimWorkflowEvents).values({
+      claimId: input.claimId,
+      eventType: "claim.fraud_hold",
+      toStatus: "investigation",
+      triggeredBy: input.actor.kind === "staff" ? input.actor.userId : null,
+      payload: {
+        source: input.source,
+        reason: assessment.reason,
+        score: assessment.score,
+        riskBand: assessment.riskBand,
+      },
+    });
+    // 2026-12-03 W21: outbox insert (throwing) inside tx.
+    await enqueueOutboxEvent(tx, {
+      aggregateId: String(input.claimId),
+      aggregateType: "claim",
+      eventType: "claim.fraud_hold",
+      topic: "claims-events",
+      payload: {
+        eventType: "claim.fraud_hold",
+        claimId: input.claimId,
+        score: assessment.score,
+        reason: assessment.reason,
+      },
+    });
+    // 2026-12-03 W21: audit log throws inside tx.
+    await tx.insert(auditLog).values({
+      action: "CLAIM_FRAUD_HOLD",
+      resource: "claim",
+      resourceId: String(input.claimId),
+      agentId: input.actor.kind === "staff" ? input.actor.userId : null,
+      metadata: {
+        reason: assessment.reason,
+        score: assessment.score,
+        riskBand: assessment.riskBand,
+        actor: input.actor.kind === "staff" ? `staff:${input.actor.userId}` : input.actor.label,
+        source: input.source,
+      },
+      createdAt: new Date(),
+    });
   });
 }
 
@@ -447,39 +468,53 @@ export async function settleClaimPaymentCore(
         amountKobo: tbReq.amount,
         memo: `claim ${input.claimId} settlement payout`,
       });
+
+      // 2026-12-03 W21: outbox, reserve, and audit INSIDE the tx.
+      // If any of these throw, withTbCompensation posts a TB reversal.
+      await enqueueOutboxEventRaw(client, {
+        aggregateId: String(input.claimId),
+        aggregateType: "claim",
+        eventType: "payment.claim_settled",
+        topic: "payment-events",
+        payload: {
+          eventType: "payment.claim_settled",
+          claimId: input.claimId,
+          amount: payoutAmount,
+          arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)),
+          deductibleApplied: Number(koboToNaira(deductibleKobo)),
+          paymentRef: payRef,
+          tigerBeetleRef: tbResult?.id,
+        },
+      });
+      await client.query(
+        `INSERT INTO claim_reserves (claim_id, reserve_amount, reserve_type, reason, set_by)
+         VALUES ($1, $2, 'rbns', 'settled_reserve_consumed', $3)`,
+        [input.claimId, "0.00", input.actor.kind === "staff" ? input.actor.userId : null]
+      );
+      await client.query(
+        `INSERT INTO audit_log (action, resource, resourceId, agentId, metadata, createdAt)
+         VALUES ($1, $2, $3, $4, $5, now())`,
+        [
+          "CLAIM_SETTLED",
+          "claim",
+          String(input.claimId),
+          input.actor.kind === "staff" ? input.actor.userId : null,
+          JSON.stringify({
+            amount: payoutAmount,
+            arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)),
+            deductibleApplied: Number(koboToNaira(deductibleKobo)),
+            paymentRef: payRef,
+            tbTransferId: tbResult?.id ?? null,
+            fraudScore: fraudAssessment.score,
+            adjudicatorUserId,
+            actor: input.actor.kind === "staff" ? `staff:${input.actor.userId}` : input.actor.label,
+            source: input.source,
+          }),
+        ]
+      );
+
       return { payment: ins.rows[0], replayed: false };
     }));
-
-    if (!settleResult.replayed) {
-      await emitSettleFluvio(db, "payment-events", {
-        eventType: "payment.claim_settled",
-        claimId: input.claimId,
-        amount: payoutAmount,
-        arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
-        deductibleApplied: Number(koboToNaira(deductibleKobo)),
-        paymentRef: payRef,
-        tigerBeetleRef: tbResult?.id,
-      });
-
-      // 2026-11-30 (W3-A): settlement consumes the RBNS reserve (closing row).
-      await db.insert(claimReserves).values({
-        claimId: input.claimId,
-        reserveAmount: "0.00",
-        reserveType: "rbns",
-        reason: "settled_reserve_consumed",
-        setBy: input.actor.kind === "staff" ? input.actor.userId : null,
-      } as never);
-
-      await emitSettleAudit(db, "CLAIM_SETTLED", input.claimId, input.actor, {
-        amount: payoutAmount,
-        arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)), // W3-A exact kobo
-        deductibleApplied: Number(koboToNaira(deductibleKobo)),
-        paymentRef: payRef, tbTransferId: tbResult?.id ?? null,
-        fraudScore: fraudAssessment.score,
-        adjudicatorUserId,
-        source: input.source,
-      });
-    }
 
     return {
       replayed: settleResult.replayed,

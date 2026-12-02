@@ -62,6 +62,7 @@ import { getDb } from "../db";
 // bindPolicy (items 1-2) — import/order-sorted (W5-A fix1, R3).
 import { runUnderwritingCheck } from "../journey-activities";
 import { enqueueGlPosting } from "../lib/glBridge";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
 // 2026-12-01 (W5-B items 1+3): the single hardened claim-settlement core —
 // this router's settleClaimPayment and the journey/parametric activity both
 // delegate to it (see server/lib/claimSettlement.ts header).
@@ -789,15 +790,22 @@ export const insuranceWorkflowsRouter = router({
           amountKobo: tbReq.amount,
           memo: `premium payment policy ${input.policyId}`,
         });
+        // 2026-12-03 W21: outbox insert (throwing) inside tx — replaces the
+        // post-commit best-effort emitFluvioEvent that silently dropped events.
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.policyId),
+          aggregateType: "policy",
+          eventType: isPartial ? "payment.premium_partial" : "payment.premium_paid",
+          topic: "payment-events",
+          payload: {
+            eventType: isPartial ? "payment.premium_partial" : "payment.premium_paid",
+            policyId: input.policyId,
+            amount: input.amount,
+            paymentRef,
+          },
+        });
         return row;
       }));
-
-      await emitFluvioEvent(db, "payment-events", {
-        eventType: isPartial ? "payment.premium_partial" : "payment.premium_paid",
-        policyId: input.policyId,
-        amount: input.amount,
-        paymentRef,
-      });
 
       return { payment, tigerBeetleRef: tbResult?.id, partial: isPartial, outstandingPremium: outstanding };
     }),
@@ -908,101 +916,116 @@ export const insuranceWorkflowsRouter = router({
       // AB-7: unpredictable claim number (CSPRNG), not timestamp+policyId.
       const claimNumber = `CLM-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
 
-      // 2026-12-02 W18 (R-6): insert.result-based replay detection — re-select after insert always sees the row, so detection MUST come from .returning() length (same pattern as memberChannel.ts).
-      let claim: typeof claims.$inferSelect;
-      let idempotent = false;
+      // 2026-12-03 W21: atomic claim filing — claim insert + workflow event +
+      // document hashes + outbox + audit in ONE drizzle transaction. Previously
+      // the event emission was best-effort AFTER the DB commit.
+      const { claim, idempotent } = await db.transaction(async (tx) => {
+        let localClaim: typeof claims.$inferSelect;
+        let localIdempotent = false;
 
-      if (input.dedupKey) {
-        const inserted = await db.insert(claims).values({
-          claimNumber,
-          policyId: input.policyId,
-          claimantId: policy[0].customerId,
-          status: "submitted",
-          claimType: input.claimType,
-          incidentDate,
-          metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
-          reportedDate: new Date(),
-          claimedAmount: String(input.claimedAmount),
-          incidentDescription: input.incidentDescription,
-          documents: input.documents ?? [],
-          dedupKey: input.dedupKey,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }).onConflictDoNothing({ target: claims.dedupKey }).returning();
+        if (input.dedupKey) {
+          const inserted = await tx.insert(claims).values({
+            claimNumber,
+            policyId: input.policyId,
+            claimantId: policy[0].customerId,
+            status: "submitted",
+            claimType: input.claimType,
+            incidentDate,
+            metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
+            reportedDate: new Date(),
+            claimedAmount: String(input.claimedAmount),
+            incidentDescription: input.incidentDescription,
+            documents: input.documents ?? [],
+            dedupKey: input.dedupKey,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }).onConflictDoNothing({ target: claims.dedupKey }).returning();
 
-        if (inserted.length === 0) {
-          // Replay: another request won the race. Re-select the winning row
-          // (guaranteed by the UNIQUE constraint on dedupKey).
-          const [winner] = await db.select().from(claims)
-            .where(eq(claims.dedupKey, input.dedupKey)).limit(1);
-          if (!winner) {
-            throw new TRPCError({
-              code: "INTERNAL_SERVER_ERROR",
-              message: "Idempotency race lost but winning row not found",
-            });
+          if (inserted.length === 0) {
+            const [winner] = await tx.select().from(claims)
+              .where(eq(claims.dedupKey, input.dedupKey)).limit(1);
+            if (!winner) {
+              throw new TRPCError({
+                code: "INTERNAL_SERVER_ERROR",
+                message: "Idempotency race lost but winning row not found",
+              });
+            }
+            localClaim = winner;
+            localIdempotent = true;
+          } else {
+            localClaim = inserted[0];
           }
-          claim = winner;
-          idempotent = true;
         } else {
-          claim = inserted[0];
+          const [inserted] = await tx.insert(claims).values({
+            claimNumber,
+            policyId: input.policyId,
+            claimantId: policy[0].customerId,
+            status: "submitted",
+            claimType: input.claimType,
+            incidentDate,
+            metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
+            reportedDate: new Date(),
+            claimedAmount: String(input.claimedAmount),
+            incidentDescription: input.incidentDescription,
+            documents: input.documents ?? [],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          }).returning();
+          localClaim = inserted;
         }
-      } else {
-        const [inserted] = await db.insert(claims).values({
-          claimNumber,
-          policyId: input.policyId,
-          claimantId: policy[0].customerId,
-          status: "submitted",
-          claimType: input.claimType,
-          incidentDate,
-          metadata: graceHold ? { graceHold: true, arrearsAtFiling } : null,
-          reportedDate: new Date(),
-          claimedAmount: String(input.claimedAmount),
-          incidentDescription: input.incidentDescription,
-          documents: input.documents ?? [],
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }).returning();
-        claim = inserted;
-      }
 
+        if (!localIdempotent) {
+          await tx.insert(claimWorkflowEvents).values({
+            claimId: localClaim.id,
+            eventType: "claim.submitted",
+            toStatus: "submitted",
+            triggeredBy: ctx.user?.id ?? undefined,
+            payload: { claimNumber },
+          });
+
+          if (docHashes.length > 0) {
+            await tx.insert(claimDocumentHashes)
+              .values(docHashes.map(h => ({ claimId: localClaim.id, docHash: h })))
+              .onConflictDoNothing();
+          }
+
+          // 2026-12-03 W21: outbox insert (throwing) inside tx.
+          await enqueueOutboxEvent(tx, {
+            aggregateId: String(localClaim.id),
+            aggregateType: "claim",
+            eventType: "claim.submitted",
+            topic: "claims-events",
+            payload: { eventType: "claim.submitted", claimId: localClaim.id, claimNumber },
+          });
+
+          // 2026-12-03 W21: audit log throws inside tx.
+          await tx.insert(auditLog).values({
+            action: "CLAIM_FILED",
+            resource: "claim",
+            resourceId: String(localClaim.id),
+            agentId: ctx.user?.id ?? null,
+            metadata: { claimNumber, userId: ctx.user?.id ?? null },
+            createdAt: new Date(),
+          });
+        }
+
+        return { claim: localClaim, idempotent: localIdempotent };
+      });
+
+      // 2026-12-02 W15: fire-and-flag intake AI + STP (non-blocking).
+      // AI down -> human queue + flag, filing still succeeds (spec principle 5).
       if (!idempotent) {
-        await db.insert(claimWorkflowEvents).values({
-          claimId: claim.id,
-          eventType: "claim.submitted",
-          toStatus: "submitted",
-          triggeredBy: ctx.user?.id ?? undefined,
-          payload: { claimNumber },
-        });
-
-        // AB-7: record document hashes so reused documents are rejected globally.
-        // 2026-09-19 (P-wave, perf hotspot #9): was a per-hash INSERT loop
-        // (N+1); now ONE multi-row insert. onConflictDoNothing preserved.
-        if (docHashes.length > 0) {
-          await db.insert(claimDocumentHashes)
-            .values(docHashes.map(h => ({ claimId: claim.id, docHash: h })))
-            .onConflictDoNothing();
-        }
-
-        await emitFluvioEvent(db, "claims-events", { eventType: "claim.submitted", claimId: claim.id, claimNumber });
-        await emitAuditLog(db, "CLAIM_FILED", "claim", claim.id, ctx.user?.id, { claimNumber });
-
-        // 2026-12-02 W15: fire-and-flag intake AI + STP (non-blocking).
-        // AI down -> human queue + flag, filing still succeeds (spec principle 5).
         void (async () => {
           try {
             await runClaimIntakeAi(db, claim.id);
             await applyStpDecision(db, claim.id);
           } catch (err) {
-            // Intentionally silent: filing succeeded; any AI/STP failure is
-            // logged in claim metadata or workflow events, never thrown.
             console.error(`[claimIntakeAi] fire-and-flag failed for claim ${claim.id}:`, err);
           }
         })();
       }
 
-
       return { claim, claimNumber };
-      return { claim, claimNumber, idempotent };
     }),
 
   /** PH-5: Request policy renewal */
@@ -1031,17 +1054,26 @@ export const insuranceWorkflowsRouter = router({
         throw new TRPCError({ code: "CONFLICT", message: `An open renewal already exists for policy ${input.policyId}` });
       }
 
-      const [renewal] = await db.insert(policyRenewals).values({
-        originalPolicyId: input.policyId,
-        renewalDueDate: policy.endDate ?? new Date(),
-        renewalPremium: policy.annualPremium,
-        isAutoRenewal: input.isAutoRenewal ?? false,
-        status: "pending",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }).returning();
-
-      await emitFluvioEvent(db, "policy-events", { eventType: "policy.renewal_requested", policyId: input.policyId });
+      // 2026-12-03 W21: atomic renewal request — insert + outbox in ONE tx.
+      const [renewal] = await db.transaction(async (tx) => {
+        const [row] = await tx.insert(policyRenewals).values({
+          originalPolicyId: input.policyId,
+          renewalDueDate: policy.endDate ?? new Date(),
+          renewalPremium: policy.annualPremium,
+          isAutoRenewal: input.isAutoRenewal ?? false,
+          status: "pending",
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }).returning();
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.policyId),
+          aggregateType: "policy",
+          eventType: "policy.renewal_requested",
+          topic: "policy-events",
+          payload: { eventType: "policy.renewal_requested", policyId: input.policyId },
+        });
+        return [row];
+      });
       return { renewal };
     }),
 
@@ -1140,13 +1172,31 @@ export const insuranceWorkflowsRouter = router({
           amountKobo: tbReq.amount,
           memo: `renewal premium policy ${policy.id}`,
         });
+        // 2026-12-03 W21: outbox + audit inside tx — replaces post-commit
+        // best-effort emitFluvioEvent / emitAuditLog.
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(policy.id),
+          aggregateType: "policy",
+          eventType: "policy.renewed",
+          topic: "policy-events",
+          payload: {
+            eventType: "policy.renewed",
+            policyId: policy.id,
+            renewalId: input.renewalId,
+            newStartDate: oldEnd.toISOString(),
+            newEndDate: newEnd.toISOString(),
+          },
+        });
+        await tx.insert(auditLog).values({
+          action: "POLICY_RENEWED",
+          resource: "policy",
+          resourceId: String(policy.id),
+          agentId: ctx.user?.id ?? null,
+          metadata: { renewalId: input.renewalId, userId: ctx.user?.id ?? null },
+          createdAt: new Date(),
+        });
       }));
 
-      await emitFluvioEvent(db, "policy-events", {
-        eventType: "policy.renewed", policyId: policy.id, renewalId: input.renewalId,
-        newStartDate: oldEnd.toISOString(), newEndDate: newEnd.toISOString(),
-      });
-      await emitAuditLog(db, "POLICY_RENEWED", "policy", policy.id, ctx.user?.id, { renewalId: input.renewalId });
       return { success: true, newStartDate: oldEnd, newEndDate: newEnd, tigerBeetleRef: tbResult?.id ?? null };
     }),
 
@@ -1343,15 +1393,36 @@ export const insuranceWorkflowsRouter = router({
       // compensates the committed refund (no unrecorded money movement).
       // The clawback insert above stays non-blocking by design (reviewed
       // via commissionClawback router).
-      const insertCancelRecord = () => db.insert(policyWorkflowEvents).values({
-        policyId: input.policyId,
-        eventType: "policy.cancelled",
-        fromStatus: policy.status,
-        toStatus: "cancelled",
-        triggeredBy: ctx.user?.id ?? undefined,
-        // 2026-11-30 (W3-A): payload now carries the honest refund basis +
-        // claims-paid clawback alongside the amount.
-        payload: { reason: input.reason, effectiveDate: effectiveDate.toISOString(), refundAmount, coolingOff: withinCoolingOff, refundBasis, claimsClawedBack: Number(koboToNaira(clawedBackKobo)) },
+      // 2026-12-03 W21: atomic cancel record — workflow event + outbox + audit
+      // in ONE tx. Previously emitFluvioEvent/emitAuditLog were best-effort.
+      const insertCancelRecord = async () => db.transaction(async (tx) => {
+        await tx.insert(policyWorkflowEvents).values({
+          policyId: input.policyId,
+          eventType: "policy.cancelled",
+          fromStatus: policy.status,
+          toStatus: "cancelled",
+          triggeredBy: ctx.user?.id ?? undefined,
+          payload: { reason: input.reason, effectiveDate: effectiveDate.toISOString(), refundAmount, coolingOff: withinCoolingOff, refundBasis, claimsClawedBack: Number(koboToNaira(clawedBackKobo)) },
+        });
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.policyId),
+          aggregateType: "policy",
+          eventType: "policy.cancelled",
+          topic: "policy-events",
+          payload: { eventType: "policy.cancelled", policyId: input.policyId, reason: input.reason },
+        });
+        await tx.insert(auditLog).values({
+          action: "POLICY_CANCELLED",
+          resource: "policy",
+          resourceId: String(input.policyId),
+          agentId: ctx.user?.id ?? null,
+          metadata: {
+            reason: input.reason, refundAmount, refundBasis, coolingOff: withinCoolingOff, refundTbRef,
+            claimsClawedBack: Number(koboToNaira(clawedBackKobo)),
+            userId: ctx.user?.id ?? null,
+          },
+          createdAt: new Date(),
+        });
       });
       if (refundTbReq) {
         await withTbCompensation("insuranceWorkflows.cancelPolicy", refundTbReq, insertCancelRecord);
@@ -1359,14 +1430,9 @@ export const insuranceWorkflowsRouter = router({
         await insertCancelRecord();
       }
 
-      await emitFluvioEvent(db, "policy-events", { eventType: "policy.cancelled", policyId: input.policyId, reason: input.reason });
       // AB-10: refund-loop velocity detection (fire-and-forget; never blocks cancel).
       flagRefundLoopIfAbusive(db, { policyId: input.policyId, tenantId: ctx.user?.tenantId ?? null })
         .catch((e) => console.warn("[refundLoopDetection] flag failed:", e));
-      await emitAuditLog(db, "POLICY_CANCELLED", "policy", input.policyId, ctx.user?.id, {
-        reason: input.reason, refundAmount, refundBasis, coolingOff: withinCoolingOff, refundTbRef,
-        claimsClawedBack: Number(koboToNaira(clawedBackKobo)),
-      });
       return {
         success: true, effectiveDate, coolingOff: withinCoolingOff,
         refundAmount, refundBasis,
@@ -1891,63 +1957,82 @@ export const insuranceWorkflowsRouter = router({
           ? 0
           : Math.max(0, nairaToKobo(String(input.approvedAmount ?? 0)) - resolvedDeductibleKobo);
 
-      // F11-1: expected-state guard, applied ATOMICALLY in the UPDATE so a
-      // concurrent adjudication cannot both win; a claim in a decided/terminal
-      // state (approved/partially_approved/rejected/paid/closed) cannot be
-      // re-adjudicated.
-      const updated = await db.update(claims).set({
-        status: statusMap[input.decision],
-        approvedAmount: input.decision === "rejected" ? null : String(input.approvedAmount),
-        deductible: input.decision === "rejected" ? null : koboToNaira(resolvedDeductibleKobo),
-        rejectionReason: input.rejectionReason ?? null,
-        investigationNotes: input.investigationNotes ?? null,
-        updatedAt: new Date(),
-      }).where(
-        and(
-          eq(claims.id, input.claimId),
-          inArray(claims.status, [...ADJUDICATABLE_FROM_STATUSES])
-        )
-      ).returning({ id: claims.id });
-      if (updated.length === 0) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: `Claim ${input.claimId} cannot be adjudicated from status '${fromStatus}'`,
-        });
-      }
+      // 2026-12-03 W21: atomic adjudication — state write + outbox + audit in
+      // ONE drizzle transaction. Previously the event emission was best-effort
+      // AFTER the DB commit.
+      await db.transaction(async (tx) => {
+        // F11-1: expected-state guard, applied ATOMICALLY in the UPDATE so a
+        // concurrent adjudication cannot both win.
+        const updated = await tx.update(claims).set({
+          status: statusMap[input.decision],
+          approvedAmount: input.decision === "rejected" ? null : String(input.approvedAmount),
+          deductible: input.decision === "rejected" ? null : koboToNaira(resolvedDeductibleKobo),
+          rejectionReason: input.rejectionReason ?? null,
+          investigationNotes: input.investigationNotes ?? null,
+          updatedAt: new Date(),
+        }).where(
+          and(
+            eq(claims.id, input.claimId),
+            inArray(claims.status, [...ADJUDICATABLE_FROM_STATUSES])
+          )
+        ).returning({ id: claims.id });
+        if (updated.length === 0) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: `Claim ${input.claimId} cannot be adjudicated from status '${fromStatus}'`,
+          });
+        }
 
-      await db.insert(claimWorkflowEvents).values({
-        claimId: input.claimId,
-        eventType: `claim.${input.decision}`,
-        fromStatus,
-        toStatus: statusMap[input.decision],
-        triggeredBy: ctx.user?.id ?? undefined,
-        payload: { approvedAmount: input.approvedAmount, rejectionReason: input.rejectionReason },
-      });
-
-      await emitFluvioEvent(db, "claims-events", {
-        eventType: `claim.${input.decision}`,
-        claimId: input.claimId,
-        approvedAmount: input.approvedAmount,
-      });
-
-      // 2026-11-30 (W3-A, item 1): opening RBNS case reserve on a decided
-      // claim — append-only claim_reserves (latest row = current reserve).
-      if (input.decision !== "rejected") {
-        await db.insert(claimReserves).values({
+        await tx.insert(claimWorkflowEvents).values({
           claimId: input.claimId,
-          reserveAmount: koboToNaira(payoutKoboReserve),
-          reserveType: "rbns",
-          reason: "adjudication_opening_reserve",
-          setBy: ctx.user?.id ?? null,
-        } as never);
-      }
+          eventType: `claim.${input.decision}`,
+          fromStatus,
+          toStatus: statusMap[input.decision],
+          triggeredBy: ctx.user?.id ?? undefined,
+          payload: { approvedAmount: input.approvedAmount, rejectionReason: input.rejectionReason },
+        });
 
-      // L-wave (L-S-3, 2026-09-19): audit every adjudication with the
-      // adjudicator's verifiable identity.
-      await emitAuditLog(db, "CLAIM_ADJUDICATED", "claim", input.claimId, ctx.user?.id, {
-        decision: input.decision,
-        approvedAmount: input.approvedAmount ?? null,
-        adjudicatorKeycloakSub: adjudicatorSub,
+        // 2026-12-03 W21: outbox insert (throwing) inside tx.
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.claimId),
+          aggregateType: "claim",
+          eventType: `claim.${input.decision}`,
+          topic: "claims-events",
+          payload: {
+            eventType: `claim.${input.decision}`,
+            claimId: input.claimId,
+            approvedAmount: input.approvedAmount,
+          },
+        });
+
+        // 2026-11-30 (W3-A, item 1): opening RBNS case reserve on a decided
+        // claim — append-only claim_reserves (latest row = current reserve).
+        if (input.decision !== "rejected") {
+          await tx.insert(claimReserves).values({
+            claimId: input.claimId,
+            reserveAmount: koboToNaira(payoutKoboReserve),
+            reserveType: "rbns",
+            reason: "adjudication_opening_reserve",
+            setBy: ctx.user?.id ?? null,
+          } as never);
+        }
+
+        // L-wave (L-S-3, 2026-09-19): audit every adjudication with the
+        // adjudicator's verifiable identity. 2026-12-03 W21: now throws inside
+        // tx — a failed audit insert rolls back the adjudication.
+        await tx.insert(auditLog).values({
+          action: "CLAIM_ADJUDICATED",
+          resource: "claim",
+          resourceId: String(input.claimId),
+          agentId: ctx.user?.id ?? null,
+          metadata: {
+            decision: input.decision,
+            approvedAmount: input.approvedAmount ?? null,
+            adjudicatorKeycloakSub: adjudicatorSub,
+            userId: ctx.user?.id ?? null,
+          },
+          createdAt: new Date(),
+        });
       });
 
       return { success: true };
@@ -1975,45 +2060,67 @@ export const insuranceWorkflowsRouter = router({
       }
 
       const slaDeadline = new Date(Date.now() + APPEAL_SLA_DAYS * 86_400_000);
-      const flipped = await db.update(claims).set({
-        status: "appealed",
-        updatedAt: new Date(),
-      }).where(and(eq(claims.id, input.claimId), eq(claims.status, "rejected")))
-        .returning({ id: claims.id });
-      if (flipped.length === 0) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: `Claim ${input.claimId} cannot be appealed from status '${claim.status}' (only 'rejected')`,
+
+      // 2026-12-03 W21: atomic appeal — claim flip + appeal row + workflow
+      // event + outbox + audit in ONE drizzle transaction.
+      const appeal = await db.transaction(async (tx) => {
+        const flipped = await tx.update(claims).set({
+          status: "appealed",
+          updatedAt: new Date(),
+        }).where(and(eq(claims.id, input.claimId), eq(claims.status, "rejected")))
+          .returning({ id: claims.id });
+        if (flipped.length === 0) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: `Claim ${input.claimId} cannot be appealed from status '${claim.status}' (only 'rejected')`,
+          });
+        }
+
+        // One open appeal per claim (claim_appeals.claimId is UNIQUE).
+        const [appealRow] = await tx.insert(claimAppeals).values({
+          claimId: input.claimId,
+          appellantId: ctx.user?.id ?? claim.claimantId,
+          reason: input.reason,
+          status: "open",
+          slaDeadline,
+        }).onConflictDoNothing({ target: claimAppeals.claimId }).returning();
+
+        await tx.insert(claimWorkflowEvents).values({
+          claimId: input.claimId,
+          eventType: "claim.appealed",
+          fromStatus: "rejected",
+          toStatus: "appealed",
+          triggeredBy: ctx.user?.id ?? undefined,
+          payload: { reason: input.reason, slaDeadline: slaDeadline.toISOString(), queue: "appeals" },
         });
-      }
 
-      // One open appeal per claim (claim_appeals.claimId is UNIQUE) — a
-      // concurrent second appeal replays instead of double-queueing.
-      const [appeal] = await db.insert(claimAppeals).values({
-        claimId: input.claimId,
-        appellantId: ctx.user?.id ?? claim.claimantId,
-        reason: input.reason,
-        status: "open",
-        slaDeadline,
-      }).onConflictDoNothing({ target: claimAppeals.claimId }).returning();
+        // 2026-12-03 W21: outbox insert (throwing) inside tx.
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.claimId),
+          aggregateType: "claim",
+          eventType: "claim.appealed",
+          topic: "claims-events",
+          payload: {
+            eventType: "claim.appealed",
+            claimId: input.claimId,
+            slaDeadline: slaDeadline.toISOString(),
+          },
+        });
 
-      // Re-adjudication queue: appealed is in ADJUDICATABLE_FROM_STATUSES, so
-      // the claim is immediately re-adjudicable; record the queue event.
-      await db.insert(claimWorkflowEvents).values({
-        claimId: input.claimId,
-        eventType: "claim.appealed",
-        fromStatus: "rejected",
-        toStatus: "appealed",
-        triggeredBy: ctx.user?.id ?? undefined,
-        payload: { reason: input.reason, slaDeadline: slaDeadline.toISOString(), queue: "appeals" },
+        // 2026-12-03 W21: audit log throws inside tx.
+        await tx.insert(auditLog).values({
+          action: "CLAIM_APPEALED",
+          resource: "claim",
+          resourceId: String(input.claimId),
+          agentId: ctx.user?.id ?? null,
+          metadata: { reason: input.reason, userId: ctx.user?.id ?? null },
+          createdAt: new Date(),
+        });
+
+        return appealRow ?? null;
       });
 
-      await emitFluvioEvent(db, "claims-events", {
-        eventType: "claim.appealed", claimId: input.claimId, slaDeadline: slaDeadline.toISOString(),
-      });
-      await emitAuditLog(db, "CLAIM_APPEALED", "claim", input.claimId, ctx.user?.id, { reason: input.reason });
-
-      return { success: true, appeal: appeal ?? null, slaDeadline, queue: "appeals" };
+      return { success: true, appeal, slaDeadline, queue: "appeals" };
     }),
 
   /**
@@ -2230,18 +2337,32 @@ export const insuranceWorkflowsRouter = router({
           waitingPeriodResetAt: now,
           updatedAt: now,
         }).where(eq(policyLifecycleStates.policyId, input.policyId));
+        // 2026-12-03 W21: workflow event + outbox + audit inside tx.
+        await tx.insert(policyWorkflowEvents).values({
+          policyId: input.policyId,
+          eventType: "policy.reinstated",
+          fromStatus: "lapsed",
+          toStatus: "active",
+          triggeredBy: ctx.user?.id ?? undefined,
+          payload: { amount: input.amount, waitingPeriodResetAt: now.toISOString() },
+        });
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.policyId),
+          aggregateType: "policy",
+          eventType: "policy.reinstated",
+          topic: "policy-events",
+          payload: { eventType: "policy.reinstated", policyId: input.policyId },
+        });
+        await tx.insert(auditLog).values({
+          action: "POLICY_REINSTATED",
+          resource: "policy",
+          resourceId: String(input.policyId),
+          agentId: ctx.user?.id ?? null,
+          metadata: { amount: input.amount, userId: ctx.user?.id ?? null },
+          createdAt: new Date(),
+        });
       }));
 
-      await db.insert(policyWorkflowEvents).values({
-        policyId: input.policyId,
-        eventType: "policy.reinstated",
-        fromStatus: "lapsed",
-        toStatus: "active",
-        triggeredBy: ctx.user?.id ?? undefined,
-        payload: { amount: input.amount, waitingPeriodResetAt: now.toISOString() },
-      });
-      await emitFluvioEvent(db, "policy-events", { eventType: "policy.reinstated", policyId: input.policyId });
-      await emitAuditLog(db, "POLICY_REINSTATED", "policy", input.policyId, ctx.user?.id, { amount: input.amount });
       return { success: true, waitingPeriodResetAt: now, tigerBeetleRef: tbResult?.id ?? null };
     }),
 
