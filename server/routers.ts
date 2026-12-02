@@ -604,6 +604,12 @@ import { cyberRiskRouter } from "./routers/cyberRisk";
 import { memberAutopayRouter } from "./routers/memberAutopay";
 // 2026-12-02 (W16): public LLM advisor router
 import { publicAdvisorRouter } from "./routers/publicAdvisor";
+// 2026-12-02 W17-A: lakehouse admin router (additive)
+import { lakehouseAdminRouter } from "./routers/lakehouseAdmin";
+// 2026-12-02 W14: spec-alignment core — public dashboard, declinature, clause-14
+import { publicDashboardRouter } from "./routers/publicDashboard";
+import { declinatureRouter } from "./routers/declinature";
+import { partnerStpRouter } from "./routers/partnerStp";
 import { workflowAutomationRouter } from "./routers/workflowAutomation";
 import { workflowEngineRouter } from "./routers/workflowEngine";
 import { worldViewRouter } from "./routers/worldView";
@@ -1394,6 +1400,13 @@ export const appRouter = router({
   // 2026-12-02 (W11 lead merge): autopay enroll/pause/resume/cancel + debit
   // history. Ownership dual-asserted; cancel requires a reason.
   memberAutopay: memberAutopayRouter,
+  // 2026-12-02 (W17-A): lakehouse freshness + bronze lag admin surface
+  lakehouseAdmin: lakehouseAdminRouter,
+  // 2026-12-02 W14: spec-alignment core — public dashboard (00a707), declinature
+  // taxonomy (00a712), clause-14 machinery (00a713). Router count +3.
+  publicDashboard: publicDashboardRouter,
+  declinature: declinatureRouter,
+  partnerStp: partnerStpRouter,
   // 2026-12-02 (W16): public LLM advisor — estimate (real ratingEngine),
   // advise (catalog-grounded LLM, abuse-guarded), captureLead (NDPR-minimal).
   publicAdvisor: publicAdvisorRouter,
