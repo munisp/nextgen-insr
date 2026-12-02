@@ -31,6 +31,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 process.env.PERMIFY_FAIL_OPEN = "true";
 
 let pgliteChild: ChildProcess | null = null;
+// 2026-12-02 W13-leg: enrollment is fail-closed on a reachable Temporal
+// (W13 contract change). Provide a REAL local Temporal dev server
+// (@temporalio/testing ephemeral dev server — an actual Temporal server
+// binary, not a mock) and point the app's client at it BEFORE the first
+// dynamic import of server/temporal.ts (TEMPORAL_ADDRESS is captured at
+// module load).
+let temporalEnv: import("@temporalio/testing").TestWorkflowEnvironment | null = null;
 
 async function probeFreePort(): Promise<number> {
   const net = await import("node:net");
@@ -253,6 +260,9 @@ const ctxAnon = { user: null } as any;
 let ids: { policyA: number; policyB: number; premiumA: number; premiumB: number };
 
 beforeAll(async () => {
+  const { TestWorkflowEnvironment } = await import("@temporalio/testing");
+  temporalEnv = await TestWorkflowEnvironment.createLocal();
+  process.env.TEMPORAL_ADDRESS = temporalEnv.address;
   await startPglite();
   await startPaystackWire();
   ids = await createTablesAndSeed();
@@ -261,11 +271,12 @@ beforeAll(async () => {
   callerA = memberAutopayRouter.createCaller(ctxA);
   callerB = memberAutopayRouter.createCaller(ctxB);
   anonCaller = memberAutopayRouter.createCaller(ctxAnon);
-}, 60_000);
+}, 180_000);
 
 afterAll(async () => {
   paystackServer?.close();
   pgliteChild?.kill();
+  await temporalEnv?.teardown();
 });
 
 describe("memberAutopay router", () => {
