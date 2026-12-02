@@ -23,6 +23,7 @@ import { cyberRiskAssessments } from "../../drizzle/schema.w10a";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { resolveRating } from "../lib/ratingEngine";
+import { enqueueOutboxEventBestEffort } from "../lib/outboxEmit";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -242,6 +243,18 @@ export const cyberRiskRouter = router({
           questionnaireVersion: CYBER_QUESTIONNAIRE_VERSION,
         })
         .returning();
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(row.id),
+        aggregateType: "cyber_risk_assessment",
+        eventType: "CyberRiskAssessmentStarted",
+        topic: "insure.cyber_risk.assessment_started",
+        payload: {
+          assessmentId: row.id,
+          applicationRef: input.applicationRef,
+          organizationName: input.organizationName,
+          tenantId,
+        },
+      }); // (W13 2026-12-02)
       return { assessmentId: row.id, created: true, assessment: row };
     }),
 
@@ -367,6 +380,20 @@ export const cyberRiskRouter = router({
             `${e instanceof Error ? e.message : String(e)}`
         );
       }
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(assessment.id),
+        aggregateType: "cyber_risk_assessment",
+        eventType: "CyberRiskAssessmentScored",
+        topic: "insure.cyber_risk.assessment_scored",
+        payload: {
+          assessmentId: assessment.id,
+          tier: score.tier,
+          overallScore: score.overallScore,
+          hasUnremediatedCritical: score.hasUnremediatedCritical,
+          referralApplicationId,
+          version: score.version,
+        },
+      }); // (W13 2026-12-02)
 
       return {
         assessment: updated,

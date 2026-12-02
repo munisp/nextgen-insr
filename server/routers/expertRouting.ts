@@ -38,6 +38,7 @@ import {
 } from "../../drizzle/schema";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { enqueueOutboxEventBestEffort } from "../lib/outboxEmit";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 type DbHandle = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -421,6 +422,20 @@ export const expertRoutingRouter = router({
         reasons: decision.reasons,
         version: decision.version,
       });
+      await enqueueOutboxEventBestEffort(d, {
+        aggregateId: String(inserted.id),
+        aggregateType: "expert_task",
+        eventType: "ExpertTaskCreated",
+        topic: "insure.expert_routing.task_created",
+        payload: {
+          taskId: inserted.id,
+          domain: input.domain,
+          subjectType: input.subjectType,
+          subjectId: input.subjectId,
+          priority: decision.priority,
+          reasons: decision.reasons,
+        },
+      }); // (W13 2026-12-02)
 
       return { route: "expert" as const, taskId: inserted.id, decision, existing: false };
     }),
@@ -702,6 +717,19 @@ export const expertRoutingRouter = router({
       await appendEvent(d, input.taskId, "resolved", `user:${ctx.user.id}`, {
         resolutionSummary: input.resolutionSummary,
       });
+      await enqueueOutboxEventBestEffort(d, {
+        aggregateId: String(input.taskId),
+        aggregateType: "expert_task",
+        eventType: "ExpertTaskResolved",
+        topic: "insure.expert_routing.task_resolved",
+        payload: {
+          taskId: input.taskId,
+          domain: task.domain,
+          subjectType: task.subjectType,
+          subjectId: task.subjectId,
+          resolutionSummary: input.resolutionSummary,
+        },
+      }); // (W13 2026-12-02)
 
       return updated;
     }),

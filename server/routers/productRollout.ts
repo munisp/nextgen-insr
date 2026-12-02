@@ -34,6 +34,7 @@ import {
 } from "../../drizzle/schema.w10a";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { enqueueOutboxEventBestEffort } from "../lib/outboxEmit";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -364,6 +365,16 @@ export const productRolloutRouter = router({
         .returning();
       await appendEvent(db, input.productId, "filing", "pilot", userId, input.reason);
       await emitAudit(db, "product_rollout.pilot", input.productId, userId, { state: "pilot" });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(input.productId),
+        aggregateType: "product_rollout",
+        eventType: "ProductRolloutPilotApproved",
+        topic: "insure.product_rollout.pilot_approved",
+        payload: {
+          productId: input.productId,
+          previousState: "filing",
+        },
+      }); // (W13 2026-12-02)
       return updated;
     }),
 
@@ -420,6 +431,20 @@ export const productRolloutRouter = router({
         lossRatio: lr.ratio,
         policyCount: lr.policyCount,
       });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(input.productId),
+        aggregateType: "product_rollout",
+        eventType: "ProductRolloutActivated",
+        topic: "insure.product_rollout.activated",
+        payload: {
+          productId: input.productId,
+          previousState: "pilot",
+          lossRatio: lr.ratio,
+          earnedPremiumKobo: lr.earnedPremiumKobo,
+          claimsPaidKobo: lr.claimsPaidKobo,
+          policyCount: lr.policyCount,
+        },
+      }); // (W13 2026-12-02)
       return { state: updated, lossRatio: lr };
     }),
 

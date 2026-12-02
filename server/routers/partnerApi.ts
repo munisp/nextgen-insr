@@ -25,6 +25,8 @@ import {
 import { publicProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { nairaToKobo } from "../lib/moneyKobo";
+import { permifyCheck } from "../_core/permify";
+import { enqueueOutboxEventBestEffort } from "../lib/outboxEmit";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -211,6 +213,18 @@ export const partnerApiRouter = router({
         resultId: result.id,
         testCodes: input.resultSummary.map((r) => r.testCode),
       });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(result.id),
+        aggregateType: "lab_result",
+        eventType: "LabResultsSubmitted",
+        topic: "insure.partner_api.lab_results_submitted",
+        payload: {
+          orderId: input.orderId,
+          resultId: result.id,
+          partnerId: resolved.partnerId,
+          testCodes: input.resultSummary.map((r) => r.testCode),
+        },
+      }); // (W13 2026-12-02)
       return { orderId: input.orderId, resultId: result.id, replayed: false };
     }),
 
@@ -293,6 +307,18 @@ export const partnerApiRouter = router({
         estimateId: est.id,
         totalKobo,
       });
+      await enqueueOutboxEventBestEffort(db, {
+        aggregateId: String(est.id),
+        aggregateType: "repair_estimate",
+        eventType: "RepairEstimateSubmitted",
+        topic: "insure.partner_api.repair_estimate_submitted",
+        payload: {
+          claimId: input.claimId,
+          partnerId: resolved.partnerId,
+          totalKobo,
+          itemCount: input.items.length,
+        },
+      }); // (W13 2026-12-02)
       return { estimateId: est.id, totalKobo };
     }),
 

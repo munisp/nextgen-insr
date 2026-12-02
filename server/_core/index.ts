@@ -73,6 +73,7 @@ import { restBridgeRouter } from "../restBridge";
 import { appRouter } from "../routers";
 import { startSarRetryCronSchedule } from "../sar-retry-cron";
 import { registerSettlementCron } from "../settlementCron";
+import { startAutopayCollectionWorkflow } from "../temporal";
 import { initSocketIO } from "../socket";
 
 // ── Environment validation (must run before any service initialization) ────────
@@ -1013,42 +1014,31 @@ async function startServer() {
       )
     );
   }); // Every 6 hours at :17
-  // 2026-12-02 (W11 lead merge): autopay daily sweep at 06:00 — 72h pre-debit
-  // notification then charge on due date. Engine inserts the debit row BEFORE
-  // charging (INSERT-on-conflict idempotency) and NEVER auto-lapses a policy.
-  // Null db = logged skip, retried next tick.
+  // 2026-12-02 (W13): autopay daily sweep — node-cron TRIGGER starts Temporal
+  // PremiumCollectionWorkflow. If Temporal is down, falls back to direct execution.
   scheduleCron("0 6 * * *", () => {
     (async () => {
-      const { getDb } = await import("../db");
-      const db = await getDb();
-      if (!db) {
-        logger.error("[Cron] autopaySweep skipped: db unavailable");
-        return;
-      }
+      const workflowId = await startAutopayCollectionWorkflow();
+      if (workflowId) { logger.info(`[Cron] Autopay sweep delegated to Temporal ${workflowId}`); return; }
+      logger.warn("[Cron] Temporal unavailable — running autopay sweep directly");
+      const { getDb } = await import("../db"); const db = await getDb();
+      if (!db) { logger.error("[Cron] autopaySweep skipped: db unavailable"); return; }
+      const { runAutopaySweep } = await import("../lib/autopayEngine");
       await runAutopaySweep(db, { now: new Date() });
-    })().catch(err =>
-      logger.error(
-        `[Cron] autopaySweep rejected: ${err instanceof Error ? err.message : String(err)}`
-      )
-    );
+    })().catch(err => logger.error(`[Cron] autopaySweep rejected: ${err instanceof Error ? err.message : String(err)}`));
   }); // Daily at 06:00
-  // 2026-12-02 (W11 lead merge): autopay dunning retry pass 4x/day — retry
-  // schedule [1,3,7] days per mandate; exhausted retries surface a dunning
-  // banner, never a silent lapse.
+  // 2026-12-02 (W13): autopay retry pass — same Temporal-primary + direct-fallback.
   scheduleCron("13 */6 * * *", () => {
     (async () => {
-      const { getDb } = await import("../db");
-      const db = await getDb();
-      if (!db) {
-        logger.error("[Cron] autopayRetryPass skipped: db unavailable");
-        return;
-      }
+      const { startAutopayCollectionWorkflow } = await import("../temporal");
+      const workflowId = await startAutopayCollectionWorkflow();
+      if (workflowId) { logger.info(`[Cron] Autopay retry delegated to Temporal ${workflowId}`); return; }
+      logger.warn("[Cron] Temporal unavailable — running autopay retry directly");
+      const { getDb } = await import("../db"); const db = await getDb();
+      if (!db) { logger.error("[Cron] autopayRetryPass skipped: db unavailable"); return; }
+      const { runAutopayRetryPass } = await import("../lib/autopayEngine");
       await runAutopayRetryPass(db, { now: new Date() });
-    })().catch(err =>
-      logger.error(
-        `[Cron] autopayRetryPass rejected: ${err instanceof Error ? err.message : String(err)}`
-      )
-    );
+    })().catch(err => logger.error(`[Cron] autopayRetryPass rejected: ${err instanceof Error ? err.message : String(err)}`));
   }); // Every 6 hours at :13
   // H-wave (2026-09): the INS-1 lapse/expiry sweeper existed but was never
   // scheduled — wire it onto the same node-cron pattern, daily at 3 AM.
@@ -1134,6 +1124,12 @@ async function startServer() {
       .then(({ tbSeedSystemAccounts }) => tbSeedSystemAccounts())
       .catch(err =>
         logger.warn("[TigerBeetle] System account seeding failed:: " + (err as Error).message)
+      );
+    // W13 (2026-12-02): Start Temporal autopay worker (non-fatal on failure).
+    import("../temporal/worker")
+      .then(({ startAutopayWorker }) => startAutopayWorker())
+      .catch(err =>
+        logger.warn("[TemporalWorker] Start failed:: " + (err as Error).message)
       );
     // 2026-10-02 (C2-a6-wire, A6): restore the persisted live-chat waiting
     // queue from the Redis sorted set (write-through persisted by
