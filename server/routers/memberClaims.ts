@@ -40,9 +40,13 @@ import {
 } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { insuranceWorkflowsRouter } from "./insuranceWorkflows";
 import { resolveMemberCustomer } from "../lib/memberFunds";
 import { assertPolicyOwnershipDual } from "../lib/memberGuards";
-import { insuranceWorkflowsRouter } from "./insuranceWorkflows";
+// 2026-12-02 W18: photo metadata recording delegated to memberClaimsAi.attachClaimPhoto
+// (W15, canonical, tenant-scoped). Presigned uploads use the existing
+// documentManagement.requestUploadUrl (purpose "claim_document"). No redundant
+// endpoints added by W18.
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -190,6 +194,7 @@ export const memberClaimsRouter = router({
         claimedAmount: z.number().positive(),
         incidentDescription: z.string().min(1).max(4000),
         documents: z.array(z.string().min(1).max(512)).max(20).optional(),
+        dedupKey: z.string().min(16).max(64).optional(),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -216,6 +221,7 @@ export const memberClaimsRouter = router({
         claimedAmount: input.claimedAmount,
         incidentDescription: input.incidentDescription,
         documents: input.documents,
+        dedupKey: input.dedupKey,
       });
     }),
 

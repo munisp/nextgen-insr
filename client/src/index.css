@@ -86,6 +86,51 @@
   --pos-slate: oklch(0.22 0.015 240);
 }
 
+/* 2026-12-02 W18: Light-mode token variant.
+ * Default respects prefers-color-scheme with LIGHT preferred for the
+ * Nigerian mass market (outdoor readability in bright sunlight).
+ * Every text/background pair is chosen to maintain >=4.5:1 contrast.
+ */
+.light {
+  --background: oklch(0.98 0.005 240);
+  --foreground: oklch(0.18 0.01 240);
+  --card: oklch(0.96 0.008 240);
+  --card-foreground: oklch(0.18 0.01 240);
+  --popover: oklch(0.98 0.005 240);
+  --popover-foreground: oklch(0.18 0.01 240);
+  --primary: oklch(0.55 0.2 260);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.93 0.01 240);
+  --secondary-foreground: oklch(0.25 0.01 240);
+  --muted: oklch(0.93 0.008 240);
+  --muted-foreground: oklch(0.45 0.015 230);
+  --accent: oklch(0.93 0.01 240);
+  --accent-foreground: oklch(0.18 0.01 240);
+  --destructive: oklch(0.55 0.2 25);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.88 0.012 240);
+  --input: oklch(0.92 0.008 240);
+  --ring: oklch(0.55 0.2 260);
+  --chart-1: oklch(0.55 0.2 260);
+  --chart-2: oklch(0.5 0.18 200);
+  --chart-3: oklch(0.6 0.2 160);
+  --chart-4: oklch(0.65 0.18 80);
+  --chart-5: oklch(0.55 0.2 30);
+  --sidebar: oklch(0.96 0.008 240);
+  --sidebar-foreground: oklch(0.18 0.01 240);
+  --sidebar-primary: oklch(0.55 0.2 260);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.93 0.01 240);
+  --sidebar-accent-foreground: oklch(0.18 0.01 240);
+  --sidebar-border: oklch(0.88 0.012 240);
+  --sidebar-ring: oklch(0.55 0.2 260);
+  --pos-green: oklch(0.6 0.18 160);
+  --pos-gold: oklch(0.72 0.18 80);
+  --pos-red: oklch(0.55 0.2 25);
+  --pos-blue: oklch(0.55 0.2 260);
+  --pos-slate: oklch(0.88 0.012 240);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
