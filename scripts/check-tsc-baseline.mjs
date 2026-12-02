@@ -55,11 +55,13 @@ try {
   process.exit(2);
 }
 
-// Heap matches the CI NODE_OPTIONS value (--max-old-space-size=3072); the
-// full-program check OOMs with the default ~2 GB heap (W18 evidence).
+// 2026-12-02 W19-leg: 3072 -> 4096 — post-W18 tree OOMs at 3072 (SIGABRT,
+// ineffective mark-compacts; jobs 143465925341, 143469196519, 143473148445).
+// Matches the CI NODE_OPTIONS value; keep the two in sync. Full-program check
+// OOMs with the default ~2 GB heap (W18 evidence).
 const run = spawnSync(
   process.execPath,
-  ["--max-old-space-size=3072", tscBin, "--noEmit", "--pretty", "false"],
+  ["--max-old-space-size=4096", tscBin, "--noEmit", "--pretty", "false"],
   { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: process.env }
 );
 

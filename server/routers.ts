@@ -602,6 +602,18 @@ import { productRolloutRouter } from "./routers/productRollout";
 import { cyberRiskRouter } from "./routers/cyberRisk";
 // 2026-12-02 (W11 lead merge): automatic premium payments (mandates + dunning)
 import { memberAutopayRouter } from "./routers/memberAutopay";
+// 2026-12-02 (W19): partner-networks expansion — bancassurance, fintech/wallets,
+// verification hub (BVN/NIN/FRSC), telco billing, group schemes.
+// 2026-12-02 W19-leg: aliased — main already registers a Q-wave
+// bancassuranceRouter (innovationRouters) under `bancassurance`. W19's bank-
+// partner router is distinct (bank mandates, bordereaux); registered as
+// bancassurancePartner to avoid the collision.
+import { bancassuranceRouter as bancassurancePartnerRouter } from "./routers/bancassurance";
+import { fintechPartnerRouter } from "./routers/fintechPartner";
+import { verificationHubRouter } from "./routers/verificationHub";
+import { telcoBillingRouter } from "./routers/telcoBilling";
+import { groupSchemesRouter } from "./routers/groupSchemes";
+import { partnerNetworkW19Router } from "./routers/partnerNetwork.w19";
 // 2026-12-02 (W16): public LLM advisor router
 import { publicAdvisorRouter } from "./routers/publicAdvisor";
 // 2026-12-02 W17-A: lakehouse admin router (additive)
@@ -1410,6 +1422,13 @@ export const appRouter = router({
   // 2026-12-02 (W16): public LLM advisor — estimate (real ratingEngine),
   // advise (catalog-grounded LLM, abuse-guarded), captureLead (NDPR-minimal).
   publicAdvisor: publicAdvisorRouter,
+  // 2026-12-02 (W19): partner-networks expansion.
+  bancassurancePartner: bancassurancePartnerRouter,
+  fintechPartner: fintechPartnerRouter,
+  verificationHub: verificationHubRouter,
+  telcoBilling: telcoBillingRouter,
+  groupSchemes: groupSchemesRouter,
+  partnerNetworkW19: partnerNetworkW19Router,
 });
 
 export type AppRouter = typeof appRouter;
