@@ -10,7 +10,9 @@
  */
 import { getDb } from "../db";
 import { getLatestPublishableWeekEnding, materializeDashboardMetrics } from "../lib/dashboardMetrics";
-import logger from "../_core/logger";
+// 2026-12-02 (W14 CI ratchet fix): named import — default-importing the
+// `logger` name trips import/no-named-as-default (+1 over baseline 41).
+import { logger } from "../_core/logger";
 
 export async function refreshDashboardMetrics(): Promise<{ weekEnding: string; status: "success" | "error"; error?: string }> {
   const db = await getDb();
