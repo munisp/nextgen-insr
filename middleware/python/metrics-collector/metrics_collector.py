@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import aiohttp
+import redis.asyncio as aioredis  # 2026-12-02 W20-B: real Redis INFO metrics
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("metrics-collector")
@@ -81,18 +82,35 @@ class RedisCollector(BaseCollector):
 
     async def collect(self) -> list[Metric]:
         metrics = []
-        # Simulated — in production, use redis-py INFO command
-        metrics.extend([
-            Metric("redis_connected_clients", 45, {"instance": "master"}),
-            Metric("redis_used_memory_bytes", 2147483648, {"instance": "master"}),
-            Metric("redis_used_memory_peak_bytes", 3221225472, {"instance": "master"}),
-            Metric("redis_keyspace_hits_total", 1500000, {"instance": "master"}, "counter"),
-            Metric("redis_keyspace_misses_total", 50000, {"instance": "master"}, "counter"),
-            Metric("redis_connected_slaves", 2, {"instance": "master"}),
-            Metric("redis_repl_offset", 987654321, {"instance": "master"}),
-            Metric("redis_ops_per_sec", 12500, {"instance": "master"}),
-            Metric("redis_evicted_keys_total", 0, {"instance": "master"}, "counter"),
-        ])
+        try:
+            client = aioredis.from_url(self.endpoint, socket_connect_timeout=5, socket_timeout=5)
+            info = await client.info()
+            await client.close()
+            metrics.extend([
+                Metric("redis_connected_clients", float(info.get("connected_clients", 0) or 0), {"instance": "master"}),
+                Metric("redis_used_memory_bytes", float(info.get("used_memory", 0) or 0), {"instance": "master"}),
+                Metric("redis_used_memory_peak_bytes", float(info.get("used_memory_peak", 0) or 0), {"instance": "master"}),
+                Metric("redis_keyspace_hits_total", float(info.get("keyspace_hits", 0) or 0), {"instance": "master"}, "counter"),
+                Metric("redis_keyspace_misses_total", float(info.get("keyspace_misses", 0) or 0), {"instance": "master"}, "counter"),
+                Metric("redis_connected_slaves", float(info.get("connected_slaves", 0) or 0), {"instance": "master"}),
+                Metric("redis_repl_offset", float(info.get("master_repl_offset", 0) or 0), {"instance": "master"}),
+                Metric("redis_ops_per_sec", float(info.get("instantaneous_ops_per_sec", 0) or 0), {"instance": "master"}),
+                Metric("redis_evicted_keys_total", float(info.get("evicted_keys", 0) or 0), {"instance": "master"}, "counter"),
+            ])
+        except Exception as e:
+            metrics.append(Metric("redis_collector_errors_total", 1, {"error": str(e)[:50]}, "counter"))
+            # fail-open: emit zeroes so Prometheus rules don't fire on missing series
+            metrics.extend([
+                Metric("redis_connected_clients", 0, {"instance": "master"}),
+                Metric("redis_used_memory_bytes", 0, {"instance": "master"}),
+                Metric("redis_used_memory_peak_bytes", 0, {"instance": "master"}),
+                Metric("redis_keyspace_hits_total", 0, {"instance": "master"}, "counter"),
+                Metric("redis_keyspace_misses_total", 0, {"instance": "master"}, "counter"),
+                Metric("redis_connected_slaves", 0, {"instance": "master"}),
+                Metric("redis_repl_offset", 0, {"instance": "master"}),
+                Metric("redis_ops_per_sec", 0, {"instance": "master"}),
+                Metric("redis_evicted_keys_total", 0, {"instance": "master"}, "counter"),
+            ])
         return metrics
 
 

@@ -22,42 +22,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
 import httpx
 
-# ── Middleware Clients ─────────────────────────────────────────────────────
-import redis
-import json as _json
-from datetime import datetime
-
-# Redis client
-_redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
-_redis_client = None
-try:
-    _redis_client = redis.from_url(_redis_url, decode_responses=True, socket_timeout=5)
-    _redis_client.ping()
-    print(f"[middleware] Redis connected: {_redis_url}")
-except Exception as _e:
-    print(f"[middleware] Redis not available: {_e}")
-    _redis_client = None
-
-# Kafka producer helper
-_kafka_brokers = os.environ.get("KAFKA_BROKERS", "localhost:9092")
-class KafkaEventPublisher:
-    def __init__(self, brokers: str, service_name: str):
-        self.brokers = brokers
-        self.service_name = service_name
-    
-    def publish(self, event_type: str, key: str, payload: dict):
-        """Publish event to Kafka topic. In production, use confluent-kafka or aiokafka."""
-        event = {
-            "event_type": event_type,
-            "source": self.service_name,
-            "key": key,
-            "payload": payload,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-        }
-        # Production: producer.produce(topic, key=key, value=json.dumps(event))
-        print(f"[kafka] event published: {event_type} key={key}")
-
-_kafka_publisher = KafkaEventPublisher(_kafka_brokers, "gdpr-compliance")
+# 2026-12-02 W20-B: Removed dead KafkaEventPublisher and Redis init (never called).
 
 # OpenSearch structured logger
 _opensearch_url = os.environ.get("OPENSEARCH_URL", "http://localhost:9200")

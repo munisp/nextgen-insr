@@ -53,83 +53,9 @@ from app.services.temporal_client import TemporalClientService
 from app.services.dapr_service import DaprService
 from app.routers import webhook
 
-# ── Middleware Clients ─────────────────────────────────────────────────────
-import redis
+# 2026-12-02 W20-B: Removed dead KafkaEventPublisher and Redis init (never called).
 import json as _json
-from datetime import datetime
 
-# Redis client
-_redis_url = os.environ.get("REDIS_URL", "redis://localhost:6379")
-_redis_client = None
-try:
-    _redis_client = redis.from_url(_redis_url, decode_responses=True, socket_timeout=5)
-    _redis_client.ping()
-    print(f"[middleware] Redis connected: {_redis_url}")
-except Exception as _e:
-    print(f"[middleware] Redis not available: {_e}")
-    _redis_client = None
-
-# Kafka producer helper
-_kafka_brokers = os.environ.get("KAFKA_BROKERS", "localhost:9092")
-class KafkaEventPublisher:
-    """Real Kafka producer using raw TCP with circuit breaker."""
-    def __init__(self, brokers: str, service_name: str):
-        self.brokers = brokers
-        self.service_name = service_name
-        self._sock = None
-        self._cb_open = False
-        self._cb_until = 0.0
-        import threading
-        self._lock = threading.Lock()
-
-    def _connect(self):
-        import socket
-        try:
-            host, port = self.brokers.split(",")[0].split(":")
-            self._sock = socket.create_connection((host, int(port)), timeout=5)
-            self._cb_open = False
-            print(f"[kafka] connected to {host}:{port}")
-        except Exception as e:
-            self._sock = None
-            self._cb_open = True
-            import time
-            self._cb_until = time.time() + 30
-            print(f"[kafka] connection failed (circuit open 30s): {e}")
-
-    def publish(self, event_type: str, key: str, payload: dict):
-        """Publish event to Kafka via raw TCP. Circuit breaker on failure."""
-        import time, struct
-        event = {
-            "event_type": event_type,
-            "source": self.service_name,
-            "key": key,
-            "payload": payload,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-        }
-        with self._lock:
-            if self._cb_open and time.time() < self._cb_until:
-                return
-            if self._cb_open:
-                self._cb_open = False
-            if self._sock is None:
-                self._connect()
-            if self._sock is not None:
-                try:
-                    data = _json.dumps(event).encode("utf-8")
-                    msg = struct.pack(">I", len(data)) + data
-                    self._sock.settimeout(5)
-                    self._sock.sendall(msg)
-                except Exception as e:
-                    self._cb_open = True
-                    self._cb_until = time.time() + 30
-                    try:
-                        self._sock.close()
-                    except Exception:
-                        pass
-                    self._sock = None
-                    print(f"[kafka] publish failed (circuit open 30s): {e}")
-
-_kafka_publisher = KafkaEventPublisher(_kafka_brokers, "policy-webhook-service")
 
 # OpenSearch structured logger
 _opensearch_url = os.environ.get("OPENSEARCH_URL", "http://localhost:9200")
