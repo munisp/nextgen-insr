@@ -1,0 +1,95 @@
+/**
+ * publicDashboard.ts — §07 Public Claims Dashboard Router (2026-12-02 W14)
+ *
+ * PUBLIC, READ-ONLY, no auth, no PII. Returns aggregate counts only.
+ * Publication rules enforced IN CODE:
+ *   1. Two-runs-behind: latest week ending is 7 days ago.
+ *   2. Sample-size flag: <100 claims → counts + "indicative" label, not %.
+ */
+import { z } from "zod";
+import { eq, desc } from "drizzle-orm";
+
+import { router, publicProcedure } from "../_core/trpc";
+import { getDb } from "../db";
+import { dashboardMetrics } from "../../drizzle/schema.w14";
+import { getLatestPublishableWeekEnding, METHODOLOGY_VERSION } from "../lib/dashboardMetrics";
+
+export const publicDashboardRouter = router({
+  getLatest: publicProcedure.query(async () => {
+    const db = await getDb();
+    if (!db) {
+      return { publishable: false, reason: "Dashboard data temporarily unavailable", methodologyVersion: METHODOLOGY_VERSION, metrics: null };
+    }
+    const latestWeek = getLatestPublishableWeekEnding();
+    const weekStr = latestWeek.toISOString().slice(0, 10);
+    const rows = await db.select().from(dashboardMetrics).where(eq(dashboardMetrics.weekEnding, weekStr)).orderBy(desc(dashboardMetrics.weekEnding)).limit(1);
+    const row = rows[0];
+    if (!row) {
+      return { publishable: false, reason: "No snapshot available for the current publication week", methodologyVersion: METHODOLOGY_VERSION, metrics: null };
+    }
+    return {
+      publishable: true,
+      weekEnding: row.weekEnding,
+      methodologyVersion: row.methodologyVersion,
+      metrics: {
+        d1ClaimsReceived: row.d1ClaimsReceived,
+        d2ClaimsPaidCount: row.d2ClaimsPaidCount,
+        d3ClaimsPaidValueKobo: row.d3ClaimsPaidValueKobo,
+        d4MedianDaysToPayment: Number(row.d4MedianDaysToPayment),
+        d5PctInsidePromise: row.sampleSizeFlag ? null : Number(row.d5PctInsidePromise),
+        d6OpenClaimsOver30d: row.d6OpenClaimsOver30d,
+        sampleSizeFlag: row.sampleSizeFlag,
+        indicativeLabel: row.sampleSizeFlag ? "Indicative — based on fewer than 100 claims" : null,
+      },
+    };
+  }),
+
+  getByWeek: publicProcedure
+    .input(z.object({ weekEnding: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }))
+    .query(async ({ input }) => {
+      const db = await getDb();
+      if (!db) {
+        return { publishable: false, reason: "Dashboard data temporarily unavailable", methodologyVersion: METHODOLOGY_VERSION, metrics: null };
+      }
+      const rows = await db.select().from(dashboardMetrics).where(eq(dashboardMetrics.weekEnding, input.weekEnding)).limit(1);
+      const row = rows[0];
+      if (!row) {
+        return { publishable: false, reason: "No snapshot available for the requested week", methodologyVersion: METHODOLOGY_VERSION, metrics: null };
+      }
+      return {
+        publishable: true,
+        weekEnding: row.weekEnding,
+        methodologyVersion: row.methodologyVersion,
+        metrics: {
+          d1ClaimsReceived: row.d1ClaimsReceived,
+          d2ClaimsPaidCount: row.d2ClaimsPaidCount,
+          d3ClaimsPaidValueKobo: row.d3ClaimsPaidValueKobo,
+          d4MedianDaysToPayment: Number(row.d4MedianDaysToPayment),
+          d5PctInsidePromise: row.sampleSizeFlag ? null : Number(row.d5PctInsidePromise),
+          d6OpenClaimsOver30d: row.d6OpenClaimsOver30d,
+          sampleSizeFlag: row.sampleSizeFlag,
+          indicativeLabel: row.sampleSizeFlag ? "Indicative — based on fewer than 100 claims" : null,
+        },
+      };
+    }),
+
+  getMethodology: publicProcedure.query(() => ({
+    version: METHODOLOGY_VERSION,
+    lastUpdated: "2026-12-02",
+    definitions: [
+      { metric: "D1 — Claims Received", definition: "Count of claims notified to A&G in the publication week. A claim is counted on the date it is first reported, regardless of when the loss occurred." },
+      { metric: "D2 — Claims Paid (Count)", definition: "Count of claims for which payment was completed in the publication week. A claim is counted on the settlement date, not the decision date." },
+      { metric: "D3 — Claims Paid (Value)", definition: "Total value of claims paid in the publication week, in Nigerian kobo (exact integer, no rounding)." },
+      { metric: "D4 — Median Days to Payment", definition: "Median number of calendar days from claim notification (reportedDate) to payment completion (settlementDate) for claims paid in the publication week." },
+      { metric: "D5 — % Paid Inside Promise", definition: "Percentage of claims paid in the publication week that were settled within 48 hours of notification. Our public promise is 48 hours; this metric measures whether we kept it." },
+      { metric: "D6 — Open Claims Over 30 Days", definition: "Count of claims that are neither paid, closed nor rejected and have been open for more than 30 calendar days as at the week end." },
+    ],
+    publicationRules: [
+      "Two runs behind: we publish the week ending 7 days ago, so the number is final and restatement is rare.",
+      "No manual edit: every figure is generated from the ledger. Any manual intervention is logged and disclosed.",
+      "Bad months are published: the dashboard's value is that it is credible when the news is bad.",
+      "Sample-size flag: below 100 claims in a period, we show counts and label the rate as indicative rather than a percentage.",
+      "External check: once a year, an independent reviewer samples 25 settled claims and confirms they appear in the published figures.",
+    ],
+  })),
+});

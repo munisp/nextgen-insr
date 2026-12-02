@@ -8066,3 +8066,28 @@ export const kgEntityStaging = pgTable(
 );
 export type KgEntityStagingRow = typeof kgEntityStaging.$inferSelect;
 export type InsertKgEntityStagingRow = typeof kgEntityStaging.$inferInsert;
+// ─── W14 Spec-Alignment Core (2026-12-02) ──────────────────────────────────
+// §07 public claims dashboard, §12 declinature taxonomy, §13 clause-14
+// machinery. Sidecar re-export — tables live in schema.w14.ts.
+// Append-only; no edits to existing tables or enums above this line.
+export {
+  dashboardMetrics,
+  declinatureFamilyEnum,
+  declinatureCodes,
+  claimDeclines,
+  policyCaptures,
+  partnerStpMonthly,
+  partnerStpLadder,
+  type DashboardMetricRow,
+  type InsertDashboardMetricRow,
+  type DeclinatureCodeRow,
+  type InsertDeclinatureCodeRow,
+  type ClaimDeclineRow,
+  type InsertClaimDeclineRow,
+  type PolicyCaptureRow,
+  type InsertPolicyCaptureRow,
+  type PartnerStpMonthlyRow,
+  type InsertPartnerStpMonthlyRow,
+  type PartnerStpLadderRow,
+  type InsertPartnerStpLadderRow,
+} from "./schema.w14";

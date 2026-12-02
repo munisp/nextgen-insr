@@ -54,6 +54,7 @@ import {
   commissionClawbacks,
 } from "../../drizzle/schema";
 import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
+import { policyCaptures } from "../../drizzle/schema.w14";
 import { router, protectedProcedure } from "../_core/trpc";
 import { financialProcedure } from "../_core/permifyMiddleware";
 import { publishInsuranceEvent } from "../daprClient";
@@ -526,6 +527,25 @@ export const insuranceWorkflowsRouter = router({
       // This is the ONLY enforcement point — no parallel path.
       const quoteSumInsuredKobo = nairaToKobo(quoteSumInsured);
       await assertRolloutGate(db, bindProductId, quoteSumInsuredKobo);
+
+      // 2026-12-02 W14: CLAUSE-14 CAPTURE COMPLETENESS BIND BLOCK.
+      // A policy cannot be bound unless all Required Capture Fields are
+      // present (verified mobile, NIN/BVN token ref, IMEI/serial, photo,
+      // geo-tag, agent/terminal id). This is a SINGLE integration point —
+      // do not refactor all bind paths.
+      const [captureRow] = await db
+        .select()
+        .from(policyCaptures)
+        .where(eq(policyCaptures.policyId, quote.policyId ?? 0))
+        .limit(1);
+      if (!captureRow || !captureRow.captureComplete) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "CLAUSE_14_CAPTURE_INCOMPLETE: this policy cannot be bound until all Required Capture Fields are captured at the point of sale. " +
+            "Please complete capture via partnerStp.recordCapture and retry.",
+        });
+      }
 
       // brokerId derives from the caller's OWN active broker record (never
       // caller-supplied); agentId from the quote.
