@@ -19,7 +19,7 @@
  */
 import { and, asc, desc, eq } from "drizzle-orm";
 
-import { uwGuidelinePacks, type UwGuidelinePackRow } from "../../drizzle/schema.uw";
+import { uwGuidelinePacks, uwAppetiteRules, type UwGuidelinePackRow, type UwAppetiteRuleRow } from "../../drizzle/schema.uw";
 import type { getDb } from "../db";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
@@ -117,8 +117,6 @@ export function evaluateApprovalAgainstPack(
 }
 
 // ─── Appetite-as-data evaluation (W25) ───────────────────────────────────────
-
-import { uwAppetiteRules, type UwAppetiteRuleRow } from "../../drizzle/schema.uw";
 
 export interface AppetiteEvaluation {
   decision: "accept" | "reject" | "refer";

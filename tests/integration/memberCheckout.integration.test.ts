@@ -79,6 +79,7 @@ async function seedQuote(
   sumInsured: number
 ) {
   const db = (await getDb())!;
+  const premiumAmount = "25000";
   const [quote] = await db
     .insert(policyQuotes)
     .values({
@@ -87,9 +88,18 @@ async function seedQuote(
       productName: "W8A Test Motor",
       productType: "motor",
       sumInsured: String(sumInsured),
-      premiumAmount: "25000",
+      premiumAmount,
       status: "pending",
       validUntil: new Date(Date.now() + 86_400_000),
+      // 2026-12-04 W25: quote fixtures now carry real pricing provenance
+      // (getQuote writes engine+reference premium). W25 pricing governance
+      // blocks provenance-less quotes fail-closed.
+      metadata: {
+        pricing: {
+          engine: "rating_tables" as const,
+          ratingEnginePremium: Number(premiumAmount),
+        },
+      },
     })
     .returning({ id: policyQuotes.id });
   return quote.id;

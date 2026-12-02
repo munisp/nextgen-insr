@@ -105,16 +105,26 @@ describe("AB-22a: policy numbers are non-predictable (integration, real DB)", ()
     // policy_quotes row (quoteRef resolved server-side; premium/sumInsured
     // derived from the quote), so each iteration seeds an honest quote
     // fixture instead of passing caller-invented terms.
+    // 2026-12-04 W25: quote fixtures now carry real pricing provenance
+    // (getQuote writes engine+reference premium at :336/:323); W25 pricing
+    // governance blocks provenance-less quotes fail-closed.
+    const quotePremium = 50000;
     await db.insert(policyQuotes).values(
       Array.from({ length: 6 }, (_, i) => ({
         customerId: CUSTOMER,
         productId: prod.id,
         sumInsured: "1000000.00",
-        premiumAmount: "50000.00",
-        totalPayable: "50000.00",
+        premiumAmount: String(quotePremium),
+        totalPayable: String(quotePremium),
         status: "pending" as const,
         validUntil: new Date(Date.now() + 7 * 86_400_000),
-        metadata: { quoteRef: `IWAVE-Q-${i}` },
+        metadata: {
+          quoteRef: `IWAVE-Q-${i}`,
+          pricing: {
+            engine: "rating_tables" as const,
+            ratingEnginePremium: quotePremium,
+          },
+        },
       }))
     );
     // Back-to-back (same-millisecond) creation is the enumeration case.

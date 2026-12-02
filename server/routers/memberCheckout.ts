@@ -36,6 +36,7 @@ import crypto from "node:crypto";
 import { z } from "zod";
 
 import {
+  auditLog,
   customers,
   insuranceProducts,
   notifications,
@@ -53,7 +54,6 @@ import { emitFluvioEvent, runUnderwritingCheck } from "../journey-activities";
 import { logger } from "../_core/logger";
 import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
 import { checkPricingGovernance } from "../lib/pricingGovernance";
-import { auditLog } from "../../drizzle/schema";
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
