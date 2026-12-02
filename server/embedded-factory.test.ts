@@ -253,6 +253,9 @@ async function createTables() {
       "fraudScore" numeric(5,4),
       documents json,
       metadata json,
+      -- 2026-12-02 W15-fix: mirror claims.dedupKey (drizzle/schema.ts:4983;
+      -- W15 idempotent FNOL). DDL mirrors must track the real schema.
+      "dedupKey" varchar(64),
       "tenantId" integer,
       "createdAt" timestamp NOT NULL DEFAULT now(),
       "updatedAt" timestamp NOT NULL DEFAULT now()
