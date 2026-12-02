@@ -56,6 +56,7 @@ import { publishInsuranceEvent } from "../daprClient";
 import { getDb } from "../db";
 import { ADJUDICATABLE_FROM_STATUSES } from "./insuranceWorkflows";
 import { checkClaimExclusions } from "../lib/claimExclusions";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
 import { settleClaimPaymentCore } from "../lib/claimSettlement";
 import {
   computeClaimSlaDeadlines,
@@ -302,59 +303,84 @@ async function adjudicateClaimCore(
       ? 0
       : Math.max(0, nairaToKobo(String(input.approvedAmount ?? 0)) - resolvedDeductibleKobo);
 
-  // Atomic expected-state guard (concurrent adjudications cannot both win).
-  const updated = await d
-    .update(claims)
-    .set({
-      status: statusMap[input.decision],
-      approvedAmount:
-        input.decision === "rejected" ? null : String(input.approvedAmount),
-      deductible: input.decision === "rejected" ? null : koboToNaira(resolvedDeductibleKobo),
-      rejectionReason: input.rejectionReason ?? null,
-      investigationNotes: input.investigationNotes ?? null,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(eq(claims.id, input.claimId), inArray(claims.status, [...ADJUDICATABLE_FROM_STATUSES]))
-    )
-    .returning({ id: claims.id });
-  if (updated.length === 0) {
-    throw new TRPCError({
-      code: "CONFLICT",
-      message: `Claim ${input.claimId} cannot be adjudicated from status '${fromStatus}'`,
-    });
-  }
+  // 2026-12-03 W21: atomic adjudication — state write + outbox + audit in ONE
+  // drizzle transaction. Previously the event emission was best-effort AFTER
+  // the DB commit (catch-and-log), so a broker outage silently dropped events
+  // while the state mutation was already durable.
+  await d.transaction(async (tx) => {
+    // Atomic expected-state guard (concurrent adjudications cannot both win).
+    const updated = await tx
+      .update(claims)
+      .set({
+        status: statusMap[input.decision],
+        approvedAmount:
+          input.decision === "rejected" ? null : String(input.approvedAmount),
+        deductible: input.decision === "rejected" ? null : koboToNaira(resolvedDeductibleKobo),
+        rejectionReason: input.rejectionReason ?? null,
+        investigationNotes: input.investigationNotes ?? null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(claims.id, input.claimId), inArray(claims.status, [...ADJUDICATABLE_FROM_STATUSES]))
+      )
+      .returning({ id: claims.id });
+    if (updated.length === 0) {
+      throw new TRPCError({
+        code: "CONFLICT",
+        message: `Claim ${input.claimId} cannot be adjudicated from status '${fromStatus}'`,
+      });
+    }
 
-  await d.insert(claimWorkflowEvents).values({
-    claimId: input.claimId,
-    eventType: `claim.${input.decision}`,
-    fromStatus,
-    toStatus: statusMap[input.decision],
-    triggeredBy: ctx.user?.id ?? null,
-    payload: { approvedAmount: input.approvedAmount, rejectionReason: input.rejectionReason },
-  });
-
-  await emitStaffFluvioEvent(d, "claims-events", {
-    eventType: `claim.${input.decision}`,
-    claimId: input.claimId,
-    approvedAmount: input.approvedAmount,
-  });
-
-  // Opening RBNS case reserve on decided claims (append-only).
-  if (input.decision !== "rejected") {
-    await d.insert(claimReserves).values({
+    await tx.insert(claimWorkflowEvents).values({
       claimId: input.claimId,
-      reserveAmount: koboToNaira(payoutKoboReserve),
-      reserveType: "rbns",
-      reason: "adjudication_opening_reserve",
-      setBy: ctx.user?.id ?? null,
+      eventType: `claim.${input.decision}`,
+      fromStatus,
+      toStatus: statusMap[input.decision],
+      triggeredBy: ctx.user?.id ?? null,
+      payload: { approvedAmount: input.approvedAmount, rejectionReason: input.rejectionReason },
     });
-  }
 
-  await auditStaffAction(d, "CLAIM_ADJUDICATED", input.claimId, ctx.user?.id ?? undefined, {
-    decision: input.decision,
-    approvedAmount: input.approvedAmount ?? null,
-    adjudicatorKeycloakSub: adjudicatorSub,
+    // 2026-12-03 W21: outbox insert (throwing) — rolls back the whole
+    // transaction if the event row cannot be written. The Go relay
+    // (outbox-relay-go/main.go) guarantees at-least-once publish to Kafka.
+    await enqueueOutboxEvent(tx, {
+      aggregateId: String(input.claimId),
+      aggregateType: "claim",
+      eventType: `claim.${input.decision}`,
+      topic: "claims-events",
+      payload: {
+        eventType: `claim.${input.decision}`,
+        claimId: input.claimId,
+        approvedAmount: input.approvedAmount,
+      },
+    });
+
+    // Opening RBNS case reserve on decided claims (append-only).
+    if (input.decision !== "rejected") {
+      await tx.insert(claimReserves).values({
+        claimId: input.claimId,
+        reserveAmount: koboToNaira(payoutKoboReserve),
+        reserveType: "rbns",
+        reason: "adjudication_opening_reserve",
+        setBy: ctx.user?.id ?? null,
+      });
+    }
+
+    // 2026-12-03 W21: audit log now throws inside the tx — a failed audit
+    // insert rolls back the adjudication, preventing silent compliance loss.
+    await tx.insert(auditLog).values({
+      action: "CLAIM_ADJUDICATED",
+      resource: "claim",
+      resourceId: String(input.claimId),
+      agentId: ctx.user?.id ?? null,
+      metadata: {
+        decision: input.decision,
+        approvedAmount: input.approvedAmount ?? null,
+        adjudicatorKeycloakSub: adjudicatorSub,
+        source: "claimsStaff",
+      },
+      createdAt: new Date(),
+    });
   });
 
   return { success: true };

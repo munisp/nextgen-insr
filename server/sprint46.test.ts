@@ -459,7 +459,14 @@ describe("Sprint 46: Data Integrity", () => {
     // (kyb_stakeholders, kyc_revalidation_tracker, kyc_reminder_log);
     // to be measured in CI postgres+redis job.
     // 2026-12-01 (W9-B): +4 tables — act_ifrs17_runs, ri_treaties, ri_cessions, claim_document_fraud_verdicts (measured 313)
-    expect(stats.totalTables).toBe(354); // 2026-12-02 W19: +9 partner-network tables (measured from 0118; W16=345)
+    // 2026-12-03 (W21): 354 + 13 = 367 — drizzle.config.ts glob now includes
+    // schema.enhancements.ts, so its 13 tables (outbox_messages, saga_instances,
+    // event_store, idempotency_keys, dead_letter_queue, entity_versions,
+    // data_lineage, pagination_cursors, prepared_statement_registry,
+    // query_performance_log, rls_policies, schema_versions, search_index_entries)
+    // are now pushed/counted. Measured in CI postgres+redis job (expected 354,
+    // got 367). Zero name overlap with schema.ts verified before glob change.
+    expect(stats.totalTables).toBe(367); // 2026-12-02 W19: +9 partner-network tables (measured from 0118; W16=345)
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

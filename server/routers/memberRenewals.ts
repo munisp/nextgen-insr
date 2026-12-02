@@ -37,10 +37,10 @@ import { z } from "zod";
 
 import {
   customers,
-  fluvioEventLog,
   policies,
   policyRenewals,
 } from "../../drizzle/schema";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { assertPolicyOwnershipDual } from "../lib/memberGuards";
@@ -69,28 +69,9 @@ async function resolveSessionCustomer(d: DrizzleDb, userId: number) {
   return customer ?? null;
 }
 
-/**
- * 2026-10-01 (R3-b5): non-blocking fluvio event emit — copied from
- * insuranceWorkflows.emitFluvioEvent (the Dapr fan-out inside the source
- * helper is non-blocking/fail-open there too; here we keep only the durable
- * fluvio_event_log row, which is the auditable member-facing record).
- */
-async function emitFluvioEvent(
-  d: DrizzleDb,
-  topic: string,
-  payload: Record<string, unknown>
-) {
-  try {
-    await d.insert(fluvioEventLog).values({
-      topic,
-      payload,
-      processedAt: new Date(),
-      status: "processed",
-    });
-  } catch {
-    // Non-blocking
-  }
-}
+// 2026-12-03 W21: removed catch-and-log emitFluvioEvent helper. Member
+// renewal now uses enqueueOutboxEvent inside a drizzle transaction (see
+// requestRenewal below).
 
 export const memberRenewalsRouter = router({
   /**
@@ -211,22 +192,28 @@ export const memberRenewalsRouter = router({
         });
       }
 
-      const [renewal] = await d
-        .insert(policyRenewals)
-        .values({
-          originalPolicyId: input.policyId,
-          renewalDueDate: policy.endDate ?? new Date(),
-          renewalPremium: policy.annualPremium,
-          isAutoRenewal: input.isAutoRenewal ?? false,
-          status: "pending",
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .returning();
-
-      await emitFluvioEvent(d, "policy-events", {
-        eventType: "policy.renewal_requested",
-        policyId: input.policyId,
+      // 2026-12-03 W21: atomic renewal request — insert + outbox in ONE tx.
+      const [renewal] = await d.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(policyRenewals)
+          .values({
+            originalPolicyId: input.policyId,
+            renewalDueDate: policy.endDate ?? new Date(),
+            renewalPremium: policy.annualPremium,
+            isAutoRenewal: input.isAutoRenewal ?? false,
+            status: "pending",
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .returning();
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.policyId),
+          aggregateType: "policy",
+          eventType: "policy.renewal_requested",
+          topic: "policy-events",
+          payload: { eventType: "policy.renewal_requested", policyId: input.policyId },
+        });
+        return [row];
       });
       return { renewal };
     }),

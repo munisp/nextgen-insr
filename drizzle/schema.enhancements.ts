@@ -560,8 +560,12 @@ export const deadLetterQueue = pgTable("dead_letter_queue", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (t) => [
-  index("dlq_topic_idx").on(t.originalTopic, t.status),
-  index("dlq_status_idx").on(t.status, t.createdAt),
+  // 2026-12-03 W21: renamed from dlq_topic_idx/dlq_status_idx — those index
+  // names are already used by schema.ts's dlq_messages (schema.ts:2357-58)
+  // and PG index names are unique per schema; the collision blocked
+  // drizzle-kit push once enhancements joined the push glob.
+  index("dead_letter_queue_topic_idx").on(t.originalTopic, t.status),
+  index("dead_letter_queue_status_idx").on(t.status, t.createdAt),
 ]);
 
 // ── 2l. Idempotency Keys ──────────────────────────────────────────────────────
