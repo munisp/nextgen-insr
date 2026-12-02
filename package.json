@@ -61,10 +61,10 @@
     "@simplewebauthn/browser": "^13.3.0",
     "@simplewebauthn/server": "^13.3.0",
     "@tanstack/react-query": "^5.90.2",
-    "@temporalio/activity": "1.20.2",
-    "@temporalio/client": "1.20.2",
-    "@temporalio/worker": "1.20.2",
-    "@temporalio/workflow": "1.20.2",
+    "@temporalio/activity": "1.27.0",
+    "@temporalio/client": "1.27.0",
+    "@temporalio/worker": "1.27.0",
+    "@temporalio/workflow": "1.27.0",
     "@trpc/client": "^11.6.0",
     "@trpc/react-query": "^11.6.0",
     "@trpc/server": "^11.6.0",
@@ -179,7 +179,7 @@
     "vitest": "^3.2.4",
     "web-vitals": "^3.5.2",
     "workbox-window": "^7.4.1",
-    "@temporalio/testing": "1.20.2"
+    "@temporalio/testing": "1.27.0"
   },
   "packageManager": "pnpm@10.4.1+sha512.c753b6c3ad7afa13af388fa6d808035a008e30ea9993f58c6663e2bc5ff21679aa834db094987129aa4d488b86df57f7b634981b2f827cdcacc698cc0cfb88af",
   "pnpm": {
@@ -258,15 +258,15 @@
       "rimraf>glob": ">=14.0.3",
       "source-map-js@<1.2.2": ">=1.2.2",
       "katex@>=0.11.0 <0.18.2": "0.18.4",
-      "@temporalio/activity": "1.20.2",
-      "@temporalio/client": "1.20.2",
-      "@temporalio/worker": "1.20.2",
-      "@temporalio/workflow": "1.20.2",
-      "@temporalio/common": "1.20.2",
-      "@temporalio/proto": "1.20.2",
-      "@temporalio/testing": "1.20.2",
-      "@temporalio/core-bridge": "1.20.2",
-      "@temporalio/nexus": "1.20.2"
+      "@temporalio/activity": "1.27.0",
+      "@temporalio/client": "1.27.0",
+      "@temporalio/worker": "1.27.0",
+      "@temporalio/workflow": "1.27.0",
+      "@temporalio/common": "1.27.0",
+      "@temporalio/proto": "1.27.0",
+      "@temporalio/testing": "1.27.0",
+      "@temporalio/core-bridge": "1.27.0",
+      "@temporalio/nexus": "1.27.0"
     }
   }
 }
