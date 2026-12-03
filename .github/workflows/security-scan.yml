@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload Semgrep SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@bf58c2ac1f8060aa73f1225f461c80391348076a # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           sarif_file: semgrep-results.sarif
           category: semgrep
@@ -220,7 +220,7 @@ jobs:
 
       - name: Upload gitleaks results
         if: always()
-        uses: actions/upload-artifact@b4b15b8c7c6ac17ea4e36eefec4980c56222f5f7 # v4.4.0
+        uses: actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874 # v4.4.0
         with:
           name: gitleaks-results
           path: |
@@ -291,7 +291,7 @@ jobs:
       - name: Run Trivy filesystem scan
         # 2026-11-26 (W21): was floating on @master (supply-chain risk); pinned to
         # latest release v0.36.0 (published 2026-04-22, commit ed142fd0673e97e23eac54620cfb913e5ce36c25)
-        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           # 2026-11-26 (W21): pin trivy binary version explicitly (v0.36.0 default is v0.70.0)
           version: 'v0.70.0'
