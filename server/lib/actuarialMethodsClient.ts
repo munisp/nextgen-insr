@@ -9,10 +9,63 @@
  * Circuit-breaker: after 3 consecutive failures, fast-fail for 30s.
  * Timeout: 5000ms default (tunable via ACTUARIAL_METHODS_TIMEOUT_MS).
  *
- * 2026-12-06 W27: actuarial methods core, part 1 of 2.
+ * 2026-12-03 W27: actuarial methods core, part 1 of 2.
  */
 
 import { TRPCError } from "@trpc/server";
+
+// ── Typed response shapes from Python analytics service ─────────────────────
+
+interface GlmFreqResponse {
+  portfolio_frequency?: number;
+  exposure_count?: number;
+  claim_count?: number;
+  aic?: number;
+  deviance?: number;
+  relativity?: Record<string, number>;
+  coefficients?: Record<string, number>;
+  pvalues?: Record<string, number>;
+}
+
+interface GlmSevResponse {
+  portfolio_severity?: number;
+  positive_claims?: number;
+  aic?: number;
+  deviance?: number;
+  relativity?: Record<string, number>;
+  coefficients?: Record<string, number>;
+  pvalues?: Record<string, number>;
+}
+
+interface GlmPricingServiceResponse {
+  product_line?: string;
+  period?: { start?: string; end?: string };
+  code_version?: string;
+  portfolio_pure_premium?: number;
+  frequency?: GlmFreqResponse;
+  severity?: GlmSevResponse;
+  blended_premium?: Record<string, { z?: number; segment_mean?: number | null; blended?: number }>;
+}
+
+interface IbnrServiceResponse {
+  product_line?: string;
+  valuation_date?: string;
+  method?: string;
+  triangle_type?: string;
+  code_version?: string;
+  inputs_hash?: string;
+  triangle_snapshot?: Record<string, (number | null)[]>;
+  selected_ldfs?: number[];
+  ultimate_by_origin?: Record<string, number>;
+  ibnr_by_origin?: Record<string, number>;
+  total_ibnr?: number;
+  total_ultimate?: number;
+  apriori_elr?: number;
+  bf_weights?: Record<string, number>;
+  origin_years?: number[];
+}
+
+// ── Public interfaces ───────────────────────────────────────────────────────
 
 export interface GlmPricingInput {
   productLine: string;
@@ -182,38 +235,47 @@ export async function runGlmPricing(input: GlmPricingInput): Promise<GlmPricingR
     });
   }
 
-  const data = (await resp.json()) as Record<string, unknown>;
+  const data = (await resp.json()) as GlmPricingServiceResponse;
   recordCircuitSuccess();
 
-  const freq = (data.frequency ?? {}) as Record<string, unknown>;
-  const sev = (data.severity ?? {}) as Record<string, unknown>;
+  const freq = data.frequency ?? {};
+  const sev = data.severity ?? {};
 
   return {
-    productLine: String(data.product_line ?? input.productLine),
-    periodStart: String(data.period?.start ?? input.periodStart),
-    periodEnd: String(data.period?.end ?? input.periodEnd),
-    codeVersion: String(data.code_version ?? "unknown"),
-    portfolioPurePremium: Number(data.portfolio_pure_premium ?? 0),
+    productLine: data.product_line ?? input.productLine,
+    periodStart: data.period?.start ?? input.periodStart,
+    periodEnd: data.period?.end ?? input.periodEnd,
+    codeVersion: data.code_version ?? "unknown",
+    portfolioPurePremium: data.portfolio_pure_premium ?? 0,
     frequency: {
-      portfolioFrequency: Number(freq.portfolio_frequency ?? 0),
-      exposureCount: Number(freq.exposure_count ?? 0),
-      claimCount: Number(freq.claim_count ?? 0),
-      aic: Number(freq.aic ?? 0),
-      deviance: Number(freq.deviance ?? 0),
-      relativity: (freq.relativity ?? {}) as Record<string, number>,
-      coefficients: (freq.coefficients ?? {}) as Record<string, number>,
-      pvalues: (freq.pvalues ?? {}) as Record<string, number>,
+      portfolioFrequency: freq.portfolio_frequency ?? 0,
+      exposureCount: freq.exposure_count ?? 0,
+      claimCount: freq.claim_count ?? 0,
+      aic: freq.aic ?? 0,
+      deviance: freq.deviance ?? 0,
+      relativity: freq.relativity ?? {},
+      coefficients: freq.coefficients ?? {},
+      pvalues: freq.pvalues ?? {},
     },
     severity: {
-      portfolioSeverity: Number(sev.portfolio_severity ?? 0),
-      positiveClaims: Number(sev.positive_claims ?? 0),
-      aic: Number(sev.aic ?? 0),
-      deviance: Number(sev.deviance ?? 0),
-      relativity: (sev.relativity ?? {}) as Record<string, number>,
-      coefficients: (sev.coefficients ?? {}) as Record<string, number>,
-      pvalues: (sev.pvalues ?? {}) as Record<string, number>,
+      portfolioSeverity: sev.portfolio_severity ?? 0,
+      positiveClaims: sev.positive_claims ?? 0,
+      aic: sev.aic ?? 0,
+      deviance: sev.deviance ?? 0,
+      relativity: sev.relativity ?? {},
+      coefficients: sev.coefficients ?? {},
+      pvalues: sev.pvalues ?? {},
     },
-    blendedPremium: (data.blended_premium ?? {}) as Record<string, { z: number; segmentMean: number | null; blended: number }>,
+    blendedPremium: Object.fromEntries(
+      Object.entries(data.blended_premium ?? {}).map(([k, v]) => [
+        k,
+        {
+          z: v.z ?? 0,
+          segmentMean: v.segment_mean ?? null,
+          blended: v.blended ?? 0,
+        },
+      ])
+    ),
     status: "ok",
   };
 }
@@ -270,26 +332,26 @@ export async function runIbnr(input: IbnrInput): Promise<IbnrResult> {
     });
   }
 
-  const data = (await resp.json()) as Record<string, unknown>;
+  const data = (await resp.json()) as IbnrServiceResponse;
   recordCircuitSuccess();
 
   return {
-    productLine: String(data.product_line ?? input.productLine),
-    valuationDate: String(data.valuation_date ?? input.valuationDate),
-    method: String(data.method ?? input.method),
-    triangleType: String(data.triangle_type ?? "paid"),
-    codeVersion: String(data.code_version ?? "unknown"),
-    inputsHash: String(data.inputs_hash ?? ""),
-    triangleSnapshot: (data.triangle_snapshot ?? {}) as Record<string, (number | null)[]>,
-    selectedLdfs: (data.selected_ldfs ?? []) as number[],
-    ultimateByOrigin: (data.ultimate_by_origin ?? {}) as Record<string, number>,
-    ibnrByOrigin: (data.ibnr_by_origin ?? {}) as Record<string, number>,
-    totalIbnr: Number(data.total_ibnr ?? 0),
-    totalUltimate: Number(data.total_ultimate ?? 0),
-    aprioriElr: data.apriori_elr !== undefined ? Number(data.apriori_elr) : undefined,
-    bfWeights: data.bf_weights !== undefined ? (data.bf_weights as Record<string, number>) : undefined,
+    productLine: data.product_line ?? input.productLine,
+    valuationDate: data.valuation_date ?? input.valuationDate,
+    method: data.method ?? input.method,
+    triangleType: data.triangle_type ?? "paid",
+    codeVersion: data.code_version ?? "unknown",
+    inputsHash: data.inputs_hash ?? "",
+    triangleSnapshot: data.triangle_snapshot ?? {},
+    selectedLdfs: data.selected_ldfs ?? [],
+    ultimateByOrigin: data.ultimate_by_origin ?? {},
+    ibnrByOrigin: data.ibnr_by_origin ?? {},
+    totalIbnr: data.total_ibnr ?? 0,
+    totalUltimate: data.total_ultimate ?? 0,
+    aprioriElr: data.apriori_elr,
+    bfWeights: data.bf_weights,
     status: "ok",
-    originYears: (data.origin_years ?? []) as number[],
+    originYears: data.origin_years ?? [],
   };
 }
 

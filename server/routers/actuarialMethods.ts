@@ -12,7 +12,7 @@
  * FAIL-CLOSED: unavailable engine → block or route-to-manual, never default
  * numbers. GLM/IBNR results are ADVISORY until approved.
  *
- * 2026-12-06 W27: actuarial methods core, part 1 of 2.
+ * 2026-12-03 W27: actuarial methods core, part 1 of 2.
  */
 
 import { createHash } from "node:crypto";
@@ -94,41 +94,45 @@ export const actuarialMethodsRouter = router({
         .digest("hex")
         .slice(0, 32);
 
-      // Persist in transaction + outbox
-      const [run] = await db
-        .insert(actGlmRuns)
-        .values({
-          productLineId,
-          runType: "pricing",
-          inputsHash,
-          codeVersion: codeVersion(),
-          freqOutput: result.frequency,
-          sevOutput: result.severity,
-          blendedPremium: result.blendedPremium,
-          portfolioStats: {
-            portfolioPurePremium: result.portfolioPurePremium,
-            exposureCount: result.frequency.exposureCount,
-            claimCount: result.frequency.claimCount,
-          },
-          status: "completed",
-        })
-        .returning({ id: actGlmRuns.id });
+      // Persist in transaction + outbox (atomic)
+      const run = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(actGlmRuns)
+          .values({
+            productLineId,
+            runType: "pricing",
+            inputsHash,
+            codeVersion: codeVersion(),
+            freqOutput: result.frequency,
+            sevOutput: result.severity,
+            blendedPremium: result.blendedPremium,
+            portfolioStats: {
+              portfolioPurePremium: result.portfolioPurePremium,
+              exposureCount: result.frequency.exposureCount,
+              claimCount: result.frequency.claimCount,
+            },
+            status: "completed",
+          })
+          .returning({ id: actGlmRuns.id });
 
-      await enqueueOutboxEvent(db, {
-        aggregateId: String(run.id),
-        aggregateType: "actuarial.glm_run",
-        eventType: "actuarial.run_completed",
-        topic: "actuarial.run_completed",
-        payload: {
-          runId: run.id,
-          runType: "glm_pricing",
-          productLine: input.productLine,
-          periodStart: input.periodStart,
-          periodEnd: input.periodEnd,
-          inputsHash,
-          codeVersion: codeVersion(),
-          status: "completed",
-        },
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(inserted.id),
+          aggregateType: "actuarial.glm_run",
+          eventType: "actuarial.run_completed",
+          topic: "actuarial.run_completed",
+          payload: {
+            runId: inserted.id,
+            runType: "glm_pricing",
+            productLine: input.productLine,
+            periodStart: input.periodStart,
+            periodEnd: input.periodEnd,
+            inputsHash,
+            codeVersion: codeVersion(),
+            status: "completed",
+          },
+        });
+
+        return inserted;
       });
 
       return {
@@ -171,43 +175,48 @@ export const actuarialMethodsRouter = router({
 
       const inputsHash = result.inputsHash;
 
-      const [run] = await db
-        .insert(actIbnrRuns)
-        .values({
-          productLineId,
-          valuationDate: new Date(input.valuationDate),
-          method: input.method,
-          inputsHash,
-          codeVersion: codeVersion(),
-          triangleSnapshot: result.triangleSnapshot,
-          selectedLdfs: result.selectedLdfs,
-          ultimateByOrigin: result.ultimateByOrigin,
-          ibnrByOrigin: result.ibnrByOrigin,
-          totalIbnr: String(result.totalIbnr),
-          totalUltimate: String(result.totalUltimate),
-          aprioriElr: input.expectedLossRatio !== undefined
-            ? String(input.expectedLossRatio)
-            : null,
-          bfWeights: result.bfWeights ?? null,
-          status: "completed",
-        })
-        .returning({ id: actIbnrRuns.id });
+      // Persist in transaction + outbox (atomic)
+      const run = await db.transaction(async (tx) => {
+        const [inserted] = await tx
+          .insert(actIbnrRuns)
+          .values({
+            productLineId,
+            valuationDate: input.valuationDate,
+            method: input.method,
+            inputsHash,
+            codeVersion: codeVersion(),
+            triangleSnapshot: result.triangleSnapshot,
+            selectedLdfs: result.selectedLdfs,
+            ultimateByOrigin: result.ultimateByOrigin,
+            ibnrByOrigin: result.ibnrByOrigin,
+            totalIbnr: String(result.totalIbnr),
+            totalUltimate: String(result.totalUltimate),
+            aprioriElr: input.expectedLossRatio !== undefined
+              ? String(input.expectedLossRatio)
+              : null,
+            bfWeights: result.bfWeights ?? null,
+            status: "completed",
+          })
+          .returning({ id: actIbnrRuns.id });
 
-      await enqueueOutboxEvent(db, {
-        aggregateId: String(run.id),
-        aggregateType: "actuarial.ibnr_run",
-        eventType: "actuarial.run_completed",
-        topic: "actuarial.run_completed",
-        payload: {
-          runId: run.id,
-          runType: "ibnr",
-          productLine: input.productLine,
-          valuationDate: input.valuationDate,
-          method: input.method,
-          inputsHash,
-          codeVersion: codeVersion(),
-          status: "completed",
-        },
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(inserted.id),
+          aggregateType: "actuarial.ibnr_run",
+          eventType: "actuarial.run_completed",
+          topic: "actuarial.run_completed",
+          payload: {
+            runId: inserted.id,
+            runType: "ibnr",
+            productLine: input.productLine,
+            valuationDate: input.valuationDate,
+            method: input.method,
+            inputsHash,
+            codeVersion: codeVersion(),
+            status: "completed",
+          },
+        });
+
+        return inserted;
       });
 
       return {
