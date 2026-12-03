@@ -43,7 +43,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-trpc-backend.sarif'
@@ -79,7 +79,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-${{ matrix.service }}.sarif'
@@ -114,7 +114,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-${{ matrix.service }}.sarif'
@@ -149,7 +149,7 @@ jobs:
           exit-code: '1'
 
       - name: Upload Trivy scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-${{ matrix.service }}.sarif'
@@ -174,7 +174,7 @@ jobs:
           scanners: 'vuln,secret,misconfig'
 
       - name: Upload filesystem scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-filesystem.sarif'
@@ -198,7 +198,7 @@ jobs:
           severity: 'CRITICAL,HIGH,MEDIUM'
 
       - name: Upload K8s config scan results
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@8c78abb9b62512e3c45dea6559ffd924ed8549c8 # v3.28.0
         if: always()
         with:
           sarif_file: 'trivy-k8s-config.sarif'
