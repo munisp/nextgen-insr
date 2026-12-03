@@ -28,6 +28,9 @@ import { promotions, couponRedemptions } from "../../drizzle/insurance-extended-
 import { router } from "../../server/_core/trpc";
 import { promotionsRouter } from "../../server/routers/promotions";
 import { createInsurancePolicy } from "../../server/journey-activities";
+// 2026-12-04 (W33): pre-bind verification gate is fail-closed — fixture
+// customers need a provider-verified identity before createInsurancePolicy.
+import { markCustomerVerified } from "./helpers/verifiedIdentity";
 import { initRealtimeNotifications } from "../../server/lib/realtimeNotifications";
 import { getJwtSecret } from "../../server/lib/envValidation";
 import {
@@ -90,10 +93,14 @@ async function mkCustomer(keycloakSub: string, phone: string) {
     .from(customers)
     .where(eq(customers.keycloakSub, keycloakSub))
     .limit(1);
-  if (existing) return existing;
+  if (existing) {
+    await markCustomerVerified(db, existing.id);
+    return existing;
+  }
   const [c] = await db.insert(customers).values({
     firstName: "H2", lastName: "Cust", phone, status: "active", keycloakSub,
   } as typeof customers.$inferInsert).returning();
+  await markCustomerVerified(db, c.id);
   return c;
 }
 

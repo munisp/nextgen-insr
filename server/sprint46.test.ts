@@ -482,7 +482,10 @@ describe("Sprint 46: Data Integrity", () => {
     // 2026-12-03 (W32): 384 + 5 = 389 — model_drift_alerts, model_performance_snapshots,
     // llm_feedback, claim_stp_decisions, config_version_history (migration 0125).
     // Honest-count drift, not a weakening; measured via information_schema at runtime.
-    expect(stats.totalTables).toBe(389);
+    // 2026-12-04 (W33): 389 + 3 = 392 — pre_bind_verifications,
+    // agent_velocity_alerts, product_opportunity_reports (migration 0126).
+    // Honest-count drift, not a weakening; measured via information_schema at runtime.
+    expect(stats.totalTables).toBe(392);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

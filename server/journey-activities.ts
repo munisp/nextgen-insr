@@ -32,6 +32,10 @@ import { settleClaimPaymentCore } from "./lib/claimSettlement";
 import { J03_AUTO_ADJUDICATION_CAP_NGN } from "./lib/claimsJourneyPolicy";
 import { screenIndividualStrict } from "./lib/complianceScreening";
 import { nairaToKobo, koboToNaira } from "./lib/moneyKobo";
+// 2026-12-04 (W33): pre-bind verification gate (fail-closed identity check).
+import { assertPreBindVerification } from "./lib/preBindVerification";
+// 2026-12-04 (W33): agent velocity anomaly monitor (auto-suspension).
+import { recordPremiumCollection } from "./lib/agentVelocityMonitor";
 import { getDocumentVerificationProvider } from "./lib/openkycClient";
 import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
@@ -741,6 +745,23 @@ export async function collectInsurancePremium(input: {
   }).returning();
 
   await emit("payment-events", { eventType: "premium.collected", customerId: input.customerId, amount: input.premiumAmount, tbTransferId: tbResult?.id });
+
+  // 2026-12-04 (W33): agent velocity monitor — velocity breaches raise a
+  // durable alert and auto-suspend the agent (fail-closed). Best-effort
+  // here so a monitor hiccup never blocks a legitimate collection; the
+  // suspension path itself is fail-loud inside the monitor.
+  if (input.agentId) {
+    try {
+      await recordPremiumCollection(d, {
+        agentId: input.agentId,
+        amountKobo: Math.round(input.premiumAmount * 100),
+        reference: paymentRef,
+      });
+    } catch (velocityErr) {
+      logger.warn(`[collectInsurancePremium] velocity monitor error (collection completed): ${(velocityErr as Error).message}`);
+    }
+  }
+
   return { collected: true, success: true, tbTransferId: tbResult?.id ?? null, transactionId: tx.id };
 }
 
@@ -788,6 +809,16 @@ export async function createInsurancePolicy(input: {
       : "micro";
 
   const productId = input.productId ?? quote?.productId ?? 0;
+
+  // 2026-12-04 (W33): PRE-BIND VERIFICATION GATE — identity must be verified
+  // against the verification hub before ANY policy binds (strict product
+  // types require 'verified'; standard types accept post_issue_review).
+  // Fail-closed: an unverifiable policyholder cannot be bound.
+  await assertPreBindVerification(d, {
+    customerId: input.customerId,
+    productId,
+    coverageType,
+  });
   // I-wave (AB-22a, 2026-09): same predictable-policy-number fix as
   // insuranceWorkflows.ts — CSPRNG body (8 bytes hex), millisecond
   // component kept only for sortability; uniqueness stays DB-enforced.

@@ -31,6 +31,8 @@ import {
 } from "../../server/journey-activities";
 import { initRealtimeNotifications } from "../../server/lib/realtimeNotifications";
 import { getJwtSecret } from "../../server/lib/envValidation";
+// 2026-12-04 (W33): pre-bind verification gate fixtures (fail-closed).
+import { markCustomerVerified } from "./helpers/verifiedIdentity";
 import {
   adminUser,
   expectCounted as expect,
@@ -254,6 +256,9 @@ describe("H4 J02 quote ownership + atomic consume", () => {
     const [c1] = await db.insert(customers).values({
       firstName: "H", lastName: "Atomic", phone: `+234812${SUFFIX}`.slice(0, 15), status: "active",
     } as typeof customers.$inferInsert).returning();
+    // 2026-12-04 (W33): createInsurancePolicy now runs the fail-closed
+    // pre-bind verification gate — c1 needs a verified identity.
+    await markCustomerVerified(db, c1.id);
     const [quote] = await db.insert(policyQuotes).values({
       customerId: c1.id, productId: 1, sumInsured: "100000", premiumAmount: "5000", status: "pending",
     }).returning();

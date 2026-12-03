@@ -132,6 +132,13 @@ export async function getAgentFromCookie(
   try {
     const agent = await getAgentById(session.id);
     if (!agent || !agent.isActive || agent.deletedAt) return null;
+    // 2026-12-04 (W33, W12 ticket): the DB is the authority for role, NOT the
+    // JWT claim. A hardcoded role:"agent" claim (pre-W33 issuance) or a stale
+    // 12h token must not demote a DB-admin/supervisor out of the admin-gated
+    // paths in routers/transactions.ts et al — and equally must not PROMOTE a
+    // demoted agent until token expiry. Fail-closed: if the identity store is
+    // unreachable we return null above rather than trust the claim.
+    session.role = agent.role ?? "agent";
   } catch {
     return null; // fail-closed when the identity store is unreachable
   }

@@ -86,6 +86,8 @@ const {
   runGlmRefit, runIbnrRefresh, evaluateFraudThresholds, runStpAnalytics,
   runUwRuleAnalytics, runChurnRetrain, analyzeLlmFeedback,
   runCvActiveLearningBatch, runModelDriftCheck,
+  // W33 (2026-12-04): product opportunity miner (J30).
+  runProductOpportunityMining,
 } = proxyActivities<typeof exts>({
   startToCloseTimeout: "5 minutes",
   retry: { maximumAttempts: 3, initialInterval: "2s", backoffCoefficient: 2 },
@@ -2793,6 +2795,63 @@ export async function J29_ModelDriftCheckWorkflow(input: J29Input) {
     await recordJourneyComplete({ executionId, workflowId: `J29-${Date.now()}`, status: "completed", resultSnapshot: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts } });
   } catch (err) {
     await recordJourneyComplete({ executionId, workflowId: `J29-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// W33 (2026-12-04) — J30 PRODUCT OPPORTUNITY MINER (weekly, offline)
+// Mines decline/UW/churn/STP signals into ranked product recommendations.
+// OFFLINE ONLY — output is a recommendation artifact for the product
+// committee; nothing is auto-applied to products, pricing, or appetite.
+// ═══════════════════════════════════════════════════════════════════════════
+export interface J30Input {
+  windowDays?: number;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J30_ProductOpportunityMiningWorkflow(input: J30Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J30", journeyName: "Product Opportunity Mining",
+    workflowId: `J30-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy,
+    inputSnapshot: { windowDays: input.windowDays },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "mine_opportunities";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "product-intelligence" });
+    const result = await runProductOpportunityMining({ windowDays: input.windowDays });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "product-intelligence",
+      metadata: { reportUri: result.reportUri, recommendationCount: result.recommendationCount } });
+
+    if (result.recommendationCount > 0) {
+      currentStep = "emit_recommendations";
+      await emitInsuranceEvent({
+        topic: "learning.product_opportunities_mined",
+        eventType: "learning.product_opportunities_mined",
+        entityId: "product-opportunity-miner",
+        payload: { reportUri: result.reportUri, recommendationCount: result.recommendationCount, topRecommendation: result.topRecommendation },
+      });
+    }
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_analytics",
+      records: [{ kind: "product_opportunities", reportUri: result.reportUri, recommendationCount: result.recommendationCount }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, workflowId: `J30-${Date.now()}`, status: "completed",
+      resultSnapshot: { reportUri: result.reportUri, recommendationCount: result.recommendationCount } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, workflowId: `J30-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }

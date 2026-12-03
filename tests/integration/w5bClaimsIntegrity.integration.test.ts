@@ -43,6 +43,8 @@ import {
   expectTrpcError,
   resetAssertionCount,
 } from "./helpers/trpc";
+// 2026-12-04 (W33): settlement tri-lock honest adjudication fixtures.
+import { recordAdjudicationEvidence } from "./helpers/adjudicatedClaim";
 
 const NOW = Date.now();
 const DAY = 86_400_000;
@@ -252,6 +254,10 @@ describe("W5-B item 3: journey settle activity converged on the hardened core", 
       incidentDescription: "converged-path netting check",
     } as typeof claims.$inferInsert).returning();
 
+    // 2026-12-04 (W33): the settlement tri-lock is fail-closed — the claim
+    // seeded directly in 'approved' needs the durable adjudication + fraud
+    // evidence the real pipeline writes before money moves.
+    await recordAdjudicationEvidence(db, c.id, p.id);
     const res = await activitySettleClaimPayment({
       claimId: c.id, approvedAmount: 5000, paymentMethod: "bank_transfer", paymentRef: "W5B-UNI-1-REF",
     });

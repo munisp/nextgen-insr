@@ -34,6 +34,9 @@ import {
 import { underwritingApplications } from "../../drizzle/schema.additions";
 import { productRolloutStates } from "../../drizzle/schema.w10a";
 import { getDb } from "../../server/db";
+// 2026-12-04 (W33): bindPolicy now runs the fail-closed pre-bind
+// verification gate — the fixture customer needs a verified identity.
+import { ensureVerifiedCustomer } from "./helpers/verifiedIdentity";
 import {
   callerFor,
   adminUser,
@@ -178,6 +181,7 @@ beforeAll(async () => {
     value: "0.20",
     sortOrder: 0,
   });
+  await ensureVerifiedCustomer(db, CUSTOMER);
   await db.insert(underwritingApplications).values({
     applicationRef: "UW-L-CORE-APPROVED-1",
     customerId: CUSTOMER,
