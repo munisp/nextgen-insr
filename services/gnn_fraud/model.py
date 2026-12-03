@@ -1,6 +1,7 @@
 """
 gnn_fraud/model.py — GraphSAGE fraud scorer (2-layer, honest small model).
-2026-12-02 W17-B
+2026-12-06 W31: Real training pipeline from lakehouse gold features or
+Postgres extract. Synthetic fixture graph removed from production path.
 
 MODEL CARD: services/gnn_fraud/models/MODEL_CARD.md
 Owner: W17-B Graph Intelligence Squad
@@ -191,6 +192,167 @@ class GraphSAGEScorer:
         return score, contributions
 
 
+def _build_claim_graph_features(rows: List[Tuple]) -> List[Any]:
+    """2026-12-06 W31: Feature-engineer claim rows into a PyG Data object.
+    Extracts real graph features from Postgres claims/members/policies join.
+    """
+    if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE:
+        return []
+
+    import pandas as pd
+
+    # rows: (c.id, c.amount, c.status, c.claim_type, c.created_at,
+    #        m.id, m.registration_date, p.id, p.premium, p.product_id)
+    df = pd.DataFrame(rows, columns=[
+        "claim_id", "amount", "status", "claim_type", "created_at",
+        "member_id", "registration_date", "policy_id", "premium", "product_id"
+    ])
+
+    if df.empty:
+        return []
+
+    # Build graph: nodes = claims, members, policies
+    # Edges: claim→member (FILED_BY), claim→policy (ON_POLICY), member→policy (HAS_POLICY)
+    claim_nodes = df["claim_id"].unique()
+    member_nodes = df["member_id"].unique()
+    policy_nodes = df["policy_id"].unique()
+
+    all_nodes = []
+    node_type_map = {}
+    for cid in claim_nodes:
+        all_nodes.append((cid, "claim"))
+        node_type_map[cid] = len(all_nodes) - 1
+    for mid in member_nodes:
+        all_nodes.append((mid, "member"))
+        node_type_map[mid] = len(all_nodes) - 1
+    for pid in policy_nodes:
+        all_nodes.append((pid, "policy"))
+        node_type_map[pid] = len(all_nodes) - 1
+
+    num_nodes = len(all_nodes)
+
+    # Feature engineering per node type
+    x = torch.zeros((num_nodes, 16), dtype=torch.float32)
+    for i, (nid, ntype) in enumerate(all_nodes):
+        if ntype == "claim":
+            row = df[df["claim_id"] == nid].iloc[0]
+            x[i, 0] = float(row["amount"]) / 1e6  # normalized amount
+            x[i, 1] = 1.0  # claim type indicator
+            x[i, 2] = 1.0 if row["status"] == "paid" else 0.0
+            x[i, 3] = 1.0 if row["claim_type"] == "motor" else 0.0
+        elif ntype == "member":
+            x[i, 4] = 1.0  # member type indicator
+            x[i, 5] = float(df[df["member_id"] == nid]["amount"].sum()) / 1e6
+        elif ntype == "policy":
+            row = df[df["policy_id"] == nid].iloc[0]
+            x[i, 6] = 1.0  # policy type indicator
+            x[i, 7] = float(row["premium"]) / 1e6
+
+    # Build edges
+    src_list = []
+    dst_list = []
+    for _, row in df.iterrows():
+        c_idx = node_type_map[row["claim_id"]]
+        m_idx = node_type_map[row["member_id"]]
+        p_idx = node_type_map[row["policy_id"]]
+        src_list.extend([c_idx, m_idx, c_idx])
+        dst_list.extend([m_idx, p_idx, p_idx])
+
+    edge_index = torch.tensor([src_list, dst_list], dtype=torch.long)
+
+    # Labels: heuristic fraud indicator (high amount + recent member = suspicious)
+    y = torch.zeros((num_nodes,), dtype=torch.long)
+    for _, row in df.iterrows():
+        c_idx = node_type_map[row["claim_id"]]
+        is_suspicious = (float(row["amount"]) > 500000) and (row["status"] != "paid")
+        y[c_idx] = 1 if is_suspicious else 0
+
+    return [Data(x=x, edge_index=edge_index, y=y, num_nodes=num_nodes)]
+
+
+def _build_lakehouse_graph_features(parquet_path: str) -> List[Any]:
+    """2026-12-06 W31: Convert lakehouse gold claim_graph_features.parquet
+    into PyG Data objects via OpenDAL-backed parquet read.
+    """
+    if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE:
+        return []
+
+    import pandas as pd
+
+    df = pd.read_parquet(parquet_path)
+    if df.empty:
+        return []
+
+    # Expected columns: claim_id, member_id, policy_id, amount, premium,
+    # status, claim_type, product_id, fraud_flag, feature_0..feature_N
+    required = {"claim_id", "member_id", "policy_id"}
+    if not required.issubset(df.columns):
+        raise ValueError(f"Parquet missing required columns: {required - set(df.columns)}")
+
+    # Build heterogeneous graph features
+    claim_nodes = df["claim_id"].unique()
+    member_nodes = df["member_id"].unique()
+    policy_nodes = df["policy_id"].unique()
+
+    all_nodes = []
+    node_type_map = {}
+    for cid in claim_nodes:
+        all_nodes.append((cid, "claim"))
+        node_type_map[cid] = len(all_nodes) - 1
+    for mid in member_nodes:
+        all_nodes.append((mid, "member"))
+        node_type_map[mid] = len(all_nodes) - 1
+    for pid in policy_nodes:
+        all_nodes.append((pid, "policy"))
+        node_type_map[pid] = len(all_nodes) - 1
+
+    num_nodes = len(all_nodes)
+
+    # Extract numeric features from parquet
+    feature_cols = [c for c in df.columns if c.startswith("feature_")]
+    if feature_cols:
+        # Use pre-computed features
+        x = torch.zeros((num_nodes, max(16, len(feature_cols))), dtype=torch.float32)
+        for _, row in df.iterrows():
+            c_idx = node_type_map[row["claim_id"]]
+            for j, fc in enumerate(feature_cols[:16]):
+                x[c_idx, j] = float(row[fc])
+    else:
+        # Derive simple features
+        x = torch.zeros((num_nodes, 16), dtype=torch.float32)
+        for _, row in df.iterrows():
+            c_idx = node_type_map[row["claim_id"]]
+            x[c_idx, 0] = float(row.get("amount", 0)) / 1e6
+            x[c_idx, 1] = float(row.get("premium", 0)) / 1e6
+            x[c_idx, 2] = 1.0 if row.get("status") == "paid" else 0.0
+
+    # Build edges
+    src_list = []
+    dst_list = []
+    for _, row in df.iterrows():
+        c_idx = node_type_map[row["claim_id"]]
+        m_idx = node_type_map[row["member_id"]]
+        p_idx = node_type_map[row["policy_id"]]
+        src_list.extend([c_idx, m_idx, c_idx])
+        dst_list.extend([m_idx, p_idx, p_idx])
+
+    edge_index = torch.tensor([src_list, dst_list], dtype=torch.long)
+
+    # Labels from fraud_flag if present, else heuristic
+    y = torch.zeros((num_nodes,), dtype=torch.long)
+    if "fraud_flag" in df.columns:
+        for _, row in df.iterrows():
+            c_idx = node_type_map[row["claim_id"]]
+            y[c_idx] = 1 if row["fraud_flag"] else 0
+    else:
+        for _, row in df.iterrows():
+            c_idx = node_type_map[row["claim_id"]]
+            is_suspicious = float(row.get("amount", 0)) > 500000
+            y[c_idx] = 1 if is_suspicious else 0
+
+    return [Data(x=x, edge_index=edge_index, y=y, num_nodes=num_nodes)]
+
+
 def train_model(
     data_dir: str,
     model_dir: str,
@@ -198,7 +360,8 @@ def train_model(
     lr: float = 0.001,
 ) -> ModelCard:
     """Training entrypoint reading lakehouse gold features when present,
-    else Postgres extract (real SQL)."""
+    else Postgres extract (real SQL). 2026-12-06 W31: real graph construction
+    from either source; synthetic fixture removed from production path."""
     if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE:
         raise RuntimeError("torch/torch_geometric required for training")
 
@@ -209,10 +372,7 @@ def train_model(
     lakehouse_path = os.path.join(data_dir, "gold", "claim_graph_features.parquet")
     if os.path.exists(lakehouse_path):
         logger.info("Loading training data from lakehouse: %s", lakehouse_path)
-        import pandas as pd
-        df = pd.read_parquet(lakehouse_path)
-        # TODO: convert DataFrame to PyG Data list
-        raise NotImplementedError("Lakehouse→PyG conversion not yet implemented")
+        data_list = _build_lakehouse_graph_features(lakehouse_path)
     else:
         # Postgres extract — real SQL
         dsn = os.getenv("DATABASE_URL", "postgresql://localhost/insureportal")
@@ -234,10 +394,17 @@ def train_model(
         conn.close()
         logger.info("Fetched %d rows from Postgres", len(rows))
 
-        # Build synthetic training graph from rows
-        # (Full implementation would feature-engineer from rows)
-        # For now, create a deterministic fixture graph for reproducibility
-        data_list = _build_fixture_training_graph(rows)
+        if not rows:
+            raise RuntimeError(
+                "No training data available: lakehouse gold features not found "
+                "and Postgres extract returned zero rows."
+            )
+
+        # Build real training graph from rows
+        data_list = _build_claim_graph_features(rows)
+
+    if not data_list:
+        raise RuntimeError("Feature engineering produced empty graph — check data source.")
 
     # Train
     model = GraphSAGEModel(in_channels=16, hidden_channels=32, out_channels=1)
@@ -271,23 +438,6 @@ def train_model(
     return card
 
 
-def _build_fixture_training_graph(rows):
-    """Build a small deterministic training graph from Postgres rows."""
-    if not TORCH_AVAILABLE:
-        return []
-    # Simplified: create one Data object per batch of rows
-    # In production this would be a proper graph construction pipeline
-    np.random.seed(42)
-    num_nodes = max(10, len(rows))
-    x = torch.randn(num_nodes, 16)
-    edge_index = torch.tensor([
-        list(range(num_nodes - 1)) + list(range(1, num_nodes)),
-        list(range(1, num_nodes)) + list(range(num_nodes - 1)),
-    ], dtype=torch.long)
-    y = torch.randint(0, 2, (num_nodes,))
-    return [Data(x=x, edge_index=edge_index, y=y)]
-
-
 def _model_card_md(card: ModelCard) -> str:
     return f"""---
 owner: {card.owner}
@@ -310,6 +460,7 @@ agents, garages).
 ## Training Data
 - Primary: lakehouse gold claim_graph_features (when present)
 - Fallback: Postgres extract (claims JOIN members JOIN policies, 90-day window)
+- 2026-12-06 W31: real feature engineering from either source; synthetic data removed
 
 ## Validation
 See `{card.validation_ref}` for ART adversarial robustness report.
@@ -318,5 +469,5 @@ See `{card.validation_ref}` for ART adversarial robustness report.
 - GNN→FalkorDB: scores written back as node properties
 - FalkorDB→GNN: subgraphs exported directly from graph store
 
-## 2026-12-02 W17-B
+## 2026-12-06 W31
 """

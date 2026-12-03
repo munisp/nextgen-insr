@@ -1,6 +1,7 @@
 """
 gnn_fraud/graph_store.py — GraphStore abstraction with FalkorDB impl.
-2026-12-02 W17-B
+2026-12-06 W31: All Cypher queries are now parameterized. Labels and
+relationship types use strict allowlist validation at the boundary.
 
 Honest deferral: Neo4j profile available when FRAUD_INVESTIGATION_TEAM_SIZE>2.
 FalkorDB is primary (ops cost). Neo4j activates for GDS/Bloom needs.
@@ -8,6 +9,7 @@ FalkorDB is primary (ops cost). Neo4j activates for GDS/Bloom needs.
 
 import os
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -28,6 +30,23 @@ try:
     NEO4J_AVAILABLE = True
 except ImportError:
     NEO4J_AVAILABLE = False
+
+
+# 2026-12-06 W31: strict allowlist for Cypher identifiers (labels, rel-types,
+# property keys) that cannot be parameterized in Cypher.
+_ALLOWED_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validate_identifier(name: str, context: str = "identifier") -> None:
+    if not _ALLOWED_IDENTIFIER.match(name):
+        raise ValueError(
+            f"Invalid Cypher {context}: {name!r} (must match {_ALLOWED_IDENTIFIER.pattern})"
+        )
+
+
+def _validate_identifiers(names: List[str], context: str = "identifier") -> None:
+    for n in names:
+        _validate_identifier(n, context)
 
 
 class GraphStore(ABC):
@@ -58,7 +77,8 @@ class GraphStore(ABC):
 
 
 class FalkorDBStore(GraphStore):
-    """FalkorDB implementation — primary graph store (ops cost)."""
+    """FalkorDB implementation — primary graph store (ops cost).
+    2026-12-06 W31: Cypher queries are fully parameterized."""
 
     def __init__(self, url: str, graph_name: str):
         if not FALKORDB_AVAILABLE:
@@ -86,21 +106,30 @@ class FalkorDBStore(GraphStore):
         node_labels: Optional[List[str]] = None,
     ) -> Tuple[List[Dict], List[Dict], List[Any], Optional[List[List[int]]]]:
         g = self._graph_obj()
-        # Build Cypher query for neighborhood extraction
-        labels_filter = ""
-        if node_labels:
-            label_str = "|".join(f":{l}" for l in node_labels)
-            labels_filter = f"WHERE n:{label_str} OR m:{label_str}"
 
-        # Multi-hop path query
-        refs_quoted = ", ".join(f'"{r}"' for r in entity_refs)
+        # 2026-12-06 W31: validate node_labels against allowlist
+        if node_labels is not None:
+            _validate_identifiers(node_labels, "node_label")
+
+        # Build parameterized Cypher query
+        # entity_refs and tenant_id are parameterized; hop_radius is validated as int
+        if not isinstance(hop_radius, int) or hop_radius < 1 or hop_radius > 10:
+            raise ValueError("hop_radius must be an integer between 1 and 10")
+
         query = f"""
         MATCH path = (n)-[*1..{hop_radius}]-(m)
-        WHERE n.ref IN [{refs_quoted}] AND n.tenant_id = "{tenant_id}"
-        {labels_filter}
+        WHERE n.ref IN $entity_refs AND n.tenant_id = $tenant_id
+        """
+
+        if node_labels:
+            label_list = ":" + "|:".join(node_labels)
+            query += f" AND (n:{label_list} OR m:{label_list})"
+
+        query += """
         RETURN n, relationships(path), nodes(path)
         """
-        result = g.query(query)
+
+        result = g.query(query, params={"entity_refs": entity_refs, "tenant_id": tenant_id})
 
         nodes_map: Dict[str, Dict] = {}
         edges_list: List[Dict] = []
@@ -151,12 +180,24 @@ class FalkorDBStore(GraphStore):
 
     def set_node_property(self, tenant_id: str, node_id: str, properties: Dict[str, str]) -> None:
         g = self._graph_obj()
-        props_str = ", ".join(f'n.{k} = "{v}"' for k, v in properties.items())
+        # 2026-12-06 W31: validate property keys against allowlist
+        for k in properties.keys():
+            _validate_identifier(k, "property_key")
+
+        # Build parameterized SET clause
+        set_clauses = []
+        params: Dict[str, Any] = {"node_id": node_id, "tenant_id": tenant_id}
+        for k, v in properties.items():
+            param_key = f"prop_{k}"
+            params[param_key] = v
+            set_clauses.append(f"n.{k} = ${param_key}")
+
+        set_str = ", ".join(set_clauses)
         query = f"""
-        MATCH (n {{ref: "{node_id}", tenant_id: "{tenant_id}"}})
-        SET {props_str}
+        MATCH (n {{ref: $node_id, tenant_id: $tenant_id}})
+        SET {set_str}
         """
-        g.query(query)
+        g.query(query, params=params)
 
     def counts(self) -> Tuple[int, int]:
         g = self._graph_obj()
@@ -176,7 +217,7 @@ class FalkorDBStore(GraphStore):
 class Neo4jStore(GraphStore):
     """Neo4j implementation — activates when dedicated fraud-investigation team
     (>2 analysts) needs GDS/Bloom. Mirror of spec's Sedona deferral style.
-    2026-12-02 W17-B."""
+    2026-12-06 W31: Cypher queries are fully parameterized."""
 
     def __init__(self):
         if not NEO4J_AVAILABLE:
@@ -199,14 +240,25 @@ class Neo4jStore(GraphStore):
         hop_radius: int = 2,
         node_labels: Optional[List[str]] = None,
     ) -> Tuple[List[Dict], List[Dict], List[Any], Optional[List[List[int]]]]:
+        # 2026-12-06 W31: validate node_labels against allowlist
+        if node_labels is not None:
+            _validate_identifiers(node_labels, "node_label")
+
+        if not isinstance(hop_radius, int) or hop_radius < 1 or hop_radius > 10:
+            raise ValueError("hop_radius must be an integer between 1 and 10")
+
         with self.driver.session() as session:
-            refs_quoted = ", ".join(f'"{r}"' for r in entity_refs)
             query = f"""
             MATCH path = (n)-[*1..{hop_radius}]-(m)
-            WHERE n.ref IN [{refs_quoted}] AND n.tenant_id = $tenant_id
+            WHERE n.ref IN $entity_refs AND n.tenant_id = $tenant_id
+            """
+            if node_labels:
+                label_list = ":" + "|:".join(node_labels)
+                query += f" AND (n:{label_list} OR m:{label_list})"
+            query += """
             RETURN n, relationships(path), nodes(path)
             """
-            result = session.run(query, tenant_id=tenant_id)
+            result = session.run(query, entity_refs=entity_refs, tenant_id=tenant_id)
 
             nodes_map: Dict[str, Dict] = {}
             edges_list: List[Dict] = []
@@ -252,6 +304,10 @@ class Neo4jStore(GraphStore):
             return nodes, edges_list, features, edge_index
 
     def set_node_property(self, tenant_id: str, node_id: str, properties: Dict[str, str]) -> None:
+        # 2026-12-06 W31: validate property keys against allowlist
+        for k in properties.keys():
+            _validate_identifier(k, "property_key")
+
         with self.driver.session() as session:
             props = {k: v for k, v in properties.items()}
             props["tenant_id"] = tenant_id

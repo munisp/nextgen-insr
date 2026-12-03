@@ -626,3 +626,96 @@ export async function FreemiumUpgradeReminderWorkflow(
     customerId: input.customerId,
   });
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// W31: Lakehouse Medallion Workflow
+// Orchestrates bronze → silver → gold → sync → freshness with retries and DLQ.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const {
+  runBronzeJob,
+  runSilverPolicyJob,
+  runSilverClaimJob,
+  runSilverPaymentJob,
+  runGoldLossRatioJob,
+  runGoldClaimsKpiJob,
+  runGoldDashboardJob,
+  runSyncDashboardJob,
+  runFreshnessJob,
+  sendToLakehouseDLQ,
+} = proxyActivities<typeof import("./temporal-activities-lakehouse")>({
+  startToCloseTimeout: "10 minutes",
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: "5s",
+    backoffCoefficient: 2,
+    maximumInterval: "60s",
+  },
+});
+
+export interface LakehouseWorkflowInput {
+  triggeredBy: "cron" | "manual" | "backfill";
+  backfillDate?: string;
+}
+
+export interface LakehouseWorkflowResult {
+  success: boolean;
+  phases: Array<{ phase: string; rows: number; durationMs: number; error?: string }>;
+  totalRows: number;
+  totalDurationMs: number;
+}
+
+export async function LakehouseMedallionWorkflow(
+  input: LakehouseWorkflowInput
+): Promise<LakehouseWorkflowResult> {
+  const startTime = Date.now();
+  const phases: LakehouseWorkflowResult["phases"] = [];
+  let totalRows = 0;
+
+  const runPhase = async (
+    name: string,
+    fn: () => Promise<{ rows: number; durationMs: number }>
+  ) => {
+    try {
+      const result = await fn();
+      phases.push({ phase: name, rows: result.rows, durationMs: result.durationMs });
+      totalRows += result.rows;
+      log.info(`Lakehouse phase ${name} completed`, { rows: result.rows, durationMs: result.durationMs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      phases.push({ phase: name, rows: 0, durationMs: 0, error: msg });
+      log.error(`Lakehouse phase ${name} failed`, { error: msg });
+      await sendToLakehouseDLQ({
+        job: name,
+        error: msg,
+        payload: input,
+      });
+      // Re-throw to fail the workflow — Temporal will retry per policy
+      throw err;
+    }
+  };
+
+  await runPhase("bronze", runBronzeJob);
+  await runPhase("silver-policy", runSilverPolicyJob);
+  await runPhase("silver-claim", runSilverClaimJob);
+  await runPhase("silver-payment", runSilverPaymentJob);
+  await runPhase("gold-loss-ratio", runGoldLossRatioJob);
+  await runPhase("gold-claims-kpi", runGoldClaimsKpiJob);
+  await runPhase("gold-dashboard", runGoldDashboardJob);
+  await runPhase("sync-dashboard", runSyncDashboardJob);
+  await runPhase("freshness", runFreshnessJob);
+
+  const totalDurationMs = Date.now() - startTime;
+  log.info("Lakehouse medallion workflow completed", {
+    totalRows,
+    totalDurationMs,
+    triggeredBy: input.triggeredBy,
+  });
+
+  return {
+    success: true,
+    phases,
+    totalRows,
+    totalDurationMs,
+  };
+}

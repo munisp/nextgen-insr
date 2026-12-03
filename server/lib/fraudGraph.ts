@@ -1,6 +1,7 @@
 /**
  * fraudGraph.ts — FalkorDB TypeScript client for insurance fraud graph.
- * 2026-12-02 W17-B
+ * 2026-12-06 W31: All Cypher queries are now parameterized. Labels and
+ * relationship types use strict allowlist validation at the boundary.
  *
  * Provides: upsertClaimGraph (claim, policy, member, device/imei, bank account
  * ref, agent, garage nodes + relationships), getFraudRingSignals (shared-device
@@ -24,7 +25,9 @@ import { TRPCError } from "@trpc/server";
 // Minimal local interfaces for the optional falkordb driver.
 // Zero runtime effect — purely enables typed usage below.
 interface FalkorGraph {
-  query(q: string): Promise<{ result_set: unknown[][] }>;
+  // 2026-12-06 W31: FalkorDB JS client supports parameterized queries
+  // via CYPHER param syntax: query(q: string, params?: Record<string, unknown>)
+  query(q: string, params?: Record<string, unknown>): Promise<{ result_set: unknown[][] }>;
 }
 
 interface FalkorDBClient {
@@ -135,67 +138,147 @@ function ensureClient() {
   }
 }
 
+// 2026-12-06 W31: strict allowlist for Cypher identifiers
+const ALLOWED_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function validateIdentifier(name: string, context = "identifier"): void {
+  if (!ALLOWED_IDENTIFIER.test(name)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Invalid Cypher ${context}: ${name} (must match ${ALLOWED_IDENTIFIER.source})`,
+    });
+  }
+}
+
 /**
  * Upsert a claim-centric subgraph into FalkorDB.
  * Caller-tenant scoped: every node carries tenant_id property.
+ * 2026-12-06 W31: fully parameterized — no string interpolation of user data.
  */
 export async function upsertClaimGraph(input: ClaimGraphInput): Promise<void> {
   const { db, graphName } = ensureClient();
   const g = db.select_graph(graphName);
   const t = input.tenantId;
 
-  const q = `
-    MERGE (c:Claim {ref: "${input.claimRef}", tenant_id: "${t}"})
-    SET c.claim_number = "${input.claimNumber}",
-        c.amount = ${input.amount},
-        c.claim_type = "${input.claimType}",
-        c.status = "${input.status}"
-        ${input.incidentDate ? `, c.incident_date = "${input.incidentDate}"` : ""}
+  // Validate all identifiers that may appear in Cypher
+  validateIdentifier(input.claimType, "claim_type");
+  validateIdentifier(input.status, "status");
+  if (input.deviceType) validateIdentifier(input.deviceType, "device_type");
+  if (input.agentTier) validateIdentifier(input.agentTier, "agent_tier");
 
-    MERGE (p:Policy {ref: "${input.policyRef}", tenant_id: "${t}"})
-    SET p.policy_number = "${input.policyNumber}",
-        p.premium = ${input.premium},
-        p.product_id = "${input.productId}"
-    MERGE (c)-[:CLAIM_ON_POLICY]->(p)
+  // Build parameterized query
+  const params: Record<string, unknown> = {
+    claimRef: input.claimRef,
+    tenantId: t,
+    claimNumber: input.claimNumber,
+    amount: input.amount,
+    claimType: input.claimType,
+    status: input.status,
+    policyRef: input.policyRef,
+    policyNumber: input.policyNumber,
+    premium: input.premium,
+    productId: input.productId,
+    memberRef: input.memberRef,
+    memberName: input.memberName,
+  };
 
-    MERGE (m:Member {ref: "${input.memberRef}", tenant_id: "${t}"})
-    SET m.name = "${input.memberName}"
-        ${input.memberEmail ? `, m.email = "${input.memberEmail}"` : ""}
-        ${input.memberPhone ? `, m.phone = "${input.memberPhone}"` : ""}
-    MERGE (c)-[:FILED_BY]->(m)
-
-    ${input.deviceImei ? `
-    MERGE (d:Device {ref: "${input.deviceImei}", tenant_id: "${t}"})
-    SET d.imei = "${input.deviceImei}"
-        ${input.deviceType ? `, d.device_type = "${input.deviceType}"` : ""}
-    MERGE (m)-[:OWNS_DEVICE]->(d)
-    ` : ""}
-
-    ${input.bankAccountRef ? `
-    MERGE (b:BankAccount {ref: "${input.bankAccountRef}", tenant_id: "${t}"})
-    SET b.account_number = "${input.bankAccountNumber ?? ""}",
-        b.bank_code = "${input.bankCode ?? ""}"
-    MERGE (m)-[:LINKED_ACCOUNT]->(b)
-    ` : ""}
-
-    ${input.agentRef ? `
-    MERGE (a:Agent {ref: "${input.agentRef}", tenant_id: "${t}"})
-    SET a.agent_code = "${input.agentCode ?? ""}",
-        a.name = "${input.agentName ?? ""}"
-        ${input.agentTier ? `, a.tier = "${input.agentTier}"` : ""}
-    MERGE (c)-[:HANDLED_BY]->(a)
-    ` : ""}
-
-    ${input.garageRef ? `
-    MERGE (gr:Garage {ref: "${input.garageRef}", tenant_id: "${t}"})
-    SET gr.garage_name = "${input.garageName ?? ""}"
-        ${input.garageLocation ? `, gr.location = "${input.garageLocation}"` : ""}
-    MERGE (c)-[:REPAIRED_AT]->(gr)
-    ` : ""}
+  let q = `
+    MERGE (c:Claim {ref: $claimRef, tenant_id: $tenantId})
+    SET c.claim_number = $claimNumber,
+        c.amount = $amount,
+        c.claim_type = $claimType,
+        c.status = $status
   `;
 
+  if (input.incidentDate) {
+    params.incidentDate = input.incidentDate;
+    q += `\n    SET c.incident_date = $incidentDate`;
+  }
+
+  q += `
+    MERGE (p:Policy {ref: $policyRef, tenant_id: $tenantId})
+    SET p.policy_number = $policyNumber,
+        p.premium = $premium,
+        p.product_id = $productId
+    MERGE (c)-[:CLAIM_ON_POLICY]->(p)
+
+    MERGE (m:Member {ref: $memberRef, tenant_id: $tenantId})
+    SET m.name = $memberName
+  `;
+
+  if (input.memberEmail) {
+    params.memberEmail = input.memberEmail;
+    q += `\n    SET m.email = $memberEmail`;
+  }
+  if (input.memberPhone) {
+    params.memberPhone = input.memberPhone;
+    q += `\n    SET m.phone = $memberPhone`;
+  }
+  q += `\n    MERGE (c)-[:FILED_BY]->(m)`;
+
+  if (input.deviceImei) {
+    params.deviceImei = input.deviceImei;
+    params.deviceType = input.deviceType ?? "";
+    q += `
+    MERGE (d:Device {ref: $deviceImei, tenant_id: $tenantId})
+    SET d.imei = $deviceImei
+    `;
+    if (input.deviceType) {
+      q += `, d.device_type = $deviceType`;
+    }
+    q += `
+    MERGE (m)-[:OWNS_DEVICE]->(d)
+    `;
+  }
+
+  if (input.bankAccountRef) {
+    params.bankAccountRef = input.bankAccountRef;
+    params.bankAccountNumber = input.bankAccountNumber ?? "";
+    params.bankCode = input.bankCode ?? "";
+    q += `
+    MERGE (b:BankAccount {ref: $bankAccountRef, tenant_id: $tenantId})
+    SET b.account_number = $bankAccountNumber,
+        b.bank_code = $bankCode
+    MERGE (m)-[:LINKED_ACCOUNT]->(b)
+    `;
+  }
+
+  if (input.agentRef) {
+    params.agentRef = input.agentRef;
+    params.agentCode = input.agentCode ?? "";
+    params.agentName = input.agentName ?? "";
+    params.agentTier = input.agentTier ?? "";
+    q += `
+    MERGE (a:Agent {ref: $agentRef, tenant_id: $tenantId})
+    SET a.agent_code = $agentCode,
+        a.name = $agentName
+    `;
+    if (input.agentTier) {
+      q += `, a.tier = $agentTier`;
+    }
+    q += `
+    MERGE (c)-[:HANDLED_BY]->(a)
+    `;
+  }
+
+  if (input.garageRef) {
+    params.garageRef = input.garageRef;
+    params.garageName = input.garageName ?? "";
+    params.garageLocation = input.garageLocation ?? "";
+    q += `
+    MERGE (gr:Garage {ref: $garageRef, tenant_id: $tenantId})
+    SET gr.garage_name = $garageName
+    `;
+    if (input.garageLocation) {
+      q += `, gr.location = $garageLocation`;
+    }
+    q += `
+    MERGE (c)-[:REPAIRED_AT]->(gr)
+    `;
+  }
+
   try {
-    await g.query(q);
+    await g.query(q, params);
   } catch (err) {
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",
@@ -208,6 +291,7 @@ export async function upsertClaimGraph(input: ClaimGraphInput): Promise<void> {
  * Compute fraud ring signals for a set of entity references.
  * Returns ring metrics: shared-device count, shared-account count,
  * agent-claim density, garage density.
+ * 2026-12-06 W31: fully parameterized.
  */
 export async function getFraudRingSignals(
   tenantId: string,
@@ -216,11 +300,9 @@ export async function getFraudRingSignals(
   const { db, graphName } = ensureClient();
   const g = db.select_graph(graphName);
 
-  const refs = entityRefs.map((r) => `"${r}"`).join(", ");
-
   const q = `
     MATCH (c:Claim)
-    WHERE c.ref IN [${refs}] AND c.tenant_id = "${tenantId}"
+    WHERE c.ref IN $entityRefs AND c.tenant_id = $tenantId
 
     OPTIONAL MATCH (c)-[:FILED_BY]->(m:Member)-[:OWNS_DEVICE]->(d:Device)
     WITH c, collect(DISTINCT d.ref) AS devices
@@ -244,7 +326,7 @@ export async function getFraudRingSignals(
 
   let result: { result_set: unknown[][] };
   try {
-    result = await g.query(q);
+    result = await g.query(q, { entityRefs, tenantId });
   } catch (err) {
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",

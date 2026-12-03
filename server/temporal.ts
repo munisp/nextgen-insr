@@ -271,7 +271,70 @@ export async function cancelAutopaySchedule(mandateId: number): Promise<void> {
   try { await client.workflow.getHandle(`autopay-mandate-${mandateId}`).cancel(); }
   catch (err) { logger.warn({ err }, "[Temporal] Failed to cancel autopay workflow"); }
 }
+const LAKEHOUSE_TASK_QUEUE = "lakehouse-queue";
+
+export async function triggerLakehouseWorkflow(
+  input: { triggeredBy: "cron" | "manual" | "backfill"; backfillDate?: string }
+): Promise<string | null> {
+  const client = await getTemporalClient();
+  if (!client) {
+    logger.warn("[Temporal] Cannot trigger lakehouse workflow — Temporal unavailable");
+    return null;
+  }
+  const workflowId = `lakehouse-${input.triggeredBy}-${Date.now()}`;
+  try {
+    const handle = await client.workflow.start("LakehouseMedallionWorkflow", {
+      taskQueue: LAKEHOUSE_TASK_QUEUE,
+      workflowId,
+      args: [input],
+    });
+    logger.info(`[Temporal] Lakehouse workflow started: ${workflowId}`);
+    return handle.firstExecutionRunId;
+  } catch (err) {
+    if (
+      WorkflowExecutionAlreadyStartedErrorRef &&
+      err instanceof WorkflowExecutionAlreadyStartedErrorRef
+    ) {
+      logger.warn(`[Temporal] Lakehouse workflow already running`);
+      return null;
+    }
+    logger.error({ err }, "[Temporal] Failed to start lakehouse workflow");
+    return null;
+  }
+}
+
+export async function scheduleLakehouseCron(): Promise<void> {
+  const client = await getTemporalClient();
+  if (!client) {
+    logger.info("[Temporal] Skipping lakehouse cron schedule — Temporal unavailable");
+    return;
+  }
+  const scheduleId = "lakehouse-daily-cron";
+  try {
+    await client.schedule.create({
+      scheduleId,
+      spec: {
+        cronExpressions: ["0 2 * * *"], // 02:00 UTC daily
+      },
+      action: {
+        type: "startWorkflow",
+        workflowType: "LakehouseMedallionWorkflow",
+        taskQueue: LAKEHOUSE_TASK_QUEUE,
+        args: [{ triggeredBy: "cron" }],
+      },
+    });
+    logger.info(`[Temporal] Lakehouse daily cron scheduled (scheduleId: ${scheduleId})`);
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message?.includes("already exists")) {
+      logger.debug("[Temporal] Lakehouse cron schedule already exists");
+    } else {
+      logger.warn({ err }, "[Temporal] Failed to create lakehouse cron schedule");
+    }
+  }
+}
+
 export default {
   getTemporalClient, triggerSettlement, scheduleSettlementCron, getSettlementStatus,
   startFreemiumUpgradeReminder, signalAutopayMandateCreated, startAutopayCollectionWorkflow, cancelAutopaySchedule,
+  triggerLakehouseWorkflow, scheduleLakehouseCron,
 };

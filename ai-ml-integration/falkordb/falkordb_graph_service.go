@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+// 2026-12-06 W31: All Cypher queries are now parameterized. Labels and
+// relationship types that cannot be parameterized use a strict allowlist
+// validated at the boundary. No user-controlled values are interpolated.
 
 // FalkorDBClient provides graph database operations using FalkorDB (Redis-based graph DB)
 type FalkorDBClient struct {
@@ -108,6 +113,16 @@ type RelatedCustomer struct {
 	Strength     float64 `json:"strength"`
 }
 
+// allowlisted identifiers for labels/relationship types that cannot be parameterized
+var allowedIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validateIdentifier(id string) error {
+	if !allowedIdentifier.MatchString(id) {
+		return fmt.Errorf("invalid Cypher identifier: %q (must match %s)", id, allowedIdentifier.String())
+	}
+	return nil
+}
+
 // NewFalkorDBClient creates a new FalkorDB client
 func NewFalkorDBClient(redisAddr string, graphName string) (*FalkorDBClient, error) {
 	if redisAddr == "" {
@@ -142,7 +157,7 @@ func NewFalkorDBClient(redisAddr string, graphName string) (*FalkorDBClient, err
 	}, nil
 }
 
-// ExecuteQuery executes a Cypher query against FalkorDB
+// ExecuteQuery executes a Cypher query against FalkorDB with parameterized values.
 func (c *FalkorDBClient) ExecuteQuery(ctx context.Context, query string, params map[string]interface{}) (*QueryResult, error) {
 	startTime := time.Now()
 	c.recordQuery()
@@ -229,25 +244,31 @@ func (c *FalkorDBClient) parseQueryResult(result []interface{}) *QueryResult {
 	return qr
 }
 
-// CreateCustomerNode creates a customer node in the graph
+// CreateCustomerNode creates a customer node in the graph using parameterized Cypher.
 func (c *FalkorDBClient) CreateCustomerNode(ctx context.Context, customer map[string]interface{}) error {
-	customerID := customer["customer_id"].(string)
-	name := customer["name"].(string)
-	segment := customer["segment"].(string)
-	riskScore := customer["risk_score"].(float64)
+	customerID, _ := customer["customer_id"].(string)
+	name, _ := customer["name"].(string)
+	segment, _ := customer["segment"].(string)
+	riskScore, _ := customer["risk_score"].(float64)
 
-	query := fmt.Sprintf(`
+	query := `
 		CREATE (c:Customer {
-			id: '%s',
-			name: '%s',
-			segment: '%s',
-			risk_score: %f,
+			id: $customerID,
+			name: $name,
+			segment: $segment,
+			risk_score: $riskScore,
 			created_at: datetime()
 		})
 		RETURN c
-	`, customerID, name, segment, riskScore)
+	`
+	params := map[string]interface{}{
+		"customerID": customerID,
+		"name":       name,
+		"segment":    segment,
+		"riskScore":  riskScore,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create customer node: %w", err)
 	}
@@ -259,25 +280,31 @@ func (c *FalkorDBClient) CreateCustomerNode(ctx context.Context, customer map[st
 	return nil
 }
 
-// CreatePolicyNode creates a policy node in the graph
+// CreatePolicyNode creates a policy node in the graph using parameterized Cypher.
 func (c *FalkorDBClient) CreatePolicyNode(ctx context.Context, policy map[string]interface{}) error {
-	policyID := policy["policy_id"].(string)
-	policyType := policy["policy_type"].(string)
-	premium := policy["premium"].(float64)
-	status := policy["status"].(string)
+	policyID, _ := policy["policy_id"].(string)
+	policyType, _ := policy["policy_type"].(string)
+	premium, _ := policy["premium"].(float64)
+	status, _ := policy["status"].(string)
 
-	query := fmt.Sprintf(`
+	query := `
 		CREATE (p:Policy {
-			id: '%s',
-			type: '%s',
-			premium: %f,
-			status: '%s',
+			id: $policyID,
+			type: $policyType,
+			premium: $premium,
+			status: $status,
 			created_at: datetime()
 		})
 		RETURN p
-	`, policyID, policyType, premium, status)
+	`
+	params := map[string]interface{}{
+		"policyID":   policyID,
+		"policyType": policyType,
+		"premium":    premium,
+		"status":     status,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create policy node: %w", err)
 	}
@@ -289,27 +316,34 @@ func (c *FalkorDBClient) CreatePolicyNode(ctx context.Context, policy map[string
 	return nil
 }
 
-// CreateClaimNode creates a claim node in the graph
+// CreateClaimNode creates a claim node in the graph using parameterized Cypher.
 func (c *FalkorDBClient) CreateClaimNode(ctx context.Context, claim map[string]interface{}) error {
-	claimID := claim["claim_id"].(string)
-	claimType := claim["claim_type"].(string)
-	amount := claim["amount"].(float64)
-	status := claim["status"].(string)
-	fraudScore := claim["fraud_score"].(float64)
+	claimID, _ := claim["claim_id"].(string)
+	claimType, _ := claim["claim_type"].(string)
+	amount, _ := claim["amount"].(float64)
+	status, _ := claim["status"].(string)
+	fraudScore, _ := claim["fraud_score"].(float64)
 
-	query := fmt.Sprintf(`
+	query := `
 		CREATE (cl:Claim {
-			id: '%s',
-			type: '%s',
-			amount: %f,
-			status: '%s',
-			fraud_score: %f,
+			id: $claimID,
+			type: $claimType,
+			amount: $amount,
+			status: $status,
+			fraud_score: $fraudScore,
 			created_at: datetime()
 		})
 		RETURN cl
-	`, claimID, claimType, amount, status, fraudScore)
+	`
+	params := map[string]interface{}{
+		"claimID":    claimID,
+		"claimType":  claimType,
+		"amount":     amount,
+		"status":     status,
+		"fraudScore": fraudScore,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create claim node: %w", err)
 	}
@@ -321,21 +355,43 @@ func (c *FalkorDBClient) CreateClaimNode(ctx context.Context, claim map[string]i
 	return nil
 }
 
-// CreateRelationship creates a relationship between two nodes
+// CreateRelationship creates a relationship between two nodes.
+// Relationship type is validated against a strict allowlist.
 func (c *FalkorDBClient) CreateRelationship(ctx context.Context, sourceID, targetID, relType string, properties map[string]interface{}) error {
-	propsStr := ""
-	if properties != nil {
-		propsJSON, _ := json.Marshal(properties)
-		propsStr = string(propsJSON)
+	if err := validateIdentifier(relType); err != nil {
+		return err
+	}
+
+	// Build parameterized property map
+	params := map[string]interface{}{
+		"sourceID": sourceID,
+		"targetID": targetID,
+	}
+	propClause := ""
+	if properties != nil && len(properties) > 0 {
+		propPairs := make([]string, 0, len(properties))
+		for k, v := range properties {
+			if err := validateIdentifier(k); err != nil {
+				return err
+			}
+			paramKey := "prop_" + k
+			params[paramKey] = v
+			propPairs = append(propPairs, fmt.Sprintf("%s: $%s", k, paramKey))
+		}
+		propClause = "{" + fmt.Sprintf("%s", propPairs[0])
+		for i := 1; i < len(propPairs); i++ {
+			propClause += ", " + propPairs[i]
+		}
+		propClause += "}"
 	}
 
 	query := fmt.Sprintf(`
-		MATCH (a {id: '%s'}), (b {id: '%s'})
+		MATCH (a {id: $sourceID}), (b {id: $targetID})
 		CREATE (a)-[r:%s %s]->(b)
 		RETURN r
-	`, sourceID, targetID, relType, propsStr)
+	`, relType, propClause)
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create relationship: %w", err)
 	}
@@ -402,10 +458,10 @@ func (c *FalkorDBClient) DetectFraudNetwork(ctx context.Context, customerIDs []s
 	sharedInfoQuery := `
 		MATCH (c1:Customer), (c2:Customer)
 		WHERE c1 <> c2 AND (c1.phone = c2.phone OR c1.email = c2.email OR c1.address = c2.address)
-		RETURN c1.id as customer1, c2.id as customer2, 
-			   CASE WHEN c1.phone = c2.phone THEN 'phone' 
-			        WHEN c1.email = c2.email THEN 'email' 
-			        ELSE 'address' END as shared_field
+		RETURN c1.id as customer1, c2.id as customer2,
+			   CASE WHEN c1.phone = c2.phone THEN 'phone'
+					WHEN c1.email = c2.email THEN 'email'
+					ELSE 'address' END as shared_field
 		LIMIT 100
 	`
 
@@ -498,20 +554,21 @@ func (c *FalkorDBClient) detectFraudClusters(nodes []FraudNode, edges []FraudEdg
 	return clusters
 }
 
-// GetCustomerRelationships gets all relationships for a customer
+// GetCustomerRelationships gets all relationships for a customer using parameterized Cypher.
 func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerID string) (*CustomerRelationship, error) {
-	query := fmt.Sprintf(`
-		MATCH (c:Customer {id: '%s'})
+	query := `
+		MATCH (c:Customer {id: $customerID})
 		OPTIONAL MATCH (c)-[r:RELATED_TO]-(related:Customer)
 		OPTIONAL MATCH (c)-[:HAS_POLICY]->(p:Policy)<-[:HAS_POLICY]-(shared:Customer)
 		OPTIONAL MATCH (c)-[:MANAGED_BY]->(a:Agent)<-[:MANAGED_BY]-(agentShared:Customer)
-		RETURN c, 
+		RETURN c,
 			   collect(DISTINCT {id: related.id, type: type(r)}) as related_customers,
 			   collect(DISTINCT p.id) as shared_policies,
 			   collect(DISTINCT a.id) as shared_agents
-	`, customerID)
+	`
+	params := map[string]interface{}{"customerID": customerID}
 
-	result, err := c.ExecuteQuery(ctx, query, nil)
+	result, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get customer relationships: %w", err)
 	}
@@ -525,7 +582,7 @@ func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerI
 
 	if len(result.Records) > 0 {
 		record := result.Records[0]
-		
+
 		if related, ok := record["related_customers"].([]interface{}); ok {
 			for _, r := range related {
 				if rMap, ok := r.(map[string]interface{}); ok {
@@ -560,14 +617,19 @@ func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerI
 	return relationship, nil
 }
 
-// FindShortestPath finds the shortest path between two entities
+// FindShortestPath finds the shortest path between two entities using parameterized Cypher.
 func (c *FalkorDBClient) FindShortestPath(ctx context.Context, sourceID, targetID string, maxHops int) (*QueryResult, error) {
-	query := fmt.Sprintf(`
-		MATCH path = shortestPath((a {id: '%s'})-[*..%d]-(b {id: '%s'}))
+	query := `
+		MATCH path = shortestPath((a {id: $sourceID})-[*..$maxHops]-(b {id: $targetID}))
 		RETURN path, length(path) as path_length
-	`, sourceID, maxHops, targetID)
+	`
+	params := map[string]interface{}{
+		"sourceID": sourceID,
+		"targetID": targetID,
+		"maxHops":  maxHops,
+	}
 
-	return c.ExecuteQuery(ctx, query, nil)
+	return c.ExecuteQuery(ctx, query, params)
 }
 
 // GetGraphStatistics returns statistics about the graph
