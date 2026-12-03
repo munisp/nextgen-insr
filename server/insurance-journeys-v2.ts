@@ -2457,9 +2457,9 @@ export async function J21_GlmPricingRefitWorkflow(input: J21Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { registryId: result.registryId } });
+    await recordJourneyComplete({ executionId, workflowId: `J21-${Date.now()}`, status: "completed", resultSnapshot: { registryId: result.registryId } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J21-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2495,9 +2495,9 @@ export async function J22_IbnrRefreshWorkflow(input: J22Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+    await recordJourneyComplete({ executionId, workflowId: `J22-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J22-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2546,9 +2546,9 @@ export async function J23_FraudThresholdEvalWorkflow(input: J23Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri, recommendPromotion: result.recommendPromotion } });
+    await recordJourneyComplete({ executionId, workflowId: `J23-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri, recommendPromotion: result.recommendPromotion } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J23-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2585,9 +2585,9 @@ export async function J24_StpAnalyticsWorkflow(input: J24Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+    await recordJourneyComplete({ executionId, workflowId: `J24-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J24-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2624,9 +2624,9 @@ export async function J25_UwRuleAnalyticsWorkflow(input: J25Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+    await recordJourneyComplete({ executionId, workflowId: `J25-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J25-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2662,9 +2662,9 @@ export async function J26_ChurnRetrainWorkflow(input: J26Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { registryId: result.registryId } });
+    await recordJourneyComplete({ executionId, workflowId: `J26-${Date.now()}`, status: "completed", resultSnapshot: { registryId: result.registryId } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J26-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2701,9 +2701,9 @@ export async function J27_LlmFeedbackAnalysisWorkflow(input: J27Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+    await recordJourneyComplete({ executionId, workflowId: `J27-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J27-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2742,9 +2742,9 @@ export async function J28_CvActiveLearningWorkflow(input: J28Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri, sampled: result.sampled } });
+    await recordJourneyComplete({ executionId, workflowId: `J28-${Date.now()}`, status: "completed", resultSnapshot: { reportUri: result.reportUri, sampled: result.sampled } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J28-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
@@ -2790,9 +2790,9 @@ export async function J29_ModelDriftCheckWorkflow(input: J29Input) {
       partitionKey: "learning",
     });
 
-    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts } });
+    await recordJourneyComplete({ executionId, workflowId: `J29-${Date.now()}`, status: "completed", resultSnapshot: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts } });
   } catch (err) {
-    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    await recordJourneyComplete({ executionId, workflowId: `J29-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }
