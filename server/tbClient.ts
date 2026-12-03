@@ -315,6 +315,7 @@ async function registryMarkConflict(ref: string): Promise<void> {
     const db = await getDb();
     if (!db) return;
     const { tbTransferRegistry } = await import("../drizzle/schema");
+    const { eq } = await import("drizzle-orm");
     await db
       .update(tbTransferRegistry)
       .set({ status: "conflict", updatedAt: new Date() })

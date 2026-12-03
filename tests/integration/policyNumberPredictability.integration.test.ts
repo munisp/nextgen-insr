@@ -14,6 +14,10 @@ import { getDb } from "../../server/db";
 import { policies, insuranceProducts } from "../../drizzle/schema";
 import { policyQuotes, underwritingApplications } from "../../drizzle/schema.additions";
 import { productRolloutStates } from "../../drizzle/schema.w10a";
+// 2026-12-04 (W33): bindPolicy now runs the fail-closed pre-bind
+// verification gate (product coverageType "life" is STRICT) — the fixture
+// customer needs a provider-verified identity before any bind.
+import { ensureVerifiedCustomer } from "./helpers/verifiedIdentity";
 import {
   callerFor,
   adminUser,
@@ -64,6 +68,7 @@ describe("AB-22a: policy numbers are non-predictable (integration, real DB)", ()
       .from(insuranceProducts)
       .where(eq(insuranceProducts.productCode, PRODUCT_CODE))
       .limit(1);
+    await ensureVerifiedCustomer(db, 881100);
     await db.insert(underwritingApplications).values({
       applicationRef: "UW-IWAVE-APPROVED-1",
       customerId: 881100,

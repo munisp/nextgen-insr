@@ -377,18 +377,21 @@ let chaosNewestISO = "";
 
 async function seed() {
   // ── Site 1: agents / supervisor assignments / float top-up requests ──────
-  await exec(`INSERT INTO "agents" ("id", "agentId", "name", "premiumReserve", "tier") VALUES
-    (920, 'AGT-W32-SUP', 'Sup One',     0.00,    'Bronze'),
-    (921, 'AGT-W32-A1',  'Agent One',   1000.00, 'Gold'),
-    (922, 'AGT-W32-A2',  'Agent Two',   0.00,    'Bronze'),
-    (923, 'AGT-W32-A3',  'Agent Three', 0.00,    'Bronze'),
+  // 2026-12-04 (W33, W12 ticket): agentAuth now resolves session.role
+  // DB-authoritatively (JWT claim is convenience only), so the fixture must
+  // seed the roles the personas actually hold: 920/955 supervisor, 999 admin.
+  await exec(`INSERT INTO "agents" ("id", "agentId", "name", "premiumReserve", "tier", "role") VALUES
+    (920, 'AGT-W32-SUP', 'Sup One',     0.00,    'Bronze', 'supervisor'),
+    (921, 'AGT-W32-A1',  'Agent One',   1000.00, 'Gold',   'agent'),
+    (922, 'AGT-W32-A2',  'Agent Two',   0.00,    'Bronze', 'agent'),
+    (923, 'AGT-W32-A3',  'Agent Three', 0.00,    'Bronze', 'agent'),
     -- 2026-11-28 (C3 fix-cycle-1, verify-c3.md D8/D9): root's G3 session check
     -- (agentAuth.ts:128-136) resolves the cookie via getAgentById and requires
     -- an ACTIVE, non-deleted agents row — without these rows the session is
     -- null and every supervisor call fails UNAUTHORIZED. 955 has deliberately
     -- NO supervisor_agents assignment; 999 is the admin override principal.
-    (955, 'AGT-W32-LONE', 'Lone Sup',   0.00,    'Bronze'),
-    (999, 'AGT-W32-ADM',  'Admin',      0.00,    'Bronze')`);
+    (955, 'AGT-W32-LONE', 'Lone Sup',   0.00,    'Bronze', 'supervisor'),
+    (999, 'AGT-W32-ADM',  'Admin',      0.00,    'Bronze', 'admin')`);
   await exec(`INSERT INTO "supervisor_agents" ("id", "supervisorUserId", "agentId") VALUES
     (1, 920, 921),
     (2, 920, 922)`);

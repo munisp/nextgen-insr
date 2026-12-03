@@ -33,6 +33,10 @@ import {
   underwritingApplications,
 } from "../../drizzle/schema.additions";
 import { memberCheckoutRouter } from "../../server/routers/memberCheckout";
+// 2026-12-04 (W33): pre-bind verification gate is fail-closed on strict
+// coverage types (this suite binds "motor") — fixture members need a
+// provider-verified identity, same contract as real onboarding.
+import { markCustomerVerified } from "./helpers/verifiedIdentity";
 
 let seq = 910000;
 
@@ -55,6 +59,7 @@ async function seedMember() {
       status: "active",
     })
     .returning({ id: customers.id });
+  await markCustomerVerified(db, customer.id);
   return { userId: id, customerId: customer.id };
 }
 
