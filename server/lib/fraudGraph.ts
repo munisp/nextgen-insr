@@ -307,6 +307,38 @@ export async function upsertClaimGraph(input: ClaimGraphInput): Promise<void> {
   }
 }
 
+function _computeFraudRingSignals(
+  row: unknown[],
+  entityRefs: string[]
+): FraudRingSignals {
+  const claimCount = (row[0] as number) || 1;
+  const deviceCount = (row[1] as number) || 0;
+  const accountCount = (row[2] as number) || 0;
+  const agentCount = (row[3] as number) || 0;
+  const garageCount = (row[4] as number) || 0;
+
+  const sharedDeviceCount = Math.max(0, deviceCount - claimCount);
+  const sharedAccountCount = Math.max(0, accountCount - claimCount);
+  const agentClaimDensity = claimCount / Math.max(1, agentCount);
+  const garageDensity = claimCount / Math.max(1, garageCount);
+
+  // Simple composite ring score
+  const ringScore = Math.min(
+    1.0,
+    (sharedDeviceCount * 0.3 + sharedAccountCount * 0.3 + (agentClaimDensity > 5 ? 0.2 : 0) + (garageDensity > 5 ? 0.2 : 0)) /
+      Math.max(1, claimCount)
+  );
+
+  return {
+    sharedDeviceCount,
+    sharedAccountCount,
+    agentClaimDensity,
+    garageDensity,
+    ringScore,
+    entityRefs,
+  };
+}
+
 /**
  * Compute fraud ring signals for a set of entity references.
  * Returns ring metrics: shared-device count, shared-account count,
@@ -370,33 +402,68 @@ export async function getFraudRingSignals(
     };
   }
 
-  const row = result.result_set[0];
-  const claimCount = (row[0] as number) || 1;
-  const deviceCount = (row[1] as number) || 0;
-  const accountCount = (row[2] as number) || 0;
-  const agentCount = (row[3] as number) || 0;
-  const garageCount = (row[4] as number) || 0;
+  return _computeFraudRingSignals(result.result_set[0], entityRefs);
+}
 
-  const sharedDeviceCount = Math.max(0, deviceCount - claimCount);
-  const sharedAccountCount = Math.max(0, accountCount - claimCount);
-  const agentClaimDensity = claimCount / Math.max(1, agentCount);
-  const garageDensity = claimCount / Math.max(1, garageCount);
+/**
+ * Compute fraud ring signals across ALL claims for a tenant.
+ * 2026-12-06 W31-rev2: no-refs variant of getFraudRingSignals.
+ * Uses the same aggregation pipeline but omits the c.ref IN $refs filter.
+ */
+export async function getTenantFraudRingSignals(
+  tenantId: string
+): Promise<FraudRingSignals> {
+  const { db, graphName } = ensureClient();
+  const g = db.select_graph(graphName);
 
-  // Simple composite ring score
-  const ringScore = Math.min(
-    1.0,
-    (sharedDeviceCount * 0.3 + sharedAccountCount * 0.3 + (agentClaimDensity > 5 ? 0.2 : 0) + (garageDensity > 5 ? 0.2 : 0)) /
-      Math.max(1, claimCount)
-  );
+  validateRef(tenantId);
 
-  return {
-    sharedDeviceCount,
-    sharedAccountCount,
-    agentClaimDensity,
-    garageDensity,
-    ringScore,
-    entityRefs,
-  };
+  const query = `
+    MATCH (c:Claim)
+    WHERE c.tenant_id = $tenant_id
+
+    OPTIONAL MATCH (c)-[:FILED_BY]->(m:Member)-[:OWNS_DEVICE]->(d:Device)
+    WITH c, collect(DISTINCT d.ref) AS devices
+
+    OPTIONAL MATCH (c)-[:FILED_BY]->(m2:Member)-[:LINKED_ACCOUNT]->(b:BankAccount)
+    WITH c, devices, collect(DISTINCT b.ref) AS accounts
+
+    OPTIONAL MATCH (c)-[:HANDLED_BY]->(a:Agent)
+    WITH c, devices, accounts, collect(DISTINCT a.ref) AS agents
+
+    OPTIONAL MATCH (c)-[:REPAIRED_AT]->(gr:Garage)
+    WITH c, devices, accounts, agents, collect(DISTINCT gr.ref) AS garages
+
+    RETURN
+      count(DISTINCT c) AS claim_count,
+      size(devices) AS device_count,
+      size(accounts) AS account_count,
+      size(agents) AS agent_count,
+      size(garages) AS garage_count
+  `;
+
+  let result: { result_set: unknown[][] };
+  try {
+    result = await g.query(query, { tenant_id: tenantId });
+  } catch (err) {
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: `falkordb_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
+  if (!result.result_set || result.result_set.length === 0) {
+    return {
+      sharedDeviceCount: 0,
+      sharedAccountCount: 0,
+      agentClaimDensity: 0,
+      garageDensity: 0,
+      ringScore: 0,
+      entityRefs: [],
+    };
+  }
+
+  return _computeFraudRingSignals(result.result_set[0], []);
 }
 
 /**

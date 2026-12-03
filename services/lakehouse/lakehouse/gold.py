@@ -116,6 +116,12 @@ def compute_loss_ratio_mart(config: Any, checkpoint_store: Any) -> int:
     rows = _merge_delta_incremental(
         config.gold_loss_ratio_path, merged, "metric_date", config.delta_storage_options()
     )
+    # 2026-12-06 W31-rev2: checkpoint_store.save() uses its own psycopg2 connection,
+    # so the Delta write and checkpoint are NOT a single atomic transaction.
+    # If checkpoint fails after Delta succeeds, the data is already persisted
+    # but the checkpoint record is missing — the next run will re-process
+    # idempotently (Delta merge keyed on metric_date). This is an architectural
+    # limitation, not a code bug.
     checkpoint_store.save("gold_loss_ratio", "gold.loss_ratio_mart", datetime.now(timezone.utc), rows, success=True)
     return rows
 
@@ -176,6 +182,8 @@ def compute_claims_kpi(config: Any, checkpoint_store: Any, as_of: datetime | Non
     rows_written = _merge_delta_incremental(
         config.gold_claims_kpi_path, result_df, "metric_date", config.delta_storage_options()
     )
+    # 2026-12-06 W31-rev2: checkpoint and Delta are separate connections — see
+    # compute_loss_ratio_mart comment for full architectural note.
     checkpoint_store.save("gold_claims_kpi", "gold.claims_kpi", datetime.now(timezone.utc), rows_written, success=True)
     return rows_written
 
@@ -206,6 +214,8 @@ def compute_dashboard_metrics(config: Any, checkpoint_store: Any) -> int:
     rows = _merge_delta_incremental(
         config.gold_dashboard_metrics_path, merged, "metric_date", config.delta_storage_options()
     )
+    # 2026-12-06 W31-rev2: checkpoint and Delta are separate connections — see
+    # compute_loss_ratio_mart comment for full architectural note.
     checkpoint_store.save("gold_dashboard", "gold.lakehouse_gold_dashboard", datetime.now(timezone.utc), rows, success=True)
     return rows
 

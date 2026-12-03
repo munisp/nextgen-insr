@@ -1,21 +1,19 @@
 import { TRPCError } from "@trpc/server";
-import { desc, eq, sql, and, gte, lte, count } from "drizzle-orm";
+import { desc, eq, count } from "drizzle-orm";
 import { z } from "zod";
 
 import { auditLog } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 
-// 2026-12-06 W31-rev1: FalkorDB graph router — real queries against FalkorDB.
+// 2026-12-06 W31-rev2: FalkorDB graph router — real queries against FalkorDB.
 // All NOT_IMPLEMENTED stubs from wave-4b replaced with parameterized Cypher.
 import {
-  upsertClaimGraph,
   getFraudRingSignals,
   fraudGraphStatus,
   getNodeNeighbors,
   findShortestPath,
-  type FraudRingSignals,
-  type ClaimGraphInput,
+  getTenantFraudRingSignals,
 } from "../lib/fraudGraph";
 
 export const falkordbGraphRouter = router({
@@ -126,7 +124,7 @@ export const falkordbGraphRouter = router({
       return results;
     }),
 
-  // 2026-12-06 W31-rev1: analytics — graph statistics from FalkorDB.
+  // 2026-12-06 W31-rev2: analytics — graph statistics from FalkorDB.
   analytics: protectedProcedure.query(async () => {
     const status = fraudGraphStatus();
     if (!status.available) {
@@ -142,8 +140,9 @@ export const falkordbGraphRouter = router({
     };
   }),
 
-  // 2026-12-06 W31-rev1: fraudRings — real fraud ring detection via FalkorDB.
-  // Accepts entityRefs from input; no hardcoded values.
+  // 2026-12-06 W31-rev2: fraudRings — real fraud ring detection via FalkorDB.
+  // When entityRefs is provided, queries only those claims.
+  // When empty/omitted, scans ALL claims for the tenant via getTenantFraudRingSignals.
   fraudRings: protectedProcedure
     .input(
       z.object({
@@ -158,10 +157,15 @@ export const falkordbGraphRouter = router({
           message: `falkordb_unavailable: ${status.reason}`,
         });
       }
-      // If no entityRefs provided, scan all claims in the default tenant
-      const refs = input.entityRefs ?? [];
       try {
-        const signals = await getFraudRingSignals("default", refs.length > 0 ? refs : ["*"]);
+        // 2026-12-06 W31-rev2: no-refs path uses tenant-wide query (N1 fix).
+        // validateRef("*") would reject "*"; we avoid it by using a separate
+        // parameterized query that omits the c.ref IN $refs filter entirely.
+        const refs = input.entityRefs ?? [];
+        const signals =
+          refs.length > 0
+            ? await getFraudRingSignals("default", refs)
+            : await getTenantFraudRingSignals("default");
         return {
           rings: [
             {
@@ -183,7 +187,7 @@ export const falkordbGraphRouter = router({
       }
     }),
 
-  // 2026-12-06 W31-rev1: getNeighbors — real neighborhood query via FalkorDB.
+  // 2026-12-06 W31-rev2: getNeighbors — real neighborhood query via FalkorDB.
   getNeighbors: protectedProcedure
     .input(
       z.object({ nodeId: z.string(), depth: z.number().optional().default(1) })
@@ -212,7 +216,7 @@ export const falkordbGraphRouter = router({
       }
     }),
 
-  // 2026-12-06 W31-rev1: health — real FalkorDB health probe.
+  // 2026-12-06 W31-rev2: health — real FalkorDB health probe.
   health: protectedProcedure.query(async () => {
     const status = fraudGraphStatus();
     return {
@@ -223,7 +227,7 @@ export const falkordbGraphRouter = router({
     };
   }),
 
-  // 2026-12-06 W31-rev1: shortestPath — real shortest-path query via FalkorDB.
+  // 2026-12-06 W31-rev2: shortestPath — real shortest-path query via FalkorDB.
   shortestPath: protectedProcedure
     .input(z.object({ from: z.string(), to: z.string() }))
     .query(async ({ input }) => {
