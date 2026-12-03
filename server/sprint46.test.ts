@@ -470,7 +470,9 @@ describe("Sprint 46: Data Integrity", () => {
     // uw_appetite_rules (migration 0120). Honest-count drift, not a weakening.
     // 2026-12-05 (W26): 370 + 2 = 372 — claim_stp_rule_traces, claim_initial_reserve_formulas
     // (migration 0121). Honest-count drift, not a weakening.
-    expect(stats.totalTables).toBe(372); // 2026-12-02 W19: +9 partner-network tables (measured from 0118; W16=345)
+    // 2026-12-03 (W27): 372 + 2 = 374 — act_glm_runs, act_ibnr_runs (migration 0122).
+    // Honest-count drift, not a weakening; measured-pattern per W19/W25/W26 lineage.
+    expect(stats.totalTables).toBe(374);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

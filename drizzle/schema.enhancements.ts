@@ -392,6 +392,10 @@ export const outboxMessages = pgTable("outbox_messages", {
   index("outbox_status_idx").on(t.status, t.nextRetryAt),
   index("outbox_aggregate_idx").on(t.aggregateId, t.aggregateType),
   index("outbox_topic_idx").on(t.topic),
+  // W27 (2026-12-03): partial index for actuarial.run_completed relay-consumer polling.
+  // Mirrors migration 0122_w27_actuarial_methods.sql obm_actuarial_topic_pending_idx.
+  index("obm_actuarial_topic_pending_idx").on(t.topic, t.status, t.createdAt)
+    .where(sql`topic = 'actuarial.run_completed'`),
   check("outbox_attempts_valid", sql`attempts >= 0 AND attempts <= max_attempts`),
   check("outbox_max_attempts_positive", sql`max_attempts > 0`),
 ]);

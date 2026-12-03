@@ -32,6 +32,7 @@ import { accountOpeningRouter } from "./routers/accountOpening";
 // Sprint 97: Frontend-Backend Gap Closure
 import { activityAuditLogRouter } from "./routers/activityAuditLog";
 import { actuarialEngineRouter } from "./routers/actuarialEngine";
+import { actuarialMethodsRouter } from "./routers/actuarialMethods";
 import { adminDashboardRouter } from "./routers/adminDashboard";
 import { advancedAuditLogViewerRouter } from "./routers/advancedAuditLogViewer";
 import { advancedBiReportingRouter } from "./routers/advancedBiReporting";
@@ -707,6 +708,8 @@ export const appRouter = router({
   auditCompliance: auditComplianceRouter,
   // F-11: admin-gated actuarial pricing engine v1 (advisory, read-only)
   actuarialEngine: actuarialEngineRouter,
+  // W27: actuarial methods core — GLM pricing + IBNR engine (real, gRPC served)
+  actuarialMethods: actuarialMethodsRouter,
   agentMgmt: agentManagementRouter,
   premiumTopUp: premiumTopUpRouter,
   // ── C3 insureportal-merge ports (merge plan §2.1/§1.3; DECON scope ──────────

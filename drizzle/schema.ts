@@ -8180,3 +8180,89 @@ export {
   groupSchemes,
   groupSchemeMembers,
 } from "./schema.w19";
+
+// ─── W27 (2026-12-06): actuarial methods core — GLM pricing + IBNR engine ───
+// Migration: drizzle/0122_w27_actuarial_methods.sql.
+// Tables mirror the SQL DDL exactly (check() constraints, index names).
+
+export const actGlmRuns = pgTable(
+  "act_glm_runs",
+  {
+    id: serial("id").primaryKey(),
+    productLineId: integer("product_line_id")
+      .references(() => actProductLines.id)
+      .notNull(),
+    runType: varchar("run_type", { length: 32 }).notNull().default("pricing"),
+    inputsHash: varchar("inputs_hash", { length: 64 }).notNull(),
+    codeVersion: varchar("code_version", { length: 64 }).notNull(),
+    modelRegistryId: integer("model_registry_id").references(
+      () => actModelRegistry.id
+    ),
+    freqOutput: jsonb("freq_output"),
+    sevOutput: jsonb("sev_output"),
+    blendedPremium: jsonb("blended_premium"),
+    portfolioStats: jsonb("portfolio_stats").notNull().default("{}"),
+    status: varchar("status", { length: 32 }).notNull().default("draft"),
+    errorDetail: text("error_detail"),
+    approvedBy: integer("approved_by"),
+    approvedAt: timestamp("approved_at"),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    inputsHashCodeIdx: uniqueIndex("actglm_inputs_hash_code_idx").on(
+      t.productLineId,
+      t.inputsHash,
+      t.codeVersion
+    ),
+    statusIdx: index("actglm_status_idx").on(t.status),
+    tenantIdx: index("actglm_tenant_idx").on(t.tenantId),
+    createdAtIdx: index("actglm_created_at_idx").on(t.createdAt),
+  })
+);
+export type ActGlmRun = typeof actGlmRuns.$inferSelect;
+export type InsertActGlmRun = typeof actGlmRuns.$inferInsert;
+
+export const actIbnrRuns = pgTable(
+  "act_ibnr_runs",
+  {
+    id: serial("id").primaryKey(),
+    productLineId: integer("product_line_id")
+      .references(() => actProductLines.id)
+      .notNull(),
+    valuationDate: date("valuation_date").notNull(),
+    method: varchar("method", { length: 32 }).notNull().default("chainladder"),
+    inputsHash: varchar("inputs_hash", { length: 64 }).notNull(),
+    codeVersion: varchar("code_version", { length: 64 }).notNull(),
+    triangleSnapshot: jsonb("triangle_snapshot").notNull(),
+    selectedLdfs: jsonb("selected_ldfs").notNull(),
+    ultimateByOrigin: jsonb("ultimate_by_origin").notNull(),
+    ibnrByOrigin: jsonb("ibnr_by_origin").notNull(),
+    totalIbnr: numeric("total_ibnr", { precision: 18, scale: 2 }).notNull(),
+    totalUltimate: numeric("total_ultimate", { precision: 18, scale: 2 }).notNull(),
+    aprioriElr: numeric("apriori_elr", { precision: 18, scale: 4 }),
+    bfWeights: jsonb("bf_weights"),
+    status: varchar("status", { length: 32 }).notNull().default("draft"),
+    errorDetail: text("error_detail"),
+    approvedBy: integer("approved_by"),
+    approvedAt: timestamp("approved_at"),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    inputsHashCodeIdx: uniqueIndex("actibnr_inputs_hash_code_idx").on(
+      t.productLineId,
+      t.valuationDate,
+      t.method,
+      t.inputsHash,
+      t.codeVersion
+    ),
+    statusIdx: index("actibnr_status_idx").on(t.status),
+    tenantIdx: index("actibnr_tenant_idx").on(t.tenantId),
+    valuationIdx: index("actibnr_valuation_idx").on(t.valuationDate),
+  })
+);
+export type ActIbnrRun = typeof actIbnrRuns.$inferSelect;
+export type InsertActIbnrRun = typeof actIbnrRuns.$inferInsert;

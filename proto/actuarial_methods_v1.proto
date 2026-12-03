@@ -1,0 +1,121 @@
+// actuarial_methods_v1.proto — Actuarial Methods Core Service
+// Version: 1.0.0
+// 2026-12-06 W27: protobuf contract for GLM pricing + IBNR engine.
+// Never embedded — versioned standalone contract.
+
+syntax = "proto3";
+
+package actuarial.methods.v1;
+
+option go_package = "github.com/munisp/nextgen-insr/proto/actuarialmethodsv1";
+
+// ── GLM Pricing ────────────────────────────────────────────────────────────
+
+message GlmPricingRequest {
+  string product_line = 1;
+  string period_start = 2;   // YYYY-MM-DD
+  string period_end = 3;     // YYYY-MM-DD
+  // Segment column for Bühlmann-Straub (default: coverage_type)
+  string segment_col = 4;
+}
+
+message GlmPricingResponse {
+  string product_line = 1;
+  string period_start = 2;
+  string period_end = 3;
+  string code_version = 4;
+  // Frequency GLM output
+  message FreqGlmResult {
+    double portfolio_frequency = 1;
+    int32 exposure_count = 2;
+    int32 claim_count = 3;
+    double aic = 4;
+    double deviance = 5;
+    map<string, double> relativity = 6;
+    map<string, double> coefficients = 7;
+    map<string, double> pvalues = 8;
+  }
+  FreqGlmResult frequency = 5;
+  // Severity GLM output
+  message SevGlmResult {
+    double portfolio_severity = 1;
+    int32 positive_claims = 2;
+    double aic = 3;
+    double deviance = 4;
+    map<string, double> relativity = 5;
+    map<string, double> coefficients = 6;
+    map<string, double> pvalues = 7;
+  }
+  SevGlmResult severity = 6;
+  // Blended premium per segment
+  message BlendedSegment {
+    double z = 1;
+    double segment_mean = 2;
+    double blended = 3;
+  }
+  double portfolio_pure_premium = 7;
+  map<string, BlendedSegment> blended_premium = 8;
+  // Status
+  string status = 9;        // "ok" | "insufficient_data" | "error"
+  string error_detail = 10;
+}
+
+// ── IBNR ───────────────────────────────────────────────────────────────────
+
+message IbnrRequest {
+  string product_line = 1;
+  string valuation_date = 2;   // YYYY-MM-DD
+  string method = 3;           // "chainladder" | "bf"
+  string triangle_type = 4;    // "paid" | "incurred"
+  // For BF method only: a-priori expected loss ratio
+  double expected_loss_ratio = 5;
+  // For BF method only: earned premium per origin year
+  map<string, double> earned_premium_by_origin = 6;
+}
+
+message IbnrResponse {
+  string product_line = 1;
+  string valuation_date = 2;
+  string method = 3;
+  string triangle_type = 4;
+  string code_version = 5;
+  string inputs_hash = 6;
+  // Triangle snapshot: origin_year -> [dev0, dev1, ...]
+  map<string, DoubleList> triangle_snapshot = 7;
+  // Selected link-ratio development factors
+  repeated double selected_ldfs = 8;
+  // Ultimate per origin year
+  map<string, double> ultimate_by_origin = 9;
+  // IBNR per origin year
+  map<string, double> ibnr_by_origin = 10;
+  double total_ibnr = 11;
+  double total_ultimate = 12;
+  // BF-specific
+  double apriori_elr = 13;
+  map<string, double> bf_weights = 14;
+  // Status
+  string status = 15;
+  string error_detail = 16;
+  repeated int32 origin_years = 17;
+}
+
+message DoubleList {
+  repeated double values = 1;
+}
+
+// ── Health ─────────────────────────────────────────────────────────────────
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string version = 2;
+}
+
+// ── Service ────────────────────────────────────────────────────────────────
+
+service ActuarialMethodsService {
+  rpc RunGlmPricing(GlmPricingRequest) returns (GlmPricingResponse);
+  rpc RunIbnr(IbnrRequest) returns (IbnrResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
