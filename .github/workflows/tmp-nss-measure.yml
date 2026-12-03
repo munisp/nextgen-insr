@@ -1,4 +1,4 @@
-# TEMPORARY (W30 debug, 2026-12-03): OpenBLAS kernel diagnostics.
+# TEMPORARY (W30 debug, 2026-12-03): full-pytest OpenBLAS kernel diagnostics.
 name: tmp-nss-measure
 on:
   push:
@@ -21,19 +21,9 @@ jobs:
         run: |
           pip install -r requirements.txt
           pip install .
-      - name: Diagnose kernel + fit
+      - name: Full pytest with kernel probe
         working-directory: actuary-engine/analytics
         run: |
-          lscpu | grep -E "Model name|Flags" | head -2
-          python - <<'PY'
-          import numpy as np, json, platform
-          x = np.random.rand(200,200); y = (x@x).sum()   # force BLAS load (verbose prints kernel)
-          print("PLATFORM=" + platform.platform())
-          import datetime
-          from actuary_analytics.curves.ngn import DATA_DIR, build_ngn_curve
-          doc = json.load(open(DATA_DIR / "fgn_snapshot_2026-11-30.json", encoding="utf-8"))
-          doc["method"] = "nss"
-          curve = build_ngn_curve(doc, as_of=datetime.date(2026, 11, 30))
-          print("NSS_ZERO_025=" + repr(curve.zero(0.25)))
-          print("NSS_TAU1=" + repr(curve.curve.tau1))
-          PY
+          lscpu | grep "Model name"
+          python -m pytest tests/test_ngn_curve.py -q 2>&1 | tail -3
+          python -m pytest -q 2>&1 | tail -3
