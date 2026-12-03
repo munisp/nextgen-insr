@@ -240,15 +240,21 @@ export async function csrfProtectionMiddleware(
     return;
   }
 
-  const { cacheGet } = await import("../redisClient");
-  const stored = await cacheGet(`csrf:${sessionId}`);
-  if (stored === null) {
-    logger.warn(`[CSRF] Token validation failed (store unavailable or expired) for ${req.method} ${req.path} from ${req.ip}`);
-    res.status(403).json({ error: "CSRF validation failed" });
-    return;
-  }
-  if (stored !== csrfHeader) {
-    logger.warn(`[CSRF] Token mismatch for ${req.method} ${req.path} from ${req.ip}`);
+  try {
+    const { cacheGet } = await import("../redisClient");
+    const stored = await cacheGet(`csrf:${sessionId}`);
+    if (stored === null) {
+      logger.warn(`[CSRF] Token validation failed (store unavailable or expired) for ${req.method} ${req.path} from ${req.ip}`);
+      res.status(403).json({ error: "CSRF validation failed" });
+      return;
+    }
+    if (stored !== csrfHeader) {
+      logger.warn(`[CSRF] Token mismatch for ${req.method} ${req.path} from ${req.ip}`);
+      res.status(403).json({ error: "CSRF validation failed" });
+      return;
+    }
+  } catch (err) {
+    logger.error(`[CSRF] Store error for ${req.method} ${req.path} from ${req.ip}: ${err}`);
     res.status(403).json({ error: "CSRF validation failed" });
     return;
   }

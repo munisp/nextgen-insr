@@ -119,15 +119,20 @@ export async function csrfProtection(
     return res.status(403).json({ error: "CSRF token required" });
   }
 
-  const { cacheGet } = await import("../redisClient");
-  const stored = await cacheGet(`csrf:${sessionId}`);
-  if (stored === null) {
-    // Redis down OR token expired/missing — fail-closed in production
-    logger.warn(`[CSRF] Token validation failed (store unavailable or expired) on ${req.method} ${req.path}`);
-    return res.status(403).json({ error: "CSRF validation failed" });
-  }
-  if (stored !== csrfToken) {
-    logger.warn(`[CSRF] Token mismatch on ${req.method} ${req.path}`);
+  try {
+    const { cacheGet } = await import("../redisClient");
+    const stored = await cacheGet(`csrf:${sessionId}`);
+    if (stored === null) {
+      // Redis down OR token expired/missing — fail-closed in production
+      logger.warn(`[CSRF] Token validation failed (store unavailable or expired) on ${req.method} ${req.path}`);
+      return res.status(403).json({ error: "CSRF validation failed" });
+    }
+    if (stored !== csrfToken) {
+      logger.warn(`[CSRF] Token mismatch on ${req.method} ${req.path}`);
+      return res.status(403).json({ error: "CSRF validation failed" });
+    }
+  } catch (err) {
+    logger.error(`[CSRF] Store error on ${req.method} ${req.path}: ${err}`);
     return res.status(403).json({ error: "CSRF validation failed" });
   }
 
