@@ -449,7 +449,47 @@ async function createTablesAndSeed() {
       ('motor', 'high_si', 'sumInsured', 'gt', '50000000', 'refer', 20, 'High SI requires review'),
       ('motor', 'default_accept', 'sumInsured', 'lte', '50000000', 'accept', 999, 'Within appetite')`);
 
+  // 2026-12-04 (W33): the pre-bind verification gate (server/lib/
+  // preBindVerification.ts) is fail-closed — motor is a STRICT coverage
+  // type, so every bind below requires a durable 'verified' identity.
+  // Mirror the W19/0126 tables and give fixture customer 1 the verified
+  // NIN identity real onboarding produces (NIN digits 12345678901;
+  // subject_ref_hash = sha256 of digits, exactly what the gate computes).
+  await d.execute(sql`
+    CREATE TABLE IF NOT EXISTS "verification_results" (
+      "id" serial PRIMARY KEY,
+      "verification_type" varchar(32) NOT NULL,
+      "subject_ref_hash" varchar(64) NOT NULL,
+      "status" varchar(32) NOT NULL,
+      "provider" varchar(32) NOT NULL,
+      "provider_ref" varchar(128),
+      "name_match_score" integer,
+      "verified_at" timestamp,
+      "review_reason" text,
+      "metadata" jsonb NOT NULL DEFAULT '{}',
+      "created_at" timestamp NOT NULL DEFAULT now(),
+      "updated_at" timestamp NOT NULL DEFAULT now()
+    )`);
+  await d.execute(sql`
+    CREATE TABLE IF NOT EXISTS pre_bind_verifications (
+      id serial PRIMARY KEY,
+      customer_id integer NOT NULL,
+      product_id integer,
+      coverage_type varchar(32) NOT NULL,
+      verification_type varchar(8),
+      status varchar(32),
+      decision varchar(16) NOT NULL,
+      reason text NOT NULL,
+      created_at timestamptz DEFAULT now() NOT NULL
+    )`);
+
   await d.execute(sql`INSERT INTO customers (id, status) VALUES (1, 'active'), (2, 'active')`);
+  await d.execute(sql`UPDATE customers SET nin = '12345678901' WHERE id = 1`);
+  await d.execute(sql`
+    INSERT INTO verification_results
+      (verification_type, subject_ref_hash, status, provider, provider_ref, verified_at)
+    VALUES
+      ('nin', '254aa248acb47dd654ca3ea53f48c2c26d641d23d7e2e93a1ec56258df7674c4', 'verified', 'nimc', 'W25-FIXTURE-1', now())`);
 }
 
 beforeAll(async () => {

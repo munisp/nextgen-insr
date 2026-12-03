@@ -280,6 +280,70 @@ async function createTables() {
     )`,
     `INSERT INTO insurance_products (id, "productCode", name, "coverageType", "minPremium", "maxCoverageAmount")
       VALUES (1, 'MICRO-1', 'Micro Health', 'micro', 100, 500000) ON CONFLICT DO NOTHING`,
+    // 2026-12-04 (W33): the pre-bind verification gate (server/lib/
+    // preBindVerification.ts) runs on the PAID embedded bind path and is
+    // fail-closed. It selects the full customers row (all 26 columns —
+    // mirrored here exactly), looks up verification_results by
+    // sha256(digits-only NIN), and always appends a pre_bind_verifications
+    // audit row. Fixture customer 9002 gets the verified NIN identity real
+    // onboarding produces (digits 90020000001 → sha256 below).
+    `CREATE TABLE IF NOT EXISTS customers (
+      id serial PRIMARY KEY,
+      "externalId" varchar(128),
+      "firstName" varchar(64) NOT NULL DEFAULT 'Embed',
+      "lastName" varchar(64) NOT NULL DEFAULT 'Customer',
+      email varchar(320),
+      phone varchar(20) NOT NULL DEFAULT '08000000000',
+      bvn text,
+      nin text,
+      "bvn_hash" varchar(64),
+      "nin_hash" varchar(64),
+      "dateOfBirth" text,
+      address text,
+      status varchar(32) NOT NULL DEFAULT 'active',
+      "kycLevel" integer DEFAULT 0 NOT NULL,
+      "walletBalance" numeric(15,2) DEFAULT '0.00' NOT NULL,
+      "dailyLimit" numeric(15,2) DEFAULT '50000.00' NOT NULL,
+      "monthlyLimit" numeric(15,2) DEFAULT '300000.00' NOT NULL,
+      "preferredAgentId" integer,
+      "keycloakSub" varchar(128),
+      "passwordHash" varchar(256),
+      "refreshToken" text,
+      "lastLoginAt" timestamp,
+      "deletedAt" timestamp,
+      "tenantId" integer,
+      "createdAt" timestamp NOT NULL DEFAULT now(),
+      "updatedAt" timestamp NOT NULL DEFAULT now()
+    )`,
+    `CREATE TABLE IF NOT EXISTS "verification_results" (
+      "id" serial PRIMARY KEY,
+      "verification_type" varchar(32) NOT NULL,
+      "subject_ref_hash" varchar(64) NOT NULL,
+      "status" varchar(32) NOT NULL,
+      "provider" varchar(32) NOT NULL,
+      "provider_ref" varchar(128),
+      "name_match_score" integer,
+      "verified_at" timestamp,
+      "review_reason" text,
+      "metadata" jsonb NOT NULL DEFAULT '{}',
+      "created_at" timestamp NOT NULL DEFAULT now(),
+      "updated_at" timestamp NOT NULL DEFAULT now()
+    )`,
+    `CREATE TABLE IF NOT EXISTS pre_bind_verifications (
+      id serial PRIMARY KEY,
+      customer_id integer NOT NULL,
+      product_id integer,
+      coverage_type varchar(32) NOT NULL,
+      verification_type varchar(8),
+      status varchar(32),
+      decision varchar(16) NOT NULL,
+      reason text NOT NULL,
+      created_at timestamptz DEFAULT now() NOT NULL
+    )`,
+    `INSERT INTO customers (id, nin) VALUES (9002, '90020000001') ON CONFLICT DO NOTHING`,
+    `INSERT INTO verification_results
+      (verification_type, subject_ref_hash, status, provider, provider_ref, verified_at)
+      VALUES ('nin', 'cd05129bcb9908ec50c0397cd99219d2228ec9bc87aaca7b4c4105ba01d5c6f2', 'verified', 'nimc', 'EMB-FIXTURE-9002', now())`,
   ];
   for (const s of statements) {
     await db.execute(sql.raw(s));
