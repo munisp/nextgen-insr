@@ -305,6 +305,46 @@ export async function runClaimIntakeAi(
     .set({ metadata: meta, updatedAt: new Date() })
     .where(eq(claims.id, claimId));
 
+  // ── 2026-12-04 (W33): PHOTO/DOCUMENT AUTHENTICITY IS A HARD CONTROL ─────
+  // Previously duplicate-image and OCR fraud-indicator findings were only
+  // metadata. Now they flip claims."isFraudSuspected" — which the settlement
+  // fraud gate (claimFraudGate.ts) reads fail-closed — with a real
+  // claim.fraud.flagged workflow event + audit entry. Reused or forged
+  // evidence makes a claim structurally unsettleable until a human clears it.
+  const authenticityViolations = [
+    ...duplicateFlags,
+    ...(ocrResult.status === "ocr_low_confidence"
+      ? [`ocr_fraud_indicators_or_low_confidence: status=${ocrResult.status}`]
+      : []),
+  ];
+  if (authenticityViolations.length > 0 && !claim.isFraudSuspected) {
+    await db
+      .update(claims)
+      .set({ isFraudSuspected: true, updatedAt: new Date() })
+      .where(eq(claims.id, claim.id));
+    try {
+      const { claimWorkflowEvents, auditLog } = await import("../../drizzle/schema");
+      await db.insert(claimWorkflowEvents).values({
+        claimId: claim.id,
+        eventType: "claim.fraud.flagged",
+        toStatus: claim.status,
+        triggeredBy: null,
+        payload: { source: "photo_authenticity_gate", violations: authenticityViolations },
+      });
+      await db.insert(auditLog).values({
+        action: "CLAIM_PHOTO_AUTHENTICITY_FLAG",
+        resource: "claim",
+        resourceId: String(claim.id),
+        agentId: null,
+        metadata: { violations: authenticityViolations },
+        createdAt: new Date(),
+      });
+    } catch (auditErr) {
+      // The isFraudSuspected flip above is the control; audit is best-effort.
+      console.warn(`[claimIntakeAi] authenticity audit failed: ${(auditErr as Error).message}`);
+    }
+  }
+
   // Emit event (non-blocking).
   await emitClaimIntakeScored({
     claimId: claim.id,

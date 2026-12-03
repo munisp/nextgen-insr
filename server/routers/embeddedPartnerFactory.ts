@@ -77,6 +77,8 @@ import { writePermifyRelationship } from "../journey-activities-extended";
 import { publishEvent } from "../kafkaClient";
 import { EMBED_PRODUCT_SCOPE_RE } from "./developerPortal";
 import { writeAuditLog } from "../lib/auditLogger";
+// 2026-12-04 (W33): pre-bind verification gate (fail-closed identity check).
+import { assertPreBindVerification } from "../lib/preBindVerification";
 import { fluvioProduce, FLUVIO_TOPICS } from "../lib/fluvioClient";
 import { collectMobileMoneyPremium } from "../lib/mobileMoneyCollection";
 import { cacheDel, cacheGet, cacheSet } from "../redisClient";
@@ -628,6 +630,22 @@ export const embeddedPartnerFactoryRouter = router({
             `delegated-authority cap for embedded binds. This application is referred to an underwriter.`,
         });
       }
+
+      // 2026-12-04 (W33): pre-bind verification gate (fail-closed identity).
+      // Applies to the PAID embedded bind; the freemium enroll/upgrade paths
+      // below are deliberately exempt (zero-premium, low delegated cap —
+      // proportionate control, documented here).
+      const embedProductId = quote.productId ?? partnerProduct.productId;
+      const [embedProduct] = await db
+        .select({ coverageType: insuranceProducts.coverageType })
+        .from(insuranceProducts)
+        .where(eq(insuranceProducts.id, embedProductId))
+        .limit(1);
+      await assertPreBindVerification(db, {
+        customerId: quote.customerId!,
+        productId: embedProductId,
+        coverageType: embedProduct?.coverageType ?? "micro",
+      });
 
       const startDate = new Date(input.startDate);
       if (Number.isNaN(startDate.getTime())) {

@@ -1671,3 +1671,19 @@ export async function runModelDriftCheck(): Promise<{
   });
   return { modelsChecked: results.length, psiAlerts, decayAlerts };
 }
+
+
+// ── J30: product opportunity miner (weekly, offline) ───────────────────────
+export async function runProductOpportunityMining(input: {
+  windowDays?: number;
+}): Promise<{ reportUri: string; recommendationCount: number; topRecommendation: string | null }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const { runProductOpportunityMiner } = await import("./lib/productOpportunityMiner");
+  const result = await runProductOpportunityMiner(d, { windowDays: input.windowDays });
+  await auditLearningRun("LEARNING_PRODUCT_OPPORTUNITIES", {
+    reportUri: result.reportUri,
+    recommendationCount: result.recommendationCount,
+  });
+  return result;
+}

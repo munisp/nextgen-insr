@@ -303,6 +303,27 @@ async function registryReserve(ref: string, payloadHash: string, transferId: str
   }
 }
 
+/**
+ * 2026-12-04 (W33, loud-stuck ticket): terminal 'conflict' transition for a
+ * ref reused with a divergent payload. Distinct from 'indeterminate' (which
+ * is retry-safe) — a conflicted ref is NEVER retried by the client.
+ */
+async function registryMarkConflict(ref: string): Promise<void> {
+  if (!registryEnabled()) return;
+  try {
+    const { getDb } = await import("./db");
+    const db = await getDb();
+    if (!db) return;
+    const { tbTransferRegistry } = await import("../drizzle/schema");
+    await db
+      .update(tbTransferRegistry)
+      .set({ status: "conflict", updatedAt: new Date() })
+      .where(eq(tbTransferRegistry.ref, ref));
+  } catch (err) {
+    logger.warn(`[tbClient] registryMarkConflict failed for ref=${ref}: ${(err as Error).message}`);
+  }
+}
+
 async function registryMarkCommitted(ref: string, response: TBTransferResponse): Promise<void> {
   try {
     const { getDb } = await import("./db");
@@ -348,7 +369,29 @@ export async function tbCreateTransfer(
       (registryEnabled() ? await registryGet(req.ref) : null);
     if (prior) {
       if (prior.payloadHash !== payloadHash) {
+        // 2026-12-04 (W33, loud-stuck ticket): a ref reused with a DIFFERENT
+        // payload is a client bug or replay attack. Beyond throwing, the
+        // registry row is transitioned to 'conflict' (terminal, loudly
+        // visible to the stale-pending sweeper + reconciliation) and an
+        // outbox alert is emitted best-effort. Never silently re-execute.
         logger.error(`[tbClient] IDEMPOTENCY CONFLICT: ref=${req.ref} reused with a different payload`);
+        await registryMarkConflict(req.ref);
+        try {
+          const { enqueueOutboxEventBestEffort } = await import("./lib/outboxEmit");
+          const { getDb } = await import("./db");
+          const db = await getDb();
+          if (db) {
+            await enqueueOutboxEventBestEffort(db, {
+              topic: "ledger.idempotency_conflict",
+              eventType: "ledger.idempotency_conflict",
+              aggregateId: req.ref,
+              aggregateType: "tb_transfer",
+              payload: { ref: req.ref, transferId: prior.transferId ?? null, detectedAt: new Date().toISOString() },
+            });
+          }
+        } catch (alertErr) {
+          logger.warn(`[tbClient] conflict alert emit failed (alert still durable via registry status='conflict'): ${(alertErr as Error).message}`);
+        }
         throw new TBIdempotencyConflictError(
           `Transfer ref '${req.ref}' was already used with a different payload (accounts/amount). Refusing to re-execute.`
         );

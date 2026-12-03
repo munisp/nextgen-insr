@@ -54,6 +54,8 @@ import { emitFluvioEvent, runUnderwritingCheck } from "../journey-activities";
 import { logger } from "../_core/logger";
 import { resolveAutoBindAuthority } from "../lib/underwritingAuthority";
 import { checkPricingGovernance } from "../lib/pricingGovernance";
+// 2026-12-04 (W33): pre-bind verification gate (fail-closed identity check).
+import { assertPreBindVerification } from "../lib/preBindVerification";
 
 type DrizzleDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -353,6 +355,13 @@ export const memberCheckoutRouter = router({
         metadata: { channel: "member_checkout", quoteRef },
         createdAt: new Date(),
         updatedAt: new Date(),
+      });
+
+      // 2026-12-04 (W33): pre-bind verification gate (fail-closed identity).
+      await assertPreBindVerification(d, {
+        customerId: quote.customerId!,
+        productId: bindProductId,
+        coverageType: bindProduct.coverageType,
       });
 
       let policy: typeof policies.$inferSelect | undefined;

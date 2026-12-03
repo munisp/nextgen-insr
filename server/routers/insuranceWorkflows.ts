@@ -72,6 +72,8 @@ import { settleClaimPaymentCore } from "../lib/claimSettlement";
 import { checkClaimExclusions } from "../lib/claimExclusions";
 import { loadClaimSlaTargets, sweepClaimSlaBreaches } from "../lib/claimSla";
 import { nairaToKobo, koboToNaira, proRataKobo, wholeDaysBetween } from "../lib/moneyKobo";
+// 2026-12-04 (W33): pre-bind verification gate (fail-closed identity check).
+import { assertPreBindVerification } from "../lib/preBindVerification";
 import {
   PRODUCT_CODE_REGEX,
   naicomClassFor,
@@ -652,6 +654,13 @@ export const insuranceWorkflowsRouter = router({
         renewalDate: endDate,
         createdAt: new Date(),
         updatedAt: new Date(),
+      });
+
+      // 2026-12-04 (W33): pre-bind verification gate (fail-closed identity).
+      await assertPreBindVerification(db, {
+        customerId: input.customerId,
+        productId: bindProductId,
+        coverageType: bindProduct.coverageType,
       });
 
       let policyNumber = genPolicyNumber();

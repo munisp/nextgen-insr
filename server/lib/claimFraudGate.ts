@@ -29,6 +29,7 @@
  */
 import { TRPCError } from "@trpc/server";
 import { and, count, eq } from "drizzle-orm";
+import { nairaToKobo } from "./moneyKobo";
 
 import { claims, fraudAssessments, policies, systemConfig } from "../../drizzle/schema";
 import type { getDb } from "../db";
@@ -67,6 +68,21 @@ type GateDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
 /** system_config key holding the settlement block threshold (migration 0102). */
 export const SETTLE_FRAUD_THRESHOLD_CONFIG_KEY = "claims.fraud.settleBlockThreshold";
+
+/**
+ * W33 (2026-12-04): above this approved-amount cap (kobo), the graph/ring
+ * signal is a REQUIRED gate input — a ring-score outage blocks settlement
+ * (fail-closed) instead of being skipped, and a ringScore at/above
+ * FRAUD_GRAPH_BLOCK_SCORE blocks outright. Below the cap the heuristic gate
+ * alone governs (unchanged). Env-tunable; defaults are conservative
+ * (₦1,000,000 = 100,000,000 kobo) and documented here, not hidden.
+ */
+export const FRAUD_GRAPH_REQUIRED_CAP_KOBO = Number(
+  process.env.FRAUD_GRAPH_REQUIRED_CAP_KOBO ?? 100_000_000
+);
+export const FRAUD_GRAPH_BLOCK_SCORE = Number(
+  process.env.FRAUD_GRAPH_BLOCK_SCORE ?? 0.8
+);
 
 export interface ClaimFraudAssessment {
   decision: "allowed" | "blocked";
@@ -207,6 +223,48 @@ export async function assessClaimForSettlement(
     ...result.featureBreakdown,
     ...(shadow != null ? { challengerShadowScore: shadow } : {}),
   };
+
+  // ── W33 (2026-12-04): REQUIRED ring screen for high-value settlements ────
+  // Above FRAUD_GRAPH_REQUIRED_CAP_KOBO the graph signal is not optional:
+  // unreachable → fail-closed throw; ringScore >= FRAUD_GRAPH_BLOCK_SCORE →
+  // blocked. This makes ring-fraud on large payouts structurally unsettable
+  // rather than merely observed.
+  const approvedKobo = nairaToKobo(claim.approvedAmount as string | number | null);
+  if (approvedKobo >= FRAUD_GRAPH_REQUIRED_CAP_KOBO) {
+    let ringScore: number;
+    try {
+      const ring = await getFraudRingSignals("default", [`claim-${claim.id}`]);
+      ringScore = Math.min(1, Math.max(0, ring.ringScore));
+    } catch (err) {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message:
+          `fraud_graph_unavailable: claim ${claim.id} approved amount ₦${(approvedKobo / 100).toLocaleString()} ` +
+          `is at/above the high-value cap — the ring-signal screen is REQUIRED and the graph store ` +
+          `is unreachable (${(err as Error).message}). Settlement refuses to proceed (fail-closed).`,
+      });
+    }
+    loggedFeatures.ringScore = ringScore;
+    loggedFeatures.ringScreenRequired = true;
+    if (ringScore >= FRAUD_GRAPH_BLOCK_SCORE) {
+      await emitFraudDecisionLogged(db, {
+        claimId: claim.id,
+        score: ringScore,
+        threshold: FRAUD_GRAPH_BLOCK_SCORE,
+        decision: "blocked",
+        modelVersion: "fraud-ring-v1",
+        features: loggedFeatures,
+      });
+      return {
+        decision: "blocked",
+        reason: `ring screen: ringScore ${ringScore.toFixed(4)} >= ${FRAUD_GRAPH_BLOCK_SCORE} (high-value claim ≥ cap)`,
+        score: ringScore,
+        riskBand: "high",
+        threshold: FRAUD_GRAPH_BLOCK_SCORE,
+        modelType: "fraud-ring-v1",
+      };
+    }
+  }
 
   // Real ledger write (migration 0098) — one row per gate evaluation.
   await db.insert(fraudAssessments).values({

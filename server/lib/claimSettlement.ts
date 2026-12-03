@@ -51,6 +51,9 @@ import { publishInsuranceEvent } from "../daprClient";
 import { withClientTransaction } from "../db";
 import type { getDb } from "../db";
 import { tbCreateTransfer, withTbCompensation } from "../tbClient";
+// 2026-12-04 (W33): settlement tri-lock — adjudication evidence + fraud
+// clearance + ledger leg are verified as one invariant (./claimsTriLock.ts).
+import { assertSettlementLedgerLeg, assertSettlementPreTransferLocks } from "./claimsTriLock";
 import { assessClaimForSettlement } from "./claimFraudGate";
 import { enqueueGlPostingRaw } from "./glBridge";
 import { enqueueOutboxEvent, enqueueOutboxEventRaw } from "./outboxEmit";
@@ -374,6 +377,11 @@ export async function settleClaimPaymentCore(
   }
   const payoutAmount = Number(koboToNaira(payoutKobo));
 
+  // 2026-12-04 (W33): TRI-LOCK locks 1+2 — durable adjudication evidence AND
+  // a persisted fraud-gate clearance must BOTH exist before the ledger leg
+  // is attempted. Fail-closed: any missing evidence throws, no money moves.
+  const triLock = await assertSettlementPreTransferLocks(db, claim);
+
   // Deterministic ref (no Date.now()): a retried settlement for the same
   // claim converges on the same reference.
   const payRef = input.paymentRef ?? `CLM-SETTLE-${input.claimId}`;
@@ -396,6 +404,9 @@ export async function settleClaimPaymentCore(
       txType: "claim_settlement",
     };
     const tbResult = await tbCreateTransfer(tbReq);
+    // 2026-12-04 (W33): TRI-LOCK lock 3 — no payout row may exist without a
+    // concrete double-entry transfer id.
+    const tbTransferId = assertSettlementLedgerLeg(input.claimId, tbResult?.id ?? null);
 
     // Payment record + claim state flip in ONE real transaction on a
     // single connection (withClientTransaction). The claim flip carries
@@ -422,7 +433,7 @@ export async function settleClaimPaymentCore(
           beneficiaryName,
           beneficiaryAccount,
           beneficiaryBank,
-          tbResult?.id ?? null,
+          tbTransferId,
           input.actor.kind === "staff" ? input.actor.userId : null,
         ]
       );
@@ -483,7 +494,7 @@ export async function settleClaimPaymentCore(
           arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)),
           deductibleApplied: Number(koboToNaira(deductibleKobo)),
           paymentRef: payRef,
-          tigerBeetleRef: tbResult?.id,
+          tigerBeetleRef: tbTransferId,
         },
       });
       await client.query(
@@ -507,9 +518,13 @@ export async function settleClaimPaymentCore(
             arrearsOffset: Number(koboToNaira(arrearsOffsetKobo)),
             deductibleApplied: Number(koboToNaira(deductibleKobo)),
             paymentRef: payRef,
-            tbTransferId: tbResult?.id ?? null,
+            tbTransferId,
             fraudScore: fraudAssessment.score,
             adjudicatorUserId,
+            // 2026-12-04 (W33): tri-lock evidence persisted with the settlement
+            // audit entry — every payout is provably adjudicated + screened.
+            trilockEvidence: triLock.lock1AdjudicationEvidence,
+            trilockFraudAssessmentId: triLock.lock2FraudAssessmentId,
             actor: input.actor.kind === "staff" ? `staff:${input.actor.userId}` : input.actor.label,
             source: input.source,
           }),
@@ -522,7 +537,7 @@ export async function settleClaimPaymentCore(
     return {
       replayed: settleResult.replayed,
       payment: settleResult.payment as Record<string, unknown>,
-      tbTransferId: tbResult?.id ?? null,
+      tbTransferId,
       tbSyncStatus: tbResult?.syncStatus ?? "pending",
       payoutKobo,
       fraud: { score: fraudAssessment.score, riskBand: fraudAssessment.riskBand },

@@ -5796,7 +5796,9 @@ export const tbTransferRegistry = pgTable(
     payloadHash: varchar("payloadHash", { length: 64 }).notNull(),
     transferId: varchar("transferId", { length: 128 }),
     // indeterminate = attempt timed out (commit state unknown);
-    // committed = upstream confirmed.
+    // committed = upstream confirmed;
+    // conflict = ref reused with a divergent payload (W33 loud-stuck, terminal);
+    // stuck = indeterminate past the sweep threshold (W33 sweeper, terminal-for-retry).
     status: varchar("status", { length: 16 }).default("indeterminate").notNull(),
     response: text("response"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),

@@ -1128,3 +1128,77 @@ export type ModelPerformanceSnapshot = typeof modelPerformanceSnapshots.$inferSe
 export type InsertModelPerformanceSnapshot = typeof modelPerformanceSnapshots.$inferInsert;
 export type ConfigVersionHistoryEntry = typeof configVersionHistory.$inferSelect;
 export type InsertConfigVersionHistoryEntry = typeof configVersionHistory.$inferInsert;
+
+
+// ─── SECTION 8 (W33, 2026-12-04): FWA hardening + product intelligence ─────
+// Migration 0126.
+
+/** Pre-bind verification gate decisions — every bind attempt is auditable. */
+export const preBindVerifications = pgTable(
+  "pre_bind_verifications",
+  {
+    id: serial("id").primaryKey(),
+    customerId: integer("customer_id").notNull(),
+    productId: integer("product_id"),
+    coverageType: varchar("coverage_type", { length: 32 }).notNull(),
+    verificationType: varchar("verification_type", { length: 8 }), // nin | bvn | null
+    status: varchar("status", { length: 32 }), // verification_results.status at decision time
+    decision: varchar("decision", { length: 16 }).notNull(), // allowed | blocked
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    customerIdx: index("pbv_customer_idx").on(t.customerId, t.createdAt),
+    decisionIdx: index("pbv_decision_idx").on(t.decision, t.createdAt),
+  })
+);
+
+/** Agent velocity/float anomaly alerts (W33 control 6) — drives auto-suspension. */
+export const agentVelocityAlerts = pgTable(
+  "agent_velocity_alerts",
+  {
+    id: serial("id").primaryKey(),
+    agentId: integer("agent_id").notNull(),
+    alertType: varchar("alert_type", { length: 48 }).notNull(), // premium_velocity | float_anomaly
+    windowMinutes: integer("window_minutes").notNull(),
+    observedValue: numeric("observed_value").notNull(),
+    thresholdValue: numeric("threshold_value").notNull(),
+    autoSuspended: boolean("auto_suspended").notNull().default(false),
+    status: varchar("status", { length: 16 }).notNull().default("open"), // open | resolved | dismissed
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    agentIdx: index("ava_agent_idx").on(t.agentId, t.createdAt),
+    // One OPEN alert per agent+type (dedupes repeat triggers; matches 0126).
+    openOnePerTypeIdx: uniqueIndex("ava_open_one_per_type_idx")
+      .on(t.agentId, t.alertType)
+      .where(sql`status = 'open'`),
+  })
+);
+
+/** Product Opportunity Miner reports (W33 §3) — ranked product recommendations. */
+export const productOpportunityReports = pgTable(
+  "product_opportunity_reports",
+  {
+    id: serial("id").primaryKey(),
+    reportUri: varchar("report_uri", { length: 512 }).notNull(),
+    windowDays: integer("window_days").notNull(),
+    recommendationCount: integer("recommendation_count").notNull(),
+    topRecommendation: text("top_recommendation"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    createdIdx: index("por_created_idx").on(t.createdAt),
+  })
+);
+
+export const preBindVerificationsRelations = relations(preBindVerifications, ({ }) => ({}));
+export const agentVelocityAlertsRelations = relations(agentVelocityAlerts, ({ }) => ({}));
+export const productOpportunityReportsRelations = relations(productOpportunityReports, ({ }) => ({}));
+
+export type PreBindVerification = typeof preBindVerifications.$inferSelect;
+export type InsertPreBindVerification = typeof preBindVerifications.$inferInsert;
+export type AgentVelocityAlert = typeof agentVelocityAlerts.$inferSelect;
+export type InsertAgentVelocityAlert = typeof agentVelocityAlerts.$inferInsert;
+export type ProductOpportunityReport = typeof productOpportunityReports.$inferSelect;
+export type InsertProductOpportunityReport = typeof productOpportunityReports.$inferInsert;

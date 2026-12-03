@@ -262,7 +262,14 @@ export const agentRouter = router({
           agentId: agent.agentId,
           name: agent.name,
           tier: agent.tier,
-          role: "agent",
+          // 2026-12-04 (W33, W12 ticket): issue the REAL DB role instead of the
+          // hardcoded "agent". routers/transactions.ts (and others) gate
+          // admin/supervisor actions on session.role — the hardcoded claim
+          // locked every DB-admin agent out of those paths. The cookie
+          // resolver (middleware/agentAuth.ts) now ALSO re-resolves the role
+          // from the DB on every request, so this claim is a convenience, not
+          // the authority.
+          role: agent.role ?? "agent",
         })
           .setProtectedHeader({ alg: "HS256" })
           .setIssuedAt()
