@@ -22,6 +22,7 @@ from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 from src.api.lakehouse_routes import router as lakehouse_router
 from src.api.actuarial_routes import router as actuarial_router
+from src.api.actuarial_methods_routes import router as actuarial_methods_router
 from src.api.fraud_routes import router as fraud_router
 from src.api.ifrs17_routes import router as ifrs17_router
 
@@ -63,6 +64,7 @@ app.add_middleware(
 # ── Routers ───────────────────────────────────────────────────────────────────
 app.include_router(lakehouse_router, prefix="/lakehouse", tags=["Lakehouse ETL"])
 app.include_router(actuarial_router, prefix="/actuarial", tags=["Actuarial Engine"])
+app.include_router(actuarial_methods_router, prefix="/actuarial-methods", tags=["Actuarial Methods Core"])
 app.include_router(fraud_router, prefix="/fraud", tags=["Fraud ML"])
 app.include_router(ifrs17_router, prefix="/ifrs17", tags=["IFRS 17"])
 

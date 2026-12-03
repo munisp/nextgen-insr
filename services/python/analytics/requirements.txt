@@ -31,6 +31,10 @@ delta-spark==3.2.0; python_version >= "3.9"
 lifetimes==0.11.3
 statsmodels==0.14.2
 
+# gRPC (W27: actuarial methods core)
+grpcio>=1.66.0
+grpcio-tools>=1.66.0
+
 # Observability
 prometheus-client==0.25.0
 structlog==24.2.0
