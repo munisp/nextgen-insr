@@ -114,12 +114,18 @@ async def lifespan(app: FastAPI):
 import psycopg2
 import psycopg2.extras
 
+def _require_env(key: str) -> str:
+    val = os.environ.get(key)
+    if not val:
+        raise RuntimeError(f"FATAL: {key} is required (no fallback credentials permitted)")
+    return val
+
 _pg_config = {
-    "host": os.environ.get("PGHOST", "localhost"),
+    "host": _require_env("PGHOST"),
     "port": int(os.environ.get("PGPORT", "5432")),
-    "database": os.environ.get("PGDATABASE", "insuretech"),
-    "user": os.environ.get("PGUSER", "insuretech"),
-    "password": os.environ.get("PGPASSWORD", "insuretech"),
+    "database": _require_env("PGDATABASE"),
+    "user": _require_env("PGUSER"),
+    "password": _require_env("PGPASSWORD"),
 }
 _pg_conn = None
 

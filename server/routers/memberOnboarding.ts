@@ -82,7 +82,7 @@ export const memberOnboardingRouter = router({
    * Honest "registration" default when no durable progress row exists — the
    * store is the only source of truth (G2 #10).
    */
-  myProgress: protectedProcedure.query(async ({ ctx }) => {
+  myProgress: protectedProcedure.input(z.object({}).strict()).query(async ({ ctx }) => {
     const d = await db();
     const userId = ctx.user.id;
     const [user] = await d

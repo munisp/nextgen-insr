@@ -37,20 +37,17 @@ var db *sql.DB
 func initDB() {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		dsn = "postgresql://insuretech:insuretech@localhost:5432/insuretech?sslmode=disable"
+		log.Fatalf("FATAL: DATABASE_URL is required (no fallback credentials permitted)")
 	}
 	var err error
 	db, err = sql.Open("postgres", dsn)
 	if err != nil {
-		log.Printf("WARN: database connection failed: %v (running in degraded mode)", err)
-		return
+		log.Fatalf("FATAL: database connection failed: %v", err)
 	}
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
 	if err = db.Ping(); err != nil {
-		log.Printf("WARN: database ping failed: %v (running in degraded mode)", err)
-		db = nil
-		return
+		log.Fatalf("FATAL: database ping failed: %v", err)
 	}
 	log.Printf("Connected to PostgreSQL for agent_mobile_app")
 

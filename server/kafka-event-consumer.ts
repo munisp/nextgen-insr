@@ -52,6 +52,44 @@ export interface KafkaConsumerConfig {
   retryBackoffMs: number;
   enableIdempotency: boolean;
   schemaRegistryUrl?: string;
+  sasl?: { mechanism: "plain" | "scram-sha-256" | "scram-sha-512"; username: string; password: string };
+  ssl?: boolean | { ca?: string; cert?: string; key?: string; rejectUnauthorized?: boolean };
+}
+
+function buildKafkaSaslConfig() {
+  const mechanism = process.env.KAFKA_SASL_MECHANISM as "plain" | "scram-sha-256" | "scram-sha-512" | undefined;
+  const username = process.env.KAFKA_SASL_USERNAME;
+  const password = process.env.KAFKA_SASL_PASSWORD;
+  if (mechanism && username && password) {
+    return { mechanism, username, password };
+  }
+  return undefined;
+}
+
+function buildKafkaSslConfig() {
+  const ca = process.env.KAFKA_SSL_CA;
+  const cert = process.env.KAFKA_SSL_CERT;
+  const key = process.env.KAFKA_SSL_KEY;
+  if (ca || cert || key) {
+    return { ca, cert, key, rejectUnauthorized: process.env.KAFKA_SSL_REJECT_UNAUTHORIZED !== "false" };
+  }
+  if (process.env.KAFKA_SSL === "true") {
+    return true;
+  }
+  return undefined;
+}
+
+function requireKafkaSecurity(): void {
+  const isProd = process.env.NODE_ENV === "production";
+  if (!isProd) return;
+  const hasSasl = !!buildKafkaSaslConfig();
+  const hasSsl = !!buildKafkaSslConfig();
+  if (!hasSasl && !hasSsl) {
+    throw new Error(
+      "FAIL-CLOSED: KAFKA_SASL_* or KAFKA_SSL_* must be configured in production (W30-2026-12-03). " +
+        "Plaintext Kafka is not permitted in production."
+    );
+  }
 }
 
 const DEFAULT_CONFIG: KafkaConsumerConfig = {
@@ -75,6 +113,8 @@ const DEFAULT_CONFIG: KafkaConsumerConfig = {
   retryBackoffMs: 1000,
   enableIdempotency: true,
   schemaRegistryUrl: process.env.SCHEMA_REGISTRY_URL,
+  sasl: buildKafkaSaslConfig(),
+  ssl: buildKafkaSslConfig(),
 };
 
 // ─── Event Types ────────────────────────────────────────────────────────────
@@ -410,6 +450,7 @@ export class PosEventConsumer {
 
   async start(): Promise<void> {
     try {
+      requireKafkaSecurity();
       const { Kafka } = await import("kafkajs");
       const kafka = new Kafka({
         clientId: this.config.clientId,
@@ -418,6 +459,8 @@ export class PosEventConsumer {
           initialRetryTime: this.config.retryBackoffMs,
           retries: this.config.maxRetries,
         },
+        sasl: this.config.sasl,
+        ssl: this.config.ssl,
       });
 
       this.consumer = kafka.consumer({

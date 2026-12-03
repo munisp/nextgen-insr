@@ -7,6 +7,7 @@
 // Keycloak realm has no MFA flow), so every mutation here now fails LOUD
 // instead of pretending MFA exists. getMfaStatus reports the honest state.
 import { TRPCError } from "@trpc/server";
+import { z } from "zod";
 
 import { protectedProcedure, router } from "../_core/trpc";
 
@@ -23,7 +24,7 @@ function mfaNotImplemented(capability: string): TRPCError {
   });
 }
 
-const getMfaStatus = protectedProcedure.query(({ ctx }) => {
+const getMfaStatus = protectedProcedure.input(z.object({}).strict()).query(({ ctx }) => {
   // Honest status: the DB flag is reported as-is, plus the hard truth that
   // no second factor can actually be enrolled or challenged in this
   // deployment, so `available` is always false.
@@ -34,23 +35,23 @@ const getMfaStatus = protectedProcedure.query(({ ctx }) => {
   };
 });
 
-const enableTotp = protectedProcedure.mutation(() => {
+const enableTotp = protectedProcedure.input(z.object({}).strict()).mutation(() => {
   throw mfaNotImplemented("TOTP enrollment");
 });
 
-const verifyTotp = protectedProcedure.mutation(() => {
+const verifyTotp = protectedProcedure.input(z.object({}).strict()).mutation(() => {
   throw mfaNotImplemented("TOTP verification");
 });
 
-const enableSms2fa = protectedProcedure.mutation(() => {
+const enableSms2fa = protectedProcedure.input(z.object({}).strict()).mutation(() => {
   throw mfaNotImplemented("SMS 2FA enrollment");
 });
 
-const disableMfa = protectedProcedure.mutation(() => {
+const disableMfa = protectedProcedure.input(z.object({}).strict()).mutation(() => {
   throw mfaNotImplemented("MFA disable");
 });
 
-const getBackupCodes = protectedProcedure.query(() => {
+const getBackupCodes = protectedProcedure.input(z.object({}).strict()).query(() => {
   throw mfaNotImplemented("MFA backup codes");
 });
 

@@ -89,22 +89,64 @@ func TestIsCancelInput(t *testing.T) {
 
 func TestHashAndVerifyPIN(t *testing.T) {
 	pepper := "test-pepper"
-	h := hashPIN("1234", "agent-1", pepper)
-	if !verifyPIN("1234", "agent-1", pepper, h) {
+	h, err := hashPIN("1234", pepper)
+	if err != nil {
+		t.Fatalf("hashPIN failed: %v", err)
+	}
+	valid, _ := verifyPIN("1234", "agent-1", pepper, h)
+	if !valid {
 		t.Fatal("correct PIN must verify")
 	}
-	if verifyPIN("1235", "agent-1", pepper, h) {
+	valid, _ = verifyPIN("1235", "agent-1", pepper, h)
+	if valid {
 		t.Fatal("wrong PIN must not verify")
 	}
-	if verifyPIN("1234", "agent-2", pepper, h) {
-		t.Fatal("PIN must be bound to the agent ID (salt)")
-	}
-	if verifyPIN("1234", "agent-1", "other-pepper", h) {
+	valid, _ = verifyPIN("1234", "agent-1", "other-pepper", h)
+	if valid {
 		t.Fatal("PIN must be bound to the pepper")
 	}
 	// Fail-closed: empty pepper or hash never verifies.
-	if verifyPIN("1234", "agent-1", "", h) || verifyPIN("1234", "agent-1", pepper, "") {
-		t.Fatal("empty pepper/hash must not verify")
+	valid, _ = verifyPIN("1234", "agent-1", "", h)
+	if valid {
+		t.Fatal("empty pepper must not verify")
+	}
+	valid, _ = verifyPIN("1234", "agent-1", pepper, "")
+	if valid {
+		t.Fatal("empty hash must not verify")
+	}
+}
+
+func TestLegacySHA256Migration(t *testing.T) {
+	pepper := "test-pepper"
+	agentID := "agent-legacy-1"
+	// Create a legacy SHA-256 hash (pre-W30 format).
+	legacyHash := legacyHashPIN("1234", agentID, pepper)
+	if !isLegacySHA256Hash(legacyHash) {
+		t.Fatal("legacy hash must be detected as SHA-256")
+	}
+	// Verify legacy hash — should succeed and return new argon2id hash.
+	valid, newHash := verifyPIN("1234", agentID, pepper, legacyHash)
+	if !valid {
+		t.Fatal("legacy correct PIN must verify")
+	}
+	if newHash == "" {
+		t.Fatal("legacy verify must return new argon2id hash for migration")
+	}
+	if isLegacySHA256Hash(newHash) {
+		t.Fatal("new hash must NOT be legacy SHA-256 format")
+	}
+	// Verify the new argon2id hash works.
+	valid, _ = verifyPIN("1234", agentID, pepper, newHash)
+	if !valid {
+		t.Fatal("migrated argon2id hash must verify")
+	}
+	// Wrong PIN on legacy hash must not verify.
+	valid, newHash = verifyPIN("0000", agentID, pepper, legacyHash)
+	if valid {
+		t.Fatal("wrong PIN on legacy hash must not verify")
+	}
+	if newHash != "" {
+		t.Fatal("wrong PIN must not trigger rehash")
 	}
 }
 

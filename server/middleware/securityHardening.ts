@@ -40,7 +40,7 @@ export function securityHeaders(
     "Content-Security-Policy",
     [
       "default-src 'self'",
-      "script-src 'self' https://js.stripe.com https://cdn.jsdelivr.net",
+      "script-src 'self' https://js.stripe.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
       "img-src 'self' data: https: blob:",
@@ -78,20 +78,22 @@ export function securityHeaders(
 }
 
 // ============================================================
-// 2. CSRF PROTECTION
+// 2. CSRF PROTECTION — Redis-backed, fail-closed (W30-2026-12-03)
 // ============================================================
-const csrfTokens = new Map<string, { token: string; expires: number }>();
 
-export function generateCsrfToken(sessionId: string): string {
+const CSRF_TTL_SECONDS = 3600; // 1 hour
+
+export async function generateCsrfToken(sessionId: string): Promise<string> {
   const token = crypto.randomBytes(32).toString("hex");
-  csrfTokens.set(sessionId, {
-    token,
-    expires: Date.now() + 3600000, // 1 hour
-  });
+  const { cacheSet } = await import("../redisClient");
+  const ok = await cacheSet(`csrf:${sessionId}`, token, CSRF_TTL_SECONDS);
+  if (!ok && process.env.NODE_ENV === "production") {
+    throw new Error("FAIL-CLOSED: CSRF token store unavailable in production (W30-2026-12-03)");
+  }
   return token;
 }
 
-export function csrfProtection(
+export async function csrfProtection(
   req: Request,
   res: Response,
   next: NextFunction
@@ -113,22 +115,20 @@ export function csrfProtection(
   const sessionId = req.cookies?.session_id;
 
   if (!sessionId || !csrfToken) {
-    // Don't block — just log for monitoring
     logger.warn(`[CSRF] Missing token/session on ${req.method} ${req.path}`);
-    return next();
+    return res.status(403).json({ error: "CSRF token required" });
   }
 
-  const stored = csrfTokens.get(sessionId);
-  if (!stored || stored.token !== csrfToken || stored.expires < Date.now()) {
-    logger.warn(`[CSRF] Invalid token on ${req.method} ${req.path}`);
+  const { cacheGet } = await import("../redisClient");
+  const stored = await cacheGet(`csrf:${sessionId}`);
+  if (stored === null) {
+    // Redis down OR token expired/missing — fail-closed in production
+    logger.warn(`[CSRF] Token validation failed (store unavailable or expired) on ${req.method} ${req.path}`);
+    return res.status(403).json({ error: "CSRF validation failed" });
   }
-
-  // Clean expired tokens periodically
-  if (parseInt(crypto.randomUUID().slice(0, 8), 16) / 0xffffffff < 0.01) {
-    const now = Date.now();
-    for (const [key, val] of csrfTokens) {
-      if (val.expires < now) csrfTokens.delete(key);
-    }
+  if (stored !== csrfToken) {
+    logger.warn(`[CSRF] Token mismatch on ${req.method} ${req.path}`);
+    return res.status(403).json({ error: "CSRF validation failed" });
   }
 
   next();

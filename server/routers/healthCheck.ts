@@ -6,7 +6,7 @@ import { router, publicProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 
 export const healthCheckRouter = router({
-  status: publicProcedure.query(async () => {
+  status: publicProcedure.input(z.object({}).strict()).query(async () => {
     const checks: Record<
       string,
       { status: string; latencyMs?: number; error?: string }
@@ -153,7 +153,7 @@ export const healthCheckRouter = router({
     };
   }),
 
-  microservices: publicProcedure.query(async () => {
+  microservices: publicProcedure.input(z.object({}).strict()).query(async () => {
     const services: Array<{
       name: string;
       type: string;

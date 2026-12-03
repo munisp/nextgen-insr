@@ -11,8 +11,10 @@
 import { router, protectedProcedure } from "../_core/trpc";
 import { TRPCError } from "@trpc/server";
 
+import { z } from "zod";
+
 export const insuranceCatalogRouter = router({
-  list: protectedProcedure.query(async () => {
+  list: protectedProcedure.input(z.object({}).strict()).query(async () => {
     throw new TRPCError({
       code: "NOT_IMPLEMENTED",
       message:
