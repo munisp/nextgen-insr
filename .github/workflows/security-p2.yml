@@ -63,12 +63,16 @@ jobs:
       # scanning for triage with identities); fail-build flips to true on
       # critical in W36 once the current set is remediated or suppressed
       # with justification (same honest-baseline pattern as the lint ratchet).
+      # 2026-12-04: the action writes SARIF to a run-specific path exposed
+      # via the step's `sarif` output — upload THAT path, not a guess.
       - name: "Grype vulnerability scan (baseline report + SARIF upload)"
+        id: grype
         uses: anchore/scan-action@v6.1.0
         with: { path: ".", severity-cutoff: negligible, fail-build: false, only-fixed: true, output-format: sarif }
       - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
         if: always()
-        with: { sarif_file: anchore-scan-results.sarif }
+        with:
+          sarif_file: ${{ steps.grype.outputs.sarif }}
   secrets:
     runs-on: ubuntu-latest
     steps:
