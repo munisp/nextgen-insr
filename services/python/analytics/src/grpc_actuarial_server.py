@@ -1,6 +1,7 @@
 """gRPC server for actuarial methods — GLM pricing + IBNR engine.
 
 2026-12-06 W27: real actuarial models served over gRPC.
+2026-12-03 W28: model governance guard — only approved models servable.
 Fail-closed: unavailable data returns status=INSUFFICIENT_DATA, never
 fabricated numbers.
 """
@@ -26,6 +27,32 @@ logger = logging.getLogger(__name__)
 SERVICE_PORT = int(os.getenv("ACTUARIAL_GRPC_PORT", "50061"))
 
 
+def _model_approved_for_line(product_line: str) -> bool:
+    """W28 guard: check if an approved model exists for the product line.
+
+    Queries act_model_registry via SQLAlchemy. Fail-closed on any error.
+    """
+    try:
+        from sqlalchemy import create_engine, text
+        db_url = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/postgres")
+        engine = create_engine(db_url)
+        with engine.connect() as conn:
+            result = conn.execute(
+                text("""
+                    SELECT 1 FROM act_model_registry mr
+                    JOIN act_product_lines pl ON pl.code = :product_line
+                    WHERE mr.model_type IN ('freq_glm', 'sev_glm')
+                      AND mr.status = 'approved'
+                    LIMIT 1
+                """),
+                {"product_line": product_line},
+            )
+            return result.fetchone() is not None
+    except Exception as e:
+        logger.warning("Model approval check failed: %s", e)
+        return False
+
+
 class ActuarialMethodsServicer(pb_grpc.ActuarialMethodsServiceServicer):
     """gRPC servicer for GLM pricing and IBNR methods."""
 
@@ -35,6 +62,16 @@ class ActuarialMethodsServicer(pb_grpc.ActuarialMethodsServiceServicer):
 
     def RunGlmPricing(self, request, context):
         """Run Poisson+Gamma GLMs with Bühlmann-Straub blending."""
+        # W28 model governance guard: only approved models servable
+        if not _model_approved_for_line(request.product_line):
+            logger.warning("GLM pricing blocked: no approved model for %s", request.product_line)
+            return pb.GlmPricingResponse(
+                product_line=request.product_line,
+                period_start=request.period_start,
+                period_end=request.period_end,
+                status="model_not_approved",
+                error_detail="No approved model in act_model_registry for this product line. Transition model to 'approved' before serving.",
+            )
         try:
             result = self.glm.blended_pure_premium(
                 product_line=request.product_line,
