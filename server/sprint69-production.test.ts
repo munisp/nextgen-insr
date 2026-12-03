@@ -339,8 +339,8 @@ describe("Sprint 69: Security Hardening", () => {
     const { generateCsrfToken } = await import(
       "./middleware/securityHardening"
     );
-    const token1 = generateCsrfToken("session-1");
-    const token2 = generateCsrfToken("session-2");
+    const token1 = await generateCsrfToken("session-1");
+    const token2 = await generateCsrfToken("session-2");
     expect(token1).toBeTruthy();
     expect(token2).toBeTruthy();
     expect(token1).not.toBe(token2);

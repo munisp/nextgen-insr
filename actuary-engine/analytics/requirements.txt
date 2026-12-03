@@ -11,6 +11,10 @@ statsmodels==0.15.0
 scikit-learn==1.7.2
 pandas==2.3.3
 numpy==2.2.5
+# 2026-12-03 (W30): pin scipy — NSS golden tests reproduce byte-for-byte only
+# under scipy 1.18.1 (see header); unpinned scipy drifted in CI and broke
+# test_ngn_curve.py::test_nss_method_golden at rel=1e-9.
+scipy==1.18.1
 fastapi==0.116.1
 pydantic==2.11.4
 psycopg2-binary==2.9.13

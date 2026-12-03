@@ -47,7 +47,7 @@ export default function MemberProfile() {
   // 2026-10-05 (W7-B9): onboarding pipeline checklist — read-only, rendered
   // exactly as memberOnboarding.myProgress returns it.
   const onboardingQuery = trpc.memberOnboarding.myProgress.useQuery(
-    undefined,
+    {},
     { retry: false }
   );
 

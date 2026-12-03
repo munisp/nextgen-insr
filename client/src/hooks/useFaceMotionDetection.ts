@@ -208,8 +208,9 @@ export function useFaceMotionDetection({
         const vision = await import("@mediapipe/tasks-vision");
         const { FaceLandmarker, FilesetResolver } = vision;
 
+        // W30-2026-12-03: vendored mediapipe WASM to remove cdn.jsdelivr.net supply-chain risk
         const filesetResolver = await FilesetResolver.forVisionTasks(
-          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+          "/vendor/mediapipe/tasks-vision/wasm"
         );
 
         const landmarker = await FaceLandmarker.createFromOptions(
@@ -240,8 +241,9 @@ export function useFaceMotionDetection({
             const vision = await import("@mediapipe/tasks-vision");
             const { FaceLandmarker, FilesetResolver } = vision;
 
+            // W30-2026-12-03: vendored mediapipe WASM to remove cdn.jsdelivr.net supply-chain risk
             const filesetResolver = await FilesetResolver.forVisionTasks(
-              "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+              "/vendor/mediapipe/tasks-vision/wasm"
             );
 
             const landmarker = await FaceLandmarker.createFromOptions(

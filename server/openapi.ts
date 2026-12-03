@@ -316,11 +316,12 @@ export function registerOpenApiDocs(app: Express) {
 <head>
   <meta charset="UTF-8">
   <title>InsureTech API Documentation</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+  <!-- W30-2026-12-03: vendored swagger-ui to remove cdn.jsdelivr.net supply-chain risk -->
+  <link rel="stylesheet" href="/vendor/swagger-ui/swagger-ui.css">
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="/vendor/swagger-ui/swagger-ui-bundle.js"></script>
   <script>
     SwaggerUIBundle({ url: '/api/docs', dom_id: '#swagger-ui', deepLinking: true });
   </script>

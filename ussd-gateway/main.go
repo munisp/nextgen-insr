@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/insureportal/ussd_gateway/models"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"golang.org/x/crypto/argon2"
 )
 
 // ---------------------------------------------------------------------------
@@ -1828,20 +1831,97 @@ func titleASCII(s string) string {
 // F4 audit additions (nigeria.md NG-1..NG-4 + USSD identity)
 // ---------------------------------------------------------------------------
 
-// hashPIN derives a salted, peppered SHA-256 hash for a PIN. The salt is the
-// agent ID; the pepper is the server-side secret so DB-only leaks are useless.
-func hashPIN(pin, agentID, pepper string) string {
+// ---------------------------------------------------------------------------
+// W30-2026-12-03: argon2id PIN hashing (replaces SHA-256)
+// ---------------------------------------------------------------------------
+
+const (
+	argon2Time    = 3
+	argon2Memory  = 64 * 1024 // 64 MB
+	argon2Threads = 2
+	argon2KeyLen  = 32
+	argon2SaltLen = 16
+)
+
+// hashPIN derives an argon2id hash for a PIN with a random salt and server-side
+// pepper. Returns the encoded hash string: $argon2id$v=19$m=65536,t=3,p=2$<salt>$<hash>
+func hashPIN(pin, pepper string) (string, error) {
+	salt := make([]byte, argon2SaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("argon2 salt generation failed: %w", err)
+	}
+	hash := argon2.IDKey([]byte(pin+pepper), salt, argon2Time, argon2Memory, argon2Threads, argon2KeyLen)
+	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
+	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
+	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argon2Memory, argon2Time, argon2Threads, b64Salt, b64Hash), nil
+}
+
+// legacyHashPIN is the old SHA-256 derivation kept ONLY for transparent
+// migration. It MUST NOT be used for new hashes.
+func legacyHashPIN(pin, agentID, pepper string) string {
 	h := sha256.Sum256([]byte("ussd-pin-v1:" + pepper + ":" + agentID + ":" + pin))
 	return hex.EncodeToString(h[:])
 }
 
-// verifyPIN compares a PIN against its stored hash in constant time.
-func verifyPIN(pin, agentID, pepper, expectedHash string) bool {
-	if expectedHash == "" || pepper == "" {
+// isLegacySHA256Hash detects pre-W30 SHA-256 hashes (exactly 64 hex chars).
+func isLegacySHA256Hash(hash string) bool {
+	if len(hash) != 64 {
 		return false
 	}
-	actual := hashPIN(pin, agentID, pepper)
-	return subtle.ConstantTimeCompare([]byte(actual), []byte(expectedHash)) == 1
+	for _, c := range hash {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// verifyPIN compares a PIN against its stored hash in constant time.
+// Returns (valid bool, newHash string). newHash is non-empty when a legacy
+// SHA-256 hash was successfully verified and should be re-hashed with argon2id.
+func verifyPIN(pin, agentID, pepper, expectedHash string) (bool, string) {
+	if expectedHash == "" || pepper == "" {
+		return false, ""
+	}
+	// Legacy SHA-256 path — transparent migration on success.
+	if isLegacySHA256Hash(expectedHash) {
+		actual := legacyHashPIN(pin, agentID, pepper)
+		if subtle.ConstantTimeCompare([]byte(actual), []byte(expectedHash)) == 1 {
+			newHash, err := hashPIN(pin, pepper)
+			if err != nil {
+				// Log but still allow login; rehash will retry next time.
+				return true, ""
+			}
+			return true, newHash
+		}
+		return false, ""
+	}
+	// Argon2id verification.
+	parts := strings.Split(expectedHash, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return false, ""
+	}
+	var version int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != 19 {
+		return false, ""
+	}
+	var memory, timeCost, threads uint32
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &memory, &timeCost, &threads); err != nil {
+		return false, ""
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil {
+		return false, ""
+	}
+	expectedDerived, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil {
+		return false, ""
+	}
+	derived := argon2.IDKey([]byte(pin+pepper), salt, uint32(timeCost), uint32(memory), uint8(threads), uint32(len(expectedDerived)))
+	if subtle.ConstantTimeCompare(derived, expectedDerived) == 1 {
+		return true, ""
+	}
+	return false, ""
 }
 
 // validPINFormat enforces 4-6 digit numeric PINs.
@@ -1944,7 +2024,8 @@ func (app *Application) stateAgentPINEnter(sess *models.SessionData, input strin
 	}
 
 	pin := strings.TrimSpace(input)
-	if !verifyPIN(pin, agentID, app.cfg.PINPepper, st.PINHash) {
+	valid, newHash := verifyPIN(pin, agentID, app.cfg.PINPepper, st.PINHash)
+	if !valid {
 		locked, rerr := app.pg.RecordPINFailure(ctx, agentID, app.cfg.PINMaxAttempts, time.Duration(app.cfg.PINLockSeconds)*time.Second)
 		if rerr != nil {
 			app.log.Error("pin failure record", zap.Error(rerr))
@@ -1965,6 +2046,13 @@ func (app *Application) stateAgentPINEnter(sess *models.SessionData, input strin
 	}
 
 	_ = app.pg.ResetPINFailures(ctx, agentID)
+	if newHash != "" {
+		if err := app.pg.SetAgentPIN(ctx, agentID, newHash); err != nil {
+			app.log.Warn("pin_rehash_failed", zap.String("agent_id", agentID), zap.Error(err))
+		} else {
+			app.log.Info("pin_rehash_done", zap.String("agent_id", agentID))
+		}
+	}
 	sess.Data["pin_verified"] = true
 	sess.State = "agent_float_input"
 	balance, _ := app.pg.GetAgentBalance(ctx, agentID)
@@ -2014,7 +2102,13 @@ func (app *Application) stateAgentPINSetConfirm(sess *models.SessionData, input 
 		}, nil
 	}
 	ctx := context.Background()
-	if err := app.pg.SetAgentPIN(ctx, agentID, hashPIN(pending, agentID, app.cfg.PINPepper)); err != nil {
+	pinHash, err := hashPIN(pending, app.cfg.PINPepper)
+	if err != nil {
+		app.log.Error("hash pin", zap.Error(err))
+		sess.State = "end"
+		return models.USSDResponse{Text: "Could not set PIN. Try again later.", CloseSession: true, Action: "end"}, nil
+	}
+	if err := app.pg.SetAgentPIN(ctx, agentID, pinHash); err != nil {
 		app.log.Error("set pin", zap.Error(err))
 		sess.State = "end"
 		return models.USSDResponse{Text: "Could not set PIN. Try again later.", CloseSession: true, Action: "end"}, nil
@@ -2102,7 +2196,8 @@ func (app *Application) handlePhoneRebind(w http.ResponseWriter, r *http.Request
 		jsonError(w, http.StatusLocked, "PIN locked; try again later")
 		return
 	}
-	if !verifyPIN(req.PIN, agent.ID, app.cfg.PINPepper, st.PINHash) {
+	valid, newHash := verifyPIN(req.PIN, agent.ID, app.cfg.PINPepper, st.PINHash)
+	if !valid {
 		locked, rerr := app.pg.RecordPINFailure(ctx, agent.ID, app.cfg.PINMaxAttempts, time.Duration(app.cfg.PINLockSeconds)*time.Second)
 		if rerr != nil {
 			app.log.Error("pin failure record", zap.Error(rerr))
@@ -2115,6 +2210,13 @@ func (app *Application) handlePhoneRebind(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = app.pg.ResetPINFailures(ctx, agent.ID)
+	if newHash != "" {
+		if err := app.pg.SetAgentPIN(ctx, agent.ID, newHash); err != nil {
+			app.log.Warn("pin_rehash_failed", zap.String("agent_id", agent.ID), zap.Error(err))
+		} else {
+			app.log.Info("pin_rehash_done", zap.String("agent_id", agent.ID))
+		}
+	}
 
 	if err := app.pg.RebindAgentPhone(ctx, agent.ID, req.OldPhone, req.NewPhone, "pin"); err != nil {
 		app.log.Error("phone rebind", zap.Error(err))

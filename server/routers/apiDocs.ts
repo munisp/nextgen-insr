@@ -3,6 +3,7 @@
  * Provides OpenAPI/Swagger spec for all tRPC endpoints and microservices.
  */
 import { TRPCError } from "@trpc/server";
+import { z } from "zod";
 
 import { protectedProcedure, router } from "../_core/trpc";
 
@@ -124,10 +125,10 @@ const API_SPEC = {
 } as const;
 
 export const apiDocsRouter = router({
-  getSpec: protectedProcedure.query(() => API_SPEC),
-  openapi: protectedProcedure.query(() => API_SPEC),
+  getSpec: protectedProcedure.input(z.object({}).strict().optional()).query(() => API_SPEC),
+  openapi: protectedProcedure.input(z.object({}).strict().optional()).query(() => API_SPEC),
 
-  endpoints: protectedProcedure.query(() => {
+  endpoints: protectedProcedure.input(z.object({}).strict().optional()).query(() => {
     return {
       trpc: {
         base: "/api/trpc",

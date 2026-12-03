@@ -25,7 +25,7 @@ jobs:
   pre-deploy-checks:
     runs-on: ubuntu-24.04  # 2026-11-26 (W22): pinned from ubuntu-latest (rolling to ubuntu-26.04 — W15 failure class); no apt-installed packages in this job, safe on noble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Verify staging tests passed
         run: |
@@ -36,7 +36,7 @@ jobs:
         # 2026-11-26 (W21): was floating on @master (supply-chain risk, gates prod deploy
         # via exit-code '1'); pinned to latest release v0.36.0 (published 2026-04-22,
         # commit ed142fd0673e97e23eac54620cfb913e5ce36c25)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           # 2026-11-26 (W21): pin trivy binary version explicitly (v0.36.0 default is v0.70.0)
           version: 'v0.70.0'
@@ -50,10 +50,10 @@ jobs:
     runs-on: ubuntu-24.04  # 2026-11-26 (W22): pinned from ubuntu-latest (rolling to ubuntu-26.04 — W15 failure class); no apt-installed packages in this job, safe on noble
     environment: production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Configure kubectl (production)
-        uses: azure/k8s-set-context@v3
+        uses: azure/k8s-set-context@812899744721e338198d4dbd8dac65abecb824ce # v3.0.0
         with:
           kubeconfig: ${{ secrets.KUBE_CONFIG_PRODUCTION }}
 

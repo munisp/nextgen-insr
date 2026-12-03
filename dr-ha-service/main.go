@@ -798,7 +798,7 @@ func keycloakAuthMiddleware(next http.Handler) http.Handler {
 func permifyCheck(ctx context.Context, entity, entityID, permission, subjectID string) bool {
 	permifyAddr := os.Getenv("PERMIFY_ADDR")
 	if permifyAddr == "" {
-		return true // Permissive when Permify is not configured
+		return false // FAIL-CLOSED: Permify not configured → deny (W30-2026-12-03)
 	}
 	payload := map[string]interface{}{
 		"entity":     map[string]string{"type": entity, "id": entityID},
@@ -813,14 +813,14 @@ func permifyCheck(ctx context.Context, entity, entityID, permission, subjectID s
 	url := fmt.Sprintf("http://%s/v1/tenants/%s/permissions/check", permifyAddr, neturl.PathEscape(tenantID))
 	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(data))) // #nosec G704 -- safe-by-construction: scheme+host come from operator-controlled PERMIFY_ADDR env (not attacker-influenced); the only request-derived component (tenantID) is url-escaped via neturl.PathEscape before path interpolation, so host/port/scheme cannot be manipulated
 	if err != nil {
-		return true
+		return false // FAIL-CLOSED: Permify error → deny (W30-2026-12-03)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req) // #nosec G704 -- safe-by-construction: scheme+host come from operator-controlled PERMIFY_ADDR env (not attacker-influenced); the only request-derived component (tenantID) is url-escaped via neturl.PathEscape before path interpolation, so host/port/scheme cannot be manipulated
 	if err != nil {
 		jsonLog("warn", "permify_check_failed", "error", err.Error())
-		return true // Fail open
+		return false // FAIL-CLOSED: Permify error → deny (W30-2026-12-03)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var result struct {

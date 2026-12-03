@@ -50,6 +50,43 @@ const TB_SIDECAR_URL = ENV.tbSidecarUrl;
 const TB_GATEWAY_URL = process.env.TB_GATEWAY_URL?.replace(/\/+$/, "") || null;
 const TB_TIMEOUT_MS = 2000;
 
+// W30-2026-12-03: TigerBeetle native protocol does not support TLS.
+// Transport security is enforced by restricting communication to
+// loopback/Unix-socket only in production. Non-loopback addresses are
+// rejected at boot (fail-closed).
+function isLoopbackAddress(urlStr: string | null | undefined): boolean {
+  if (!urlStr) return true; // empty = no check needed
+  try {
+    const u = new URL(urlStr);
+    const hostname = u.hostname;
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") return true;
+    // Unix socket paths (file:// or paths without host)
+    if (u.protocol === "file:" || u.protocol === "unix:") return true;
+    return false;
+  } catch {
+    // If URL parsing fails, treat as non-loopback (fail-closed)
+    return false;
+  }
+}
+
+function enforceTbAddressSecurity(): void {
+  const isProd = process.env.NODE_ENV === "production";
+  if (!isProd) return;
+  const urls = [TB_SIDECAR_URL, TB_GATEWAY_URL];
+  for (const url of urls) {
+    if (url && !isLoopbackAddress(url)) {
+      throw new Error(
+        `FAIL-CLOSED: TigerBeetle address ${url} is not loopback/local. ` +
+          `TigerBeetle native protocol does not support TLS. ` +
+          `In production TB_SIDECAR_URL and TB_GATEWAY_URL must be localhost, 127.0.0.1, ::1, or a Unix socket (W30-2026-12-03).`
+      );
+    }
+  }
+}
+
+// Boot-time enforcement — fail-closed before any transfer can be attempted.
+enforceTbAddressSecurity();
+
 export interface TBTransferRequest {
   id?: string;
   debitAccountId: string;

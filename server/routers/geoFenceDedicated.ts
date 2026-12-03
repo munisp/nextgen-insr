@@ -7,7 +7,7 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 
 export const geoFenceDedicatedRouter = router({
-  zones: protectedProcedure.query(async () => {
+  zones: protectedProcedure.input(z.object({}).strict().optional()).query(async () => {
     // F-12 (verifier round 3): GZ-001/002 fixtures with fabricated
     // agentCounts -> REAL geofence_zones rows (agentCount honest 0 — no
     // per-zone agent aggregation is delivered).
@@ -30,7 +30,7 @@ export const geoFenceDedicatedRouter = router({
       })),
     };
   }),
-  agentLocations: protectedProcedure.query(async () => {
+  agentLocations: protectedProcedure.input(z.object({}).strict().optional()).query(async () => {
     // F-12 (verifier round 3): AGT-001 location fixture — no agent
     // location-telemetry store is delivered. Fail loud.
     throw new TRPCError({
@@ -40,7 +40,7 @@ export const geoFenceDedicatedRouter = router({
   }),
   // F-12 (full sweep): hardcoded analytics fixture — no delivered store
   // for this domain. Fail loud.
-  analytics: protectedProcedure.query(() => {
+  analytics: protectedProcedure.input(z.object({}).strict().optional()).query(() => {
     throw new TRPCError({
       code: "NOT_IMPLEMENTED",
       message: "analytics: no analytics store is delivered for this domain",
