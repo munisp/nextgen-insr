@@ -3,6 +3,12 @@
 Pins the fail-closed gates (missing/malformed/stale/wrong-currency) and
 the golden discount/zero outputs of the vendored FGN snapshot
 (tests/data/ngn_curve_golden.json; receipt inside).
+
+2026-12-03 (W30, PR #420): NSS goldens are pinned to
+OPENBLAS_CORETYPE=HASWELL (set in actuary-engine-ci.yml python job) —
+unpinned OpenBLAS picks different kernels per runner CPU and the
+least_squares fit drifts ~1.3e-7, breaking the rel=1e-9 goldens. Run
+locally with OPENBLAS_CORETYPE=HASWELL to reproduce CI.
 """
 
 import copy
