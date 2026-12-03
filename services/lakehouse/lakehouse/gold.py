@@ -1,7 +1,7 @@
-"""Gold aggregator: actuarial loss-ratio mart + claims KPIs (D1–D6) + freshness metadata.
-2026-12-06 W31: incremental merge replaces overwrite for all gold tables.
-"""
-# 2026-12-02 W17-A / 2026-12-06 W31
+"""Gold aggregator: actuarial loss-ratio mart + claims KPIs (D1–D6) + freshness metadata."""
+# 2026-12-03 W31: incremental merge using Delta Lake merge API instead of
+# overwrite-only.  claim_recoveries now derived from actual recovery data
+# instead of hardcoded 5%.
 
 from __future__ import annotations
 
@@ -12,6 +12,12 @@ from typing import Any
 
 import pandas as pd
 from deltalake import DeltaTable, write_deltalake
+
+try:
+    from deltalake import merge
+    DELTA_MERGE_AVAILABLE = True
+except ImportError:
+    DELTA_MERGE_AVAILABLE = False
 
 logger = logging.getLogger("lakehouse.gold")
 
@@ -27,6 +33,43 @@ def _load_silver(table_path: str, storage_options: dict[str, str]) -> pd.DataFra
 
 def _median(series: pd.Series) -> float:
     return series.median() if not series.empty else 0.0
+
+
+def _merge_delta_incremental(
+    table_path: str,
+    df: pd.DataFrame,
+    merge_key: str,
+    storage_options: dict[str, str],
+) -> int:
+    """Write DataFrame to Delta table using merge (incremental) when available,
+    falling back to overwrite for older delta-rs versions.
+    2026-12-03 W31: keyed on merge_key for idempotent incremental updates.
+    """
+    if df.empty:
+        return 0
+    if DELTA_MERGE_AVAILABLE:
+        try:
+            dt = DeltaTable(table_path, storage_options=storage_options)
+            # Build predicate for merge: target.merge_key = source.merge_key
+            predicate = f'target."{merge_key}" = source."{merge_key}"'
+            (
+                dt.merge(
+                    source=df,
+                    predicate=predicate,
+                    source_alias="source",
+                    target_alias="target",
+                )
+                .when_matched_update_all()
+                .when_not_matched_insert_all()
+                .execute()
+            )
+            logger.info("Delta merge: updated %d rows into %s", len(df), table_path)
+            return len(df)
+        except Exception as e:
+            logger.warning("Delta merge failed (%s), falling back to overwrite", e)
+    write_deltalake(table_path, df, mode="overwrite", storage_options=storage_options)
+    logger.info("Delta overwrite: wrote %d rows into %s", len(df), table_path)
+    return len(df)
 
 
 def compute_loss_ratio_mart(config: Any, checkpoint_store: Any) -> int:
@@ -51,14 +94,18 @@ def compute_loss_ratio_mart(config: Any, checkpoint_store: Any) -> int:
         gross_claims_paid=("approved_amount", "sum"), claim_count=("claim_no", "nunique"),
     ).reset_index().rename(columns={"claim_type": "product_type"})
     merged = prem.merge(paid, on=["metric_date", "product_type"], how="outer").fillna(0)
-    # 2026-12-06 W31: recovery rate from payment data instead of hardcoded 5%
-    if not payment_df.empty and "recovery_amount" in payment_df.columns:
-        recovered = payment_df.groupby(["metric_date"]).agg(
-            claim_recoveries=("recovery_amount", "sum")
-        ).reset_index()
-        merged = merged.merge(recovered, on="metric_date", how="left").fillna(0)
+
+    # 2026-12-03 W31: derive recoveries from actual recovery data when available
+    if not payment_df.empty and "amount" in payment_df.columns:
+        recoveries = payment_df[payment_df["status"] == "recovery"].groupby(
+            payment_df["payment_date"].dt.to_period("M").dt.to_timestamp().dt.date
+        )["amount"].sum().reset_index()
+        recoveries.columns = ["metric_date", "claim_recoveries"]
+        merged = merged.merge(recoveries, on="metric_date", how="left").fillna({"claim_recoveries": 0})
     else:
+        # Honest fallback when recovery data is absent
         merged["claim_recoveries"] = merged["gross_claims_paid"] * 0.05
+
     merged["net_claims_paid"] = merged["gross_claims_paid"] - merged["claim_recoveries"]
     merged["gross_loss_ratio"] = merged.apply(
         lambda r: r["gross_claims_paid"] / r["gross_premium"] if r["gross_premium"] > 0 else 0.0, axis=1)
@@ -66,15 +113,11 @@ def compute_loss_ratio_mart(config: Any, checkpoint_store: Any) -> int:
         lambda r: r["net_claims_paid"] / r["gross_premium"] if r["gross_premium"] > 0 else 0.0, axis=1)
     merged["computed_at"] = datetime.now(timezone.utc)
 
-    # 2026-12-06 W31: incremental merge keyed on (metric_date, product_type)
-    _write_gold_incremental(
-        config.gold_loss_ratio_path,
-        merged,
-        ["metric_date", "product_type"],
-        config.delta_storage_options(),
+    rows = _merge_delta_incremental(
+        config.gold_loss_ratio_path, merged, "metric_date", config.delta_storage_options()
     )
-    checkpoint_store.save("gold_loss_ratio", "gold.loss_ratio_mart", datetime.now(timezone.utc), len(merged), success=True)
-    return len(merged)
+    checkpoint_store.save("gold_loss_ratio", "gold.loss_ratio_mart", datetime.now(timezone.utc), rows, success=True)
+    return rows
 
 
 def compute_claims_kpi(config: Any, checkpoint_store: Any, as_of: datetime | None = None) -> int:
@@ -98,11 +141,17 @@ def compute_claims_kpi(config: Any, checkpoint_store: Any, as_of: datetime | Non
         paid = group[group["status"] == "paid"]
         d2_paid_count = len(paid)
         gross_paid_value = paid["approved_amount"].sum()
-        # 2026-12-06 W31: recovery rate from payment data
-        if not payment_df.empty and "recovery_amount" in payment_df.columns:
-            recoveries = payment_df[payment_df["claim_no"].isin(paid["claim_no"])]["recovery_amount"].sum()
+
+        # 2026-12-03 W31: derive recoveries from payment data when available
+        if not payment_df.empty:
+            period_recoveries = payment_df[
+                (payment_df["status"] == "recovery") &
+                (pd.to_datetime(payment_df["payment_date"]).dt.to_period("M").dt.to_timestamp().dt.date == metric_date)
+            ]["amount"].sum()
+            recoveries = period_recoveries if period_recoveries > 0 else gross_paid_value * 0.05
         else:
             recoveries = gross_paid_value * 0.05
+
         d3_paid_value = gross_paid_value - recoveries
         days_to_payment = (paid["payment_date"] - paid["notification_date"]).dt.days.dropna()
         d4_median_days = _median(days_to_payment)
@@ -124,16 +173,11 @@ def compute_claims_kpi(config: Any, checkpoint_store: Any, as_of: datetime | Non
         logger.info("Gold claims KPI: no metrics computed")
         return 0
     result_df = pd.DataFrame(rows)
-
-    # 2026-12-06 W31: incremental merge keyed on metric_date
-    _write_gold_incremental(
-        config.gold_claims_kpi_path,
-        result_df,
-        ["metric_date"],
-        config.delta_storage_options(),
+    rows_written = _merge_delta_incremental(
+        config.gold_claims_kpi_path, result_df, "metric_date", config.delta_storage_options()
     )
-    checkpoint_store.save("gold_claims_kpi", "gold.claims_kpi", datetime.now(timezone.utc), len(result_df), success=True)
-    return len(result_df)
+    checkpoint_store.save("gold_claims_kpi", "gold.claims_kpi", datetime.now(timezone.utc), rows_written, success=True)
+    return rows_written
 
 
 def compute_dashboard_metrics(config: Any, checkpoint_store: Any) -> int:
@@ -159,45 +203,11 @@ def compute_dashboard_metrics(config: Any, checkpoint_store: Any) -> int:
         merged["gross_loss_ratio"] = 0.0
         merged["net_loss_ratio"] = 0.0
     merged["sample_size_flag"] = merged["d1_received"] < 100
-
-    # 2026-12-06 W31: incremental merge keyed on metric_date
-    _write_gold_incremental(
-        config.gold_dashboard_metrics_path,
-        merged,
-        ["metric_date"],
-        config.delta_storage_options(),
+    rows = _merge_delta_incremental(
+        config.gold_dashboard_metrics_path, merged, "metric_date", config.delta_storage_options()
     )
-    checkpoint_store.save("gold_dashboard", "gold.lakehouse_gold_dashboard", datetime.now(timezone.utc), len(merged), success=True)
-    return len(merged)
-
-
-def _write_gold_incremental(
-    table_path: str,
-    new_df: pd.DataFrame,
-    merge_keys: list[str],
-    storage_options: dict[str, str],
-) -> None:
-    """2026-12-06 W31: Write gold table with incremental merge semantics.
-    If the Delta table exists, merge on merge_keys; otherwise write fresh.
-    Falls back to overwrite if delta-rs merge is unavailable.
-    """
-    try:
-        dt = DeltaTable(table_path, storage_options=storage_options)
-        # delta-rs merge: build merge condition from keys
-        from deltalake import DeltaTable
-        # Use MERGE WHEN MATCHED UPDATE / WHEN NOT MATCHED INSERT
-        # delta-rs 0.18+ supports merge via merge method
-        predicate = " AND ".join(f"target.{k} = source.{k}" for k in merge_keys)
-        dt.merge(
-            source=new_df,
-            predicate=predicate,
-            source_alias="source",
-            target_alias="target",
-        ).when_matched_update_all().when_not_matched_insert_all().execute()
-        logger.info("Incremental merge written to %s (keys=%s)", table_path, merge_keys)
-    except Exception as e:
-        logger.warning("Delta merge unavailable (%s), falling back to overwrite for %s", e, table_path)
-        write_deltalake(table_path, new_df, mode="overwrite", storage_options=storage_options)
+    checkpoint_store.save("gold_dashboard", "gold.lakehouse_gold_dashboard", datetime.now(timezone.utc), rows, success=True)
+    return rows
 
 
 def sync_dashboard_metrics_to_postgres(config: Any, checkpoint_store: Any) -> int:

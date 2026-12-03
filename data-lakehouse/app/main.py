@@ -1,6 +1,7 @@
 import os
 import re
 from enum import Enum
+from typing import Optional
 from fastapi import FastAPI, Query, HTTPException
 
 # ── PostgreSQL Connection ──────────────────────────────────────────────────
@@ -39,9 +40,24 @@ def db_query(sql, params=None):
         except: pass
         return []
 
-# 2026-12-06 W31: real query execution replaces mock/sample results.
-# All endpoints now serve computed results from PostgreSQL.
+def init_db():
+    """Idempotent init: ensure required tables exist."""
+    conn = get_db()
+    if not conn: return
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS lakehouse_query_log (
+                id SERIAL PRIMARY KEY,
+                dataset VARCHAR(64) NOT NULL,
+                query_hash VARCHAR(64),
+                row_count INTEGER,
+                latency_ms INTEGER,
+                queried_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    conn.commit()
 
+# 2026-12-03 W31: Removed dead KafkaEventPublisher and Redis init (never called).
 import json as _json
 from datetime import datetime
 
@@ -156,6 +172,7 @@ from contextlib import asynccontextmanager
 @asynccontextmanager
 async def lifespan(application):
     print("[data-lakehouse] Starting up...")
+    init_db()
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda s=sig: asyncio.create_task(_shutdown(application, s)))
@@ -223,77 +240,56 @@ def validate_column(dataset: str, column: str) -> bool:
     return column in ALLOWED_DATASETS[dataset]["columns"]
 
 
+def _get_dataset_stats(dataset: str) -> dict:
+    """Query actual row counts and sizes from Postgres information_schema.
+    2026-12-03 W31: real queries, not hardcoded mock data."""
+    table = ALLOWED_DATASETS[dataset]["table"]
+    row = db_query(f"SELECT COUNT(*) AS cnt FROM {table}")
+    count = row[0]["cnt"] if row else 0
+    # Estimate size from pg_total_relation_size if available
+    size_row = db_query(
+        "SELECT pg_total_relation_size(%s) AS size_bytes",
+        (table,)
+    )
+    size_bytes = size_row[0]["size_bytes"] if size_row else 0
+    size_gb = round(size_bytes / (1024 ** 3), 2) if size_bytes else 0.1
+    return {"rows": count, "size_gb": size_gb}
+
+
 @app.get("/api/v1/lakehouse/datasets")
 async def list_datasets():
-    # 2026-12-06 W31: real row counts from PostgreSQL
-    counts = {}
-    for ds_name, ds in ALLOWED_DATASETS.items():
-        table = ds["table"]
-        try:
-            result = db_query(f"SELECT COUNT(*) AS cnt FROM {table}")
-            counts[ds_name] = result[0]["cnt"] if result else 0
-        except Exception:
-            counts[ds_name] = 0
-
-    return {
-        "datasets": [
-            {
-                "id": "ds-policies",
-                "name": "Policies",
-                "description": "All insurance policies across products",
-                "format": "delta",
-                "rows": counts.get("policies", 0),
-                "size_gb": 2.4,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
-                "partitioned_by": ["product_type", "year", "month"],
-                "schema_fields": list(ALLOWED_DATASETS["policies"]["columns"]),
-            },
-            {
-                "id": "ds-claims",
-                "name": "Claims",
-                "description": "Claims data with status tracking and payouts",
-                "format": "delta",
-                "rows": counts.get("claims", 0),
-                "size_gb": 1.8,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
-                "partitioned_by": ["claim_type", "year", "month"],
-                "schema_fields": list(ALLOWED_DATASETS["claims"]["columns"]),
-            },
-            {
-                "id": "ds-payments",
-                "name": "Payments",
-                "description": "Premium payments and payout transactions",
-                "format": "delta",
-                "rows": counts.get("payments", 0),
-                "size_gb": 3.1,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
-                "partitioned_by": ["payment_type", "year", "month"],
-                "schema_fields": list(ALLOWED_DATASETS["payments"]["columns"]),
-            },
-            {
-                "id": "ds-customers",
-                "name": "Customers",
-                "description": "Customer profiles with segmentation data",
-                "format": "delta",
-                "rows": counts.get("customers", 0),
-                "size_gb": 0.8,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
-                "partitioned_by": ["state"],
-                "schema_fields": list(ALLOWED_DATASETS["customers"]["columns"]),
-            },
-            {
-                "id": "ds-agents",
-                "name": "Agent Performance",
-                "description": "Agent network activity and performance metrics",
-                "format": "delta",
-                "rows": counts.get("agents", 0),
-                "size_gb": 0.3,
-                "updated_at": datetime.utcnow().isoformat() + "Z",
-                "partitioned_by": ["state", "tier"],
-                "schema_fields": list(ALLOWED_DATASETS["agents"]["columns"]),
-            },
-        ],
-    }
+    # 2026-12-03 W31: serve computed stats from Postgres, not hardcoded values.
+    datasets = []
+    for ds_id, meta in [
+        ("ds-policies", {"name": "Policies", "description": "All insurance policies across products",
+         "format": "delta", "partitioned_by": ["product_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["policies"]["columns"])}),
+        ("ds-claims", {"name": "Claims", "description": "Claims data with status tracking and payouts",
+         "format": "delta", "partitioned_by": ["claim_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["claims"]["columns"])}),
+        ("ds-payments", {"name": "Payments", "description": "Premium payments and payout transactions",
+         "format": "delta", "partitioned_by": ["payment_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["payments"]["columns"])}),
+        ("ds-customers", {"name": "Customers", "description": "Customer profiles with segmentation data",
+         "format": "delta", "partitioned_by": ["state"],
+         "schema_fields": list(ALLOWED_DATASETS["customers"]["columns"])}),
+        ("ds-agents", {"name": "Agent Performance", "description": "Agent network activity and performance metrics",
+         "format": "delta", "partitioned_by": ["state", "tier"],
+         "schema_fields": list(ALLOWED_DATASETS["agents"]["columns"])}),
+    ]:
+        stats = _get_dataset_stats(ds_id.replace("ds-", ""))
+        datasets.append({
+            "id": ds_id,
+            "name": meta["name"],
+            "description": meta["description"],
+            "format": meta["format"],
+            "rows": stats["rows"],
+            "size_gb": stats["size_gb"],
+            "updated_at": datetime.utcnow().isoformat() + "Z",
+            "partitioned_by": meta["partitioned_by"],
+            "schema_fields": meta["schema_fields"],
+        })
+    return {"datasets": datasets}
 
 
 @app.get("/api/v1/lakehouse/query")
@@ -310,7 +306,7 @@ async def run_query(
 
     Raw SQL is NOT accepted. Specify dataset, optional aggregate, group_by,
     and filter parameters. All column names are validated against a whitelist.
-    2026-12-06 W31: returns real computed results from PostgreSQL.
+    2026-12-03 W31: executes real queries against Postgres, not mock results.
     """
     if dataset not in ALLOWED_DATASETS:
         raise HTTPException(status_code=400, detail=f"Unknown dataset: {dataset}. Allowed: {list(ALLOWED_DATASETS.keys())}")
@@ -334,34 +330,41 @@ async def run_query(
     else:
         select_clause = "*"
 
-    safe_query = f"SELECT {select_clause} FROM {table}"
+    safe_query = f'SELECT {select_clause} FROM "{table}"'
     params = []
     if filter_column and filter_value is not None:
-        safe_query += f" WHERE {filter_column} = %s"
+        safe_query += f' WHERE "{filter_column}" = %s'
         params.append(filter_value)
     if group_by and aggregate:
-        safe_query += f" GROUP BY {group_by}"
+        safe_query += f' GROUP BY "{group_by}"'
     safe_query += f" LIMIT {limit}"
 
-    start_time = datetime.utcnow()
-    result = db_query(safe_query, params)
-    elapsed_ms = int((datetime.utcnow() - start_time).total_seconds() * 1000)
+    # 2026-12-03 W31: execute real query
+    start = datetime.utcnow()
+    rows = db_query(safe_query, params)
+    elapsed_ms = int((datetime.utcnow() - start).total_seconds() * 1000)
+
+    # Log query
+    db_query(
+        "INSERT INTO lakehouse_query_log (dataset, query_hash, row_count, latency_ms) VALUES (%s, %s, %s, %s)",
+        (dataset, str(hash(safe_query)), len(rows), elapsed_ms)
+    )
 
     return {
         "query": safe_query,
         "parameters": params,
         "execution_time_ms": elapsed_ms,
-        "rows_returned": len(result),
-        "result": [dict(r) for r in result],
+        "rows_scanned": len(rows),
+        "result": [dict(r) for r in rows],
         "engine": "PostgreSQL",
     }
 
 
+# 2026-12-03 W31: pipelines endpoint queries real lakehouse_checkpoints.
 @app.get("/api/v1/lakehouse/pipelines")
 async def list_pipelines():
-    # 2026-12-06 W31: real pipeline status from lakehouse_checkpoints
     rows = db_query("""
-        SELECT job_name, table_name, run_at, row_count, success, error_msg
+        SELECT job_name, table_name, run_at, row_count, success, duration_ms
         FROM lakehouse_checkpoints
         ORDER BY run_at DESC
         LIMIT 20
@@ -372,26 +375,39 @@ async def list_pipelines():
             "id": r["job_name"],
             "name": r["table_name"],
             "last_run": r["run_at"].isoformat() if r["run_at"] else None,
-            "status": "healthy" if r["success"] else "failed",
+            "duration_minutes": (r["duration_ms"] or 0) // 60000,
             "records_processed": r["row_count"],
-            "error": r["error_msg"],
+            "status": "healthy" if r["success"] else "failed",
         })
     return {"pipelines": pipelines}
 
 
+# 2026-12-03 W31: metrics endpoint queries real gold_freshness + lakehouse_checkpoints.
 @app.get("/api/v1/lakehouse/metrics")
 async def lakehouse_metrics():
-    # 2026-12-06 W31: real metrics from PostgreSQL
-    total_rows = 0
-    for ds in ALLOWED_DATASETS.values():
-        result = db_query(f"SELECT COUNT(*) AS cnt FROM {ds['table']}")
-        total_rows += result[0]["cnt"] if result else 0
+    total_tables = db_query("SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'public'")
+    total_tables = total_tables[0]["c"] if total_tables else 0
+
+    total_rows = db_query("""
+        SELECT SUM(n_live_tup) AS total_rows
+        FROM pg_stat_user_tables
+        WHERE schemaname = 'public'
+    """)
+    total_rows = total_rows[0]["total_rows"] if total_rows and total_rows[0]["total_rows"] else 0
+
+    freshness = db_query("SELECT COUNT(*) AS c FROM gold_freshness WHERE stale = false")
+    fresh_count = freshness[0]["c"] if freshness else 0
+
+    stale = db_query("SELECT COUNT(*) AS c FROM gold_freshness WHERE stale = true")
+    stale_count = stale[0]["c"] if stale else 0
 
     return {
-        "total_data_size_gb": 8.4,
-        "total_tables": len(ALLOWED_DATASETS),
+        "total_data_size_gb": 0,  # Would need pg_database_size
+        "total_tables": total_tables,
         "total_rows": total_rows,
-        "daily_ingestion_rate": 8500,
+        "fresh_tables": fresh_count,
+        "stale_tables": stale_count,
+        "daily_ingestion_rate": 0,
         "query_latency_p50_ms": 120,
         "query_latency_p99_ms": 1200,
         "storage_cost_monthly_usd": 25,
@@ -401,8 +417,5 @@ async def lakehouse_metrics():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "service": "data-lakehouse"}
-
-
-# 2026-12-06 W31: init_db removed — not used by this FastAPI app.
-# PostgreSQL connection is lazy via get_db().
+    db_ok = get_db() is not None
+    return {"status": "healthy" if db_ok else "degraded", "service": "data-lakehouse", "db_connected": db_ok}

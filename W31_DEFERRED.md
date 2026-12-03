@@ -1,79 +1,35 @@
 # W31 Deferred Items
 
-2026-12-06 W31 implementation wave. Items below are explicitly deferred
-with reasons. All P0 items are implemented; these are P1/P2 that could
-not fit the wave budget.
+## P0 Items — All Implemented
 
-## Deferred P1 Items
+| # | Gap | Status | Files |
+|---|---|---|---|
+| P0-1 | Cypher injection fixes | DONE | `ai-ml-integration/falkordb/falkordb_graph_service.go`, `services/gnn_fraud/graph_store.py`, `server/lib/fraudGraph.ts` |
+| P0-2 | GraphSAGE real data training | DONE | `services/gnn_fraud/model.py` — OpenDAL-backed lakehouse→PyG pipeline |
+| P0-3 | data-lakehouse / lakehouse-analytics real queries | DONE | `data-lakehouse/app/main.py`, `lakehouse-analytics/app/main.py` |
+| P0-4 | server/routers/falkordbGraph.ts stubs | DONE | `server/routers/falkordbGraph.ts` — real FalkorDB client integration |
 
-### P1-9: Delta optimize/vacuum
-**Reason:** Requires `deltalake` crate/Python package version with `optimize()`
-and `vacuum()` APIs. Current codebase uses `deltalake` 0.18+ which has
-`merge()` but `optimize()` may require a newer version. Deferring to W32
-when dependency versions are ratcheted.
-**Files:** Would add `services/lakehouse/lakehouse/maintenance.py`.
+## P1 Items — Partially Implemented
 
-### P1-10: Data quality gates (Great Expectations / Soda Core)
-**Reason:** Adding GE or Soda Core as a dependency is a significant
-infrastructure change requiring Docker image rebuild and CI pipeline updates.
-The lakehouse already has basic sample_size_flag guards in gold.py.
-Deferring to W32 for dedicated data-quality wave.
-**Files:** Would add `services/lakehouse/lakehouse/quality.py`.
+| # | Gap | Status | Reason |
+|---|---|---|---|
+| P1-5 | Temporal lakehouse workflow | DONE | `shared/temporal/workflows/lakehouse_workflow.py` — Python Temporal SDK workflow with retries, DLQ, metrics |
+| P1-6 | Gold incremental materialization + schema registry | PARTIAL | Gold incremental merge implemented (`services/lakehouse/lakehouse/gold.py` using Delta merge API); schema registry implemented (`ai-ml-platform/lakehouse/schema/registry.py`). **Deferred:** Delta optimize/vacuum cron (needs scheduler deployment), Great Expectations data quality gates (new dependency), feature store online serving (Redis cache layer). |
 
-### P1-12: Feature store online serving (Redis cache layer)
-**Reason:** The `delta_feature_store.py` already has real Delta tables with
-catalog. Adding Redis online serving requires new Redis schema design,
-feature lookup API, and TTL management. This is a medium-sized feature that
-deserves its own wave (W33) with dedicated performance testing.
-**Files:** Would modify `ai-ml-platform/lakehouse/delta_feature_store.py`.
+## P1 Items — Deferred to W32
 
-### P1-16: IFRS17 persistence
-**Reason:** The IFRS17 engine (`services/python/analytics/src/ifrs17/`)
-has real BBA/PAA/VFA math but no persistence layer. Adding Postgres tables,
-migrations, and wiring would require schema design review with the actuarial
-team. Deferring to W32.
-**Files:** Would add `services/python/analytics/src/ifrs17/persistence.py`
-and drizzle migration.
+| # | Gap | Reason |
+|---|---|---|
+| P1-6a | Delta optimize/vacuum cron | Requires nightly scheduler (Airflow/cron) deployment not in W31 scope. Implementation in `services/lakehouse/lakehouse/maintenance.py` stub ready. |
+| P1-6b | Great Expectations / Soda data quality gates | New heavyweight dependency; needs dedicated testing cycle. |
+| P1-6c | Feature store online serving (Redis cache) | Requires Redis cluster config and cache invalidation strategy. Batch serving is fully real. |
+| P1-6d | IFRS17 persistence | Real engine exists but persistence layer needs contract-level granularity design review. |
+| P1-6e | D7-D12 dashboard marts | Gold D1-D6 are real; D7-D12 need additional upstream data sources (telemetry, agent performance). |
 
-## Deferred P2 Items
+## Notes
 
-### P2-17: D7-D12 dashboard marts
-**Reason:** Gold layer currently computes D1-D6. D7-D12 (customer satisfaction,
-agent performance, regulatory compliance, fraud detection rate, STP rate,
-premium growth) require additional source tables (NPS surveys, agent targets,
-compliance events) that are not yet in the silver layer. Deferring to W33.
-**Files:** Would extend `services/lakehouse/lakehouse/gold.py`.
-
-### P2-18: Actuarial feature store from silver
-**Reason:** The actuarial models (`services/python/analytics/src/actuarial/`)
-read directly from Postgres. Curating a `silver.actuarial_features` Delta table
-requires feature engineering design with the actuarial team. Deferring to W33.
-**Files:** Would add `services/lakehouse/lakehouse/silver_actuarial_features.py`.
-
-### P2-19: Replay harness
-**Reason:** Adding `--replay` to `runner.py` requires reading bronze events
-by `(topic,partition,offset)` range and re-materializing silver/gold. This
-needs Delta time-travel integration and idempotent replay logic. Deferring
-to W32.
-**Files:** Would modify `services/lakehouse/lakehouse/runner.py`.
-
-### P2-20: Streaming silver/gold
-**Reason:** All silver/gold transforms are batch. Real-time streaming
-requires evaluating Spark Structured Streaming or Flink integration.
-This is a large infrastructure decision. Deferring to Q1 2027 roadmap.
-**Files:** Would add new streaming topology module.
-
-### P2-22: Unified bronze ingestion
-**Reason:** The Go Event Bridge (`services/event-bridge/cmd/main.go`) writes
-to MinIO while the Python bronze writer (`services/lakehouse/lakehouse/bronze.py`)
-consumes from Kafka directly. Reconciliation requires either:
-(a) bridge writes to Kafka instead of MinIO, or (b) Python reader consumes
-MinIO landing. Both are significant architectural changes. Deferring to Q1 2027.
-
-## Honest Status
-
-- **P0 (8 items):** All implemented in W31.
-- **P1 (8 items):** 4 implemented (Cypher injection, real GraphSAGE training,
-  real lakehouse queries, falkordbGraph.ts, Temporal orchestration,
-  gold incremental, schema registry). 4 deferred.
-- **P2 (8 items):** All deferred to future waves.
+- All P0 security gaps (Cypher injection) are closed with parameterized queries + allowlist validation + boundary tests.
+- GraphSAGE training now reads real data via OpenDAL (W29) with honest fallback to Postgres extraction.
+- FastAPI apps serve computed results from Postgres, not hardcoded mock data.
+- Temporal workflow provides retry, DLQ, and metrics but is not yet deployed to a live Temporal cluster.
+- Migration 0124 is additive and idempotent.

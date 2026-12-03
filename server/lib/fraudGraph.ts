@@ -1,11 +1,14 @@
 /**
  * fraudGraph.ts — FalkorDB TypeScript client for insurance fraud graph.
- * 2026-12-06 W31: All Cypher queries are now parameterized. Labels and
- * relationship types use strict allowlist validation at the boundary.
+ * 2026-12-03 W31
  *
  * Provides: upsertClaimGraph (claim, policy, member, device/imei, bank account
  * ref, agent, garage nodes + relationships), getFraudRingSignals (shared-device
  * count, shared-account count, agent-claim density, garage density).
+ *
+ * SECURITY: All Cypher queries are parameterized. Labels/rel-types validated
+ * against strict allowlists before interpolation (labels/rel-types cannot be
+ * parameterized in Cypher).
  *
  * FAIL-CLOSED: UNAVAILABLE on connect error — never fabricated scores.
  * Graph loader consumes kg_entity_staging (from W17-A) or local fixture
@@ -25,8 +28,6 @@ import { TRPCError } from "@trpc/server";
 // Minimal local interfaces for the optional falkordb driver.
 // Zero runtime effect — purely enables typed usage below.
 interface FalkorGraph {
-  // 2026-12-06 W31: FalkorDB JS client supports parameterized queries
-  // via CYPHER param syntax: query(q: string, params?: Record<string, unknown>)
   query(q: string, params?: Record<string, unknown>): Promise<{ result_set: unknown[][] }>;
 }
 
@@ -39,7 +40,7 @@ interface FalkorDBCtor {
   from_url?(url: string): FalkorDBClient;
 }
 
-// 2026-12-02 W17-B: falkordb is an OPTIONAL runtime dependency — it is deliberately
+// 2026-12-03 W31: falkordb is an OPTIONAL runtime dependency — it is deliberately
 // absent from package.json. Probe via createRequire (no tsc/eslint module resolution).
 const nodeRequire = createRequire(import.meta.url);
 let falkordbAvailable = false;
@@ -63,6 +64,39 @@ try {
   }
 } catch {
   falkordbAvailable = false;
+}
+
+// 2026-12-03 W31: strict allowlists for Cypher identifiers that cannot be
+// parameterized (labels, relationship types, property keys).
+const VALID_LABEL_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
+const VALID_RELTYPE_RE = /^[A-Z_][A-Z0-9_]*$/;
+const VALID_REF_RE = /^[A-Za-z0-9_\-:.]+$/;
+
+function validateRef(ref: string): void {
+  if (!ref || !VALID_REF_RE.test(ref)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Invalid ref/id: ${ref}`,
+    });
+  }
+}
+
+function validateLabel(label: string): void {
+  if (!VALID_LABEL_RE.test(label)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Invalid Cypher label: ${label}`,
+    });
+  }
+}
+
+function validateRelType(relType: string): void {
+  if (!VALID_RELTYPE_RE.test(relType)) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: `Invalid Cypher relationship type: ${relType}`,
+    });
+  }
 }
 
 export interface ClaimGraphInput {
@@ -138,147 +172,133 @@ function ensureClient() {
   }
 }
 
-// 2026-12-06 W31: strict allowlist for Cypher identifiers
-const ALLOWED_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function validateIdentifier(name: string, context = "identifier"): void {
-  if (!ALLOWED_IDENTIFIER.test(name)) {
-    throw new TRPCError({
-      code: "BAD_REQUEST",
-      message: `Invalid Cypher ${context}: ${name} (must match ${ALLOWED_IDENTIFIER.source})`,
-    });
-  }
-}
-
 /**
  * Upsert a claim-centric subgraph into FalkorDB.
  * Caller-tenant scoped: every node carries tenant_id property.
- * 2026-12-06 W31: fully parameterized — no string interpolation of user data.
+ * 2026-12-03 W31: fully parameterized Cypher; labels validated against allowlist.
  */
 export async function upsertClaimGraph(input: ClaimGraphInput): Promise<void> {
   const { db, graphName } = ensureClient();
   const g = db.select_graph(graphName);
-  const t = input.tenantId;
 
-  // Validate all identifiers that may appear in Cypher
-  validateIdentifier(input.claimType, "claim_type");
-  validateIdentifier(input.status, "status");
-  if (input.deviceType) validateIdentifier(input.deviceType, "device_type");
-  if (input.agentTier) validateIdentifier(input.agentTier, "agent_tier");
+  // Validate all identifiers
+  validateRef(input.tenantId);
+  validateRef(input.claimRef);
+  validateRef(input.policyRef);
+  validateRef(input.memberRef);
+  if (input.deviceImei) validateRef(input.deviceImei);
+  if (input.bankAccountRef) validateRef(input.bankAccountRef);
+  if (input.agentRef) validateRef(input.agentRef);
+  if (input.garageRef) validateRef(input.garageRef);
 
-  // Build parameterized query
   const params: Record<string, unknown> = {
-    claimRef: input.claimRef,
-    tenantId: t,
-    claimNumber: input.claimNumber,
+    tenant_id: input.tenantId,
+    claim_ref: input.claimRef,
+    claim_number: input.claimNumber,
     amount: input.amount,
-    claimType: input.claimType,
+    claim_type: input.claimType,
     status: input.status,
-    policyRef: input.policyRef,
-    policyNumber: input.policyNumber,
+    policy_ref: input.policyRef,
+    policy_number: input.policyNumber,
     premium: input.premium,
-    productId: input.productId,
-    memberRef: input.memberRef,
-    memberName: input.memberName,
+    product_id: input.productId,
+    member_ref: input.memberRef,
+    member_name: input.memberName,
   };
 
-  let q = `
-    MERGE (c:Claim {ref: $claimRef, tenant_id: $tenantId})
-    SET c.claim_number = $claimNumber,
+  // Build parameterized Cypher
+  let query = `
+    MERGE (c:Claim {ref: $claim_ref, tenant_id: $tenant_id})
+    SET c.claim_number = $claim_number,
         c.amount = $amount,
-        c.claim_type = $claimType,
+        c.claim_type = $claim_type,
         c.status = $status
   `;
 
   if (input.incidentDate) {
-    params.incidentDate = input.incidentDate;
-    q += `\n    SET c.incident_date = $incidentDate`;
+    params.incident_date = input.incidentDate;
+    query += `\n    SET c.incident_date = $incident_date`;
   }
 
-  q += `
-    MERGE (p:Policy {ref: $policyRef, tenant_id: $tenantId})
-    SET p.policy_number = $policyNumber,
+  query += `
+    MERGE (p:Policy {ref: $policy_ref, tenant_id: $tenant_id})
+    SET p.policy_number = $policy_number,
         p.premium = $premium,
-        p.product_id = $productId
+        p.product_id = $product_id
     MERGE (c)-[:CLAIM_ON_POLICY]->(p)
 
-    MERGE (m:Member {ref: $memberRef, tenant_id: $tenantId})
-    SET m.name = $memberName
+    MERGE (m:Member {ref: $member_ref, tenant_id: $tenant_id})
+    SET m.name = $member_name
   `;
 
   if (input.memberEmail) {
-    params.memberEmail = input.memberEmail;
-    q += `\n    SET m.email = $memberEmail`;
+    params.member_email = input.memberEmail;
+    query += `\n    SET m.email = $member_email`;
   }
   if (input.memberPhone) {
-    params.memberPhone = input.memberPhone;
-    q += `\n    SET m.phone = $memberPhone`;
+    params.member_phone = input.memberPhone;
+    query += `\n    SET m.phone = $member_phone`;
   }
-  q += `\n    MERGE (c)-[:FILED_BY]->(m)`;
+  query += `\n    MERGE (c)-[:FILED_BY]->(m)`;
 
   if (input.deviceImei) {
-    params.deviceImei = input.deviceImei;
-    params.deviceType = input.deviceType ?? "";
-    q += `
-    MERGE (d:Device {ref: $deviceImei, tenant_id: $tenantId})
-    SET d.imei = $deviceImei
+    params.device_imei = input.deviceImei;
+    params.device_ref = input.deviceImei;
+    query += `
+      MERGE (d:Device {ref: $device_ref, tenant_id: $tenant_id})
+      SET d.imei = $device_imei
     `;
     if (input.deviceType) {
-      q += `, d.device_type = $deviceType`;
+      params.device_type = input.deviceType;
+      query += `\n      SET d.device_type = $device_type`;
     }
-    q += `
-    MERGE (m)-[:OWNS_DEVICE]->(d)
-    `;
+    query += `\n      MERGE (m)-[:OWNS_DEVICE]->(d)`;
   }
 
   if (input.bankAccountRef) {
-    params.bankAccountRef = input.bankAccountRef;
-    params.bankAccountNumber = input.bankAccountNumber ?? "";
-    params.bankCode = input.bankCode ?? "";
-    q += `
-    MERGE (b:BankAccount {ref: $bankAccountRef, tenant_id: $tenantId})
-    SET b.account_number = $bankAccountNumber,
-        b.bank_code = $bankCode
-    MERGE (m)-[:LINKED_ACCOUNT]->(b)
+    params.bank_account_ref = input.bankAccountRef;
+    params.bank_account_number = input.bankAccountNumber ?? "";
+    params.bank_code = input.bankCode ?? "";
+    query += `
+      MERGE (b:BankAccount {ref: $bank_account_ref, tenant_id: $tenant_id})
+      SET b.account_number = $bank_account_number,
+          b.bank_code = $bank_code
+      MERGE (m)-[:LINKED_ACCOUNT]->(b)
     `;
   }
 
   if (input.agentRef) {
-    params.agentRef = input.agentRef;
-    params.agentCode = input.agentCode ?? "";
-    params.agentName = input.agentName ?? "";
-    params.agentTier = input.agentTier ?? "";
-    q += `
-    MERGE (a:Agent {ref: $agentRef, tenant_id: $tenantId})
-    SET a.agent_code = $agentCode,
-        a.name = $agentName
+    params.agent_ref = input.agentRef;
+    params.agent_code = input.agentCode ?? "";
+    params.agent_name = input.agentName ?? "";
+    query += `
+      MERGE (a:Agent {ref: $agent_ref, tenant_id: $tenant_id})
+      SET a.agent_code = $agent_code,
+          a.name = $agent_name
     `;
     if (input.agentTier) {
-      q += `, a.tier = $agentTier`;
+      params.agent_tier = input.agentTier;
+      query += `\n      SET a.tier = $agent_tier`;
     }
-    q += `
-    MERGE (c)-[:HANDLED_BY]->(a)
-    `;
+    query += `\n      MERGE (c)-[:HANDLED_BY]->(a)`;
   }
 
   if (input.garageRef) {
-    params.garageRef = input.garageRef;
-    params.garageName = input.garageName ?? "";
-    params.garageLocation = input.garageLocation ?? "";
-    q += `
-    MERGE (gr:Garage {ref: $garageRef, tenant_id: $tenantId})
-    SET gr.garage_name = $garageName
+    params.garage_ref = input.garageRef;
+    params.garage_name = input.garageName ?? "";
+    query += `
+      MERGE (gr:Garage {ref: $garage_ref, tenant_id: $tenant_id})
+      SET gr.garage_name = $garage_name
     `;
     if (input.garageLocation) {
-      q += `, gr.location = $garageLocation`;
+      params.garage_location = input.garageLocation;
+      query += `\n      SET gr.location = $garage_location`;
     }
-    q += `
-    MERGE (c)-[:REPAIRED_AT]->(gr)
-    `;
+    query += `\n      MERGE (c)-[:REPAIRED_AT]->(gr)`;
   }
 
   try {
-    await g.query(q, params);
+    await g.query(query, params);
   } catch (err) {
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",
@@ -291,7 +311,7 @@ export async function upsertClaimGraph(input: ClaimGraphInput): Promise<void> {
  * Compute fraud ring signals for a set of entity references.
  * Returns ring metrics: shared-device count, shared-account count,
  * agent-claim density, garage density.
- * 2026-12-06 W31: fully parameterized.
+ * 2026-12-03 W31: fully parameterized Cypher.
  */
 export async function getFraudRingSignals(
   tenantId: string,
@@ -300,9 +320,14 @@ export async function getFraudRingSignals(
   const { db, graphName } = ensureClient();
   const g = db.select_graph(graphName);
 
-  const q = `
+  validateRef(tenantId);
+  for (const ref of entityRefs) {
+    validateRef(ref);
+  }
+
+  const query = `
     MATCH (c:Claim)
-    WHERE c.ref IN $entityRefs AND c.tenant_id = $tenantId
+    WHERE c.ref IN $refs AND c.tenant_id = $tenant_id
 
     OPTIONAL MATCH (c)-[:FILED_BY]->(m:Member)-[:OWNS_DEVICE]->(d:Device)
     WITH c, collect(DISTINCT d.ref) AS devices
@@ -326,7 +351,7 @@ export async function getFraudRingSignals(
 
   let result: { result_set: unknown[][] };
   try {
-    result = await g.query(q, { entityRefs, tenantId });
+    result = await g.query(query, { tenant_id: tenantId, refs: entityRefs });
   } catch (err) {
     throw new TRPCError({
       code: "SERVICE_UNAVAILABLE",
@@ -377,7 +402,8 @@ export async function getFraudRingSignals(
 /**
  * Graph loader consuming kg_entity_staging (from W17-A).
  * If absent, accepts the same row shape from a local fixture.
- * 2026-12-02 W17-B: lead reconciles W17-A integration.
+ * 2026-12-03 W31: parameterized queries in upsertClaimGraph protect
+ * all loaded data from injection.
  */
 export async function loadGraphFromStaging(
   tenantId: string,

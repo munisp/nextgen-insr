@@ -8138,73 +8138,6 @@ export const kgEntityStaging = pgTable(
 );
 export type KgEntityStagingRow = typeof kgEntityStaging.$inferSelect;
 export type InsertKgEntityStagingRow = typeof kgEntityStaging.$inferInsert;
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// W31: Lakehouse schema registry + DLQ + Temporal workflow tracking
-// 2026-12-06: additive only; no edits to existing tables above this line.
-// ═══════════════════════════════════════════════════════════════════════════════
-export const lakehouseSchemaRegistry = pgTable(
-  "lakehouse_schema_registry",
-  {
-    id: serial("id").primaryKey(),
-    subject: varchar("subject", { length: 256 }).notNull(),
-    version: integer("version").notNull(),
-    schemaType: varchar("schema_type", { length: 16 }).notNull(),
-    schemaJson: jsonb("schema_json").notNull(),
-    compatibility: varchar("compatibility", { length: 16 }).notNull().default("BACKWARD"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => ({
-    subjectVersionUniq: uniqueIndex("lakehouse_schema_subj_ver_idx").on(t.subject, t.version),
-    subjectIdx: index("lakehouse_schema_subject_idx").on(t.subject),
-  })
-);
-export type LakehouseSchemaRegistryRow = typeof lakehouseSchemaRegistry.$inferSelect;
-export type InsertLakehouseSchemaRegistryRow = typeof lakehouseSchemaRegistry.$inferInsert;
-
-export const lakehouseDlq = pgTable(
-  "lakehouse_dlq",
-  {
-    id: serial("id").primaryKey(),
-    jobName: varchar("job_name", { length: 128 }).notNull(),
-    errorMessage: text("error_message").notNull(),
-    payload: jsonb("payload").notNull().default({}),
-    retryCount: integer("retry_count").notNull().default(0),
-    resolved: boolean("resolved").notNull().default(false),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
-  },
-  (t) => ({
-    unresolvedIdx: index("lakehouse_dlq_unresolved_idx").on(t.jobName).where(sql`${t.resolved} = false`),
-    createdIdx: index("lakehouse_dlq_created_idx").on(t.createdAt),
-  })
-);
-export type LakehouseDlqRow = typeof lakehouseDlq.$inferSelect;
-export type InsertLakehouseDlqRow = typeof lakehouseDlq.$inferInsert;
-
-export const lakehouseWorkflowRuns = pgTable(
-  "lakehouse_workflow_runs",
-  {
-    id: serial("id").primaryKey(),
-    workflowId: varchar("workflow_id", { length: 256 }).notNull().unique(),
-    runId: varchar("run_id", { length: 256 }),
-    triggeredBy: varchar("triggered_by", { length: 32 }).notNull(),
-    status: varchar("status", { length: 32 }).notNull().default("running"),
-    phases: jsonb("phases").notNull().default([]),
-    totalRows: bigint("total_rows", { mode: "number" }).notNull().default(0),
-    durationMs: integer("duration_ms"),
-    errorMsg: text("error_msg"),
-    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (t) => ({
-    statusIdx: index("lakehouse_wfrun_status_idx").on(t.status),
-    startedIdx: index("lakehouse_wfrun_started_idx").on(t.startedAt),
-  })
-);
-export type LakehouseWorkflowRunRow = typeof lakehouseWorkflowRuns.$inferSelect;
-export type InsertLakehouseWorkflowRunRow = typeof lakehouseWorkflowRuns.$inferInsert;
-
 // ─── W14 Spec-Alignment Core (2026-12-02) ──────────────────────────────────
 // §07 public claims dashboard, §12 declinature taxonomy, §13 clause-14
 // machinery. Sidecar re-export — tables live in schema.w14.ts.
@@ -8494,3 +8427,84 @@ export const riClaimCessions = pgTable(
 );
 export type RiClaimCession = typeof riClaimCessions.$inferSelect;
 export type InsertRiClaimCession = typeof riClaimCessions.$inferInsert;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// W31 Lakehouse + Advanced Analytics gap closure (2026-12-03)
+// Additive schema entries for lakehouse_dlq, lakehouse_metrics,
+// lakehouse_query_log, customer_feedback.
+// Drizzle ORM types for query use; raw SQL migration is drizzle/0124_w31_lakehouse_analytics.sql
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const lakehouseDlq = pgTable(
+  "lakehouse_dlq",
+  {
+    id: serial("id").primaryKey(),
+    jobName: varchar("job_name", { length: 128 }).notNull(),
+    payload: jsonb("payload").notNull().default("{}"),
+    errorMsg: text("error_msg"),
+    retryCount: integer("retry_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => ({
+    jobIdx: index("lakehouse_dlq_job_idx").on(t.jobName),
+    pendingIdx: index("lakehouse_dlq_pending_idx").on(t.createdAt),
+  })
+);
+export type LakehouseDlqRow = typeof lakehouseDlq.$inferSelect;
+export type InsertLakehouseDlqRow = typeof lakehouseDlq.$inferInsert;
+
+export const lakehouseMetrics = pgTable(
+  "lakehouse_metrics",
+  {
+    id: serial("id").primaryKey(),
+    jobName: varchar("job_name", { length: 128 }).notNull(),
+    rowsProcessed: bigint("rows_processed", { mode: "number" }),
+    durationMs: integer("duration_ms"),
+    success: boolean("success"),
+    recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    jobIdx: index("lakehouse_metrics_job_idx").on(t.jobName),
+    recordedIdx: index("lakehouse_metrics_recorded_idx").on(t.recordedAt),
+  })
+);
+export type LakehouseMetricsRow = typeof lakehouseMetrics.$inferSelect;
+export type InsertLakehouseMetricsRow = typeof lakehouseMetrics.$inferInsert;
+
+export const lakehouseQueryLog = pgTable(
+  "lakehouse_query_log",
+  {
+    id: serial("id").primaryKey(),
+    dataset: varchar("dataset", { length: 64 }).notNull(),
+    queryHash: varchar("query_hash", { length: 64 }),
+    rowCount: integer("row_count"),
+    latencyMs: integer("latency_ms"),
+    queriedAt: timestamp("queried_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    datasetIdx: index("lakehouse_query_log_dataset_idx").on(t.dataset),
+    queriedIdx: index("lakehouse_query_log_queried_idx").on(t.queriedAt),
+  })
+);
+export type LakehouseQueryLogRow = typeof lakehouseQueryLog.$inferSelect;
+export type InsertLakehouseQueryLogRow = typeof lakehouseQueryLog.$inferInsert;
+
+export const customerFeedback = pgTable(
+  "customer_feedback",
+  {
+    id: serial("id").primaryKey(),
+    customerId: integer("customer_id").notNull(),
+    rating: integer("rating").notNull(),
+    comment: text("comment"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    customerIdx: index("customer_feedback_customer_idx").on(t.customerId),
+    createdIdx: index("customer_feedback_created_idx").on(t.createdAt),
+    // 2026-12-03 W31: rating must be between 1 and 5
+    ratingCheck: check("customer_feedback_rating_check", sql`${t.rating} BETWEEN 1 AND 5`),
+  })
+);
+export type CustomerFeedbackRow = typeof customerFeedback.$inferSelect;
+export type InsertCustomerFeedbackRow = typeof customerFeedback.$inferInsert;
