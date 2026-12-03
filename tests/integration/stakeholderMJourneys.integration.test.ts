@@ -55,6 +55,8 @@ import {
   resetAssertionCount,
   getAssertionCount,
 } from "./helpers/trpc";
+// 2026-12-04 (W33): settlement tri-lock honest adjudication fixtures.
+import { recordAdjudicationEvidence } from "./helpers/adjudicatedClaim";
 
 const NOW = Date.now();
 const DAY = 86_400_000;
@@ -359,6 +361,9 @@ describe("W1 journey activities: defense in depth", () => {
       policyId: p.id, name: "M Beneficiary 2", relationship: "spouse", percentage: "100", nationalId: "M-NIN-2",
     });
     const c = await seedClaim(p.id, "SET-3", "approved", "5000");
+    // 2026-12-04 (W33): the settlement tri-lock is fail-closed — record the
+    // durable adjudication + fraud evidence the real pipeline writes.
+    await recordAdjudicationEvidence(db, c!.id, p.id);
     // A supplied amount that disagrees with the adjudicated amount is refused.
     await expect(
       activitySettleClaimPayment({ claimId: c!.id, approvedAmount: 9999, paymentMethod: "bank_transfer", paymentRef: "M-WAVE-SET-3X" })

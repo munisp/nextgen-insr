@@ -28,10 +28,10 @@ import { and, eq, sql } from "drizzle-orm";
 
 import {
   auditLog,
-  claims,
   claimWorkflowEvents,
   fraudAssessments,
 } from "../../drizzle/schema";
+import type { claims } from "../../drizzle/schema";
 import { claimStpDecisions } from "../../drizzle/schema.uw";
 import type { getDb } from "../db";
 

@@ -15,10 +15,10 @@ import { createHash } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 
-import { customers } from "../../drizzle/schema";
-import { verificationResults } from "../../drizzle/schema.w19";
-import { encryptPii } from "../../server/lib/piiCrypto";
-import type { getDb } from "../../server/db";
+import { customers } from "../../../drizzle/schema";
+import { verificationResults } from "../../../drizzle/schema.w19";
+import { encryptPii } from "../../../server/lib/piiCrypto";
+import type { getDb } from "../../../server/db";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
