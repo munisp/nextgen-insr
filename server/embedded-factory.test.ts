@@ -123,6 +123,10 @@ async function createTables() {
       "partnerName" varchar(128) NOT NULL,
       "productId" integer NOT NULL,
       "maxSumInsured" numeric(18,2) NOT NULL,
+      -- 2026-12-04 (W34, mirror of 0127): per-product delegated bind
+      -- authority column (drizzle partnerProducts gained it; PGlite DDL
+      -- must mirror exactly).
+      "delegatedBindAuthorityNgn" numeric(18,2),
       "commissionRate" numeric(5,2) NOT NULL DEFAULT '5.0',
       branding jsonb DEFAULT '{}',
       whitelabel boolean NOT NULL DEFAULT false,
