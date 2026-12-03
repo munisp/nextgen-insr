@@ -106,7 +106,7 @@ function buildOperator(): Operator {
         "[W29 BREAK-GLASS] OPENDAL_SCHEME=fs allowed in production via OPENDAL_ALLOW_FS_IN_PROD=true"
       );
     }
-    const root = optEnv("OPENDAL_FS_ROOT", "/tmp/opendal-fs");
+    const root = optEnv("OPENDAL_FS_ROOT", "/tmp/opendal-fs") ?? "/tmp/opendal-fs";
     return new Operator("fs", { root });
   }
 
