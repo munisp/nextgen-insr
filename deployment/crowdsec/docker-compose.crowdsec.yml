@@ -1,0 +1,25 @@
+# 2026-12-04 (W35-P2 #28): CrowdSec — collaborative IPS consuming nginx +
+# gateway logs, banning at the edge firewall. Community blocklists included.
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.6.11
+    environment:
+      COLLECTIONS: "crowdsecurity/nginx crowdsecurity/http-cve crowdsecurity/base-http-scenarios"
+      BOUNCER_KEY_FIREWALL: ${CROWDSEC_BOUNCER_KEY:?required}
+    volumes:
+      - crowdsec-config:/etc/crowdsec
+      - crowdsec-data:/var/lib/crowdsec/data
+      - /var/log/nginx:/var/log/nginx:ro
+      - /var/log/auth.log:/host/auth.log:ro
+    restart: unless-stopped
+  firewall-bouncer:
+    image: crowdsecurity/firewall-bouncer:v0.0.31
+    environment:
+      CROWDSEC_BOUNCER_API_KEY: ${CROWDSEC_BOUNCER_KEY:?required}
+      CROWDSEC_LAPI_URL: http://crowdsec:8080
+    network_mode: host
+    cap_add: [NET_ADMIN]
+    restart: unless-stopped
+volumes:
+  crowdsec-config:
+  crowdsec-data:

@@ -92,4 +92,41 @@ export const publicDashboardRouter = router({
       "External check: once a year, an independent reviewer samples 25 settled claims and confirms they appear in the published figures.",
     ],
   })),
+
+  // 2026-12-04 (W35, Premiere U9): roadside certificate verification.
+  // PUBLIC, no auth, NO PII — returns only what a traffic officer needs:
+  // authentic + in-force, product class, expiry. A cancelled policy's QR
+  // FAILS here. Verifies in well under ten seconds (one indexed lookup).
+  verifyCertificate: publicProcedure
+    .input(z.object({ token: z.string().min(10).max(512) }).strict())
+    .query(async ({ input }) => {
+      const { verifyCertificateToken } = await import("../lib/certificateQr");
+      const parts = verifyCertificateToken(input.token);
+      if (!parts) {
+        return { authentic: false as const };
+      }
+      const db = await getDb();
+      if (!db) {
+        return { authentic: false as const };
+      }
+      const { sql } = await import("drizzle-orm");
+      const rows = await db.execute(sql`
+        SELECT p.id, p.status, p."policyNumber", p."coverageType", p."endDate"
+          FROM policies p
+         WHERE p.id = ${parts.policyId} AND p."policyNumber" = ${parts.policyNumber}
+         LIMIT 1
+      `);
+      const policy = rows.rows[0] as Record<string, unknown> | undefined;
+      if (!policy) return { authentic: false as const };
+      const status = String(policy.status);
+      const endDate = policy.endDate ? new Date(String(policy.endDate)) : null;
+      const inForce = status === "active" && (!endDate || endDate >= new Date());
+      return {
+        authentic: true as const,
+        inForce,
+        status,
+        coverageType: String(policy.coverageType ?? ""),
+        expiryDate: endDate ? endDate.toISOString().slice(0, 10) : null,
+      };
+    }),
 });

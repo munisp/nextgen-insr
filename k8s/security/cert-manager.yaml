@@ -1,0 +1,32 @@
+# 2026-12-04 (W35-P2 #37): cert-manager — automated TLS for all public
+# ingress + internal service certs (90d, auto-renew at 30d remaining).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: ops@aginsuranceplc.com
+    privateKeySecretRef: { name: letsencrypt-prod-account }
+    solvers:
+      - http01: { ingress: { class: nginx } }
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: internal-ca
+spec:
+  ca: { secretName: internal-root-ca }
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: api-aginsuranceplc-com
+  namespace: insurance
+spec:
+  secretName: api-tls
+  issuerRef: { name: letsencrypt-prod, kind: ClusterIssuer }
+  dnsNames: ["api.aginsuranceplc.com", "app.aginsuranceplc.com"]
+  duration: 2160h    # 90d
+  renewBefore: 720h  # 30d

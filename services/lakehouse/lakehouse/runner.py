@@ -35,6 +35,9 @@ JOBS: dict[str, str] = {
     # W32 (2026-12-03): model-ready gold training sets. Deliberately NOT part
     # of "all" — these are offline learning jobs, run on their own schedule.
     "gold-datasets": "Postgres → gold model-ready training sets (claim outcomes, pricing adequacy, fraud labeled, churn cohorts, UW rule hits)",
+    # W35 (2026-12-04, W31-deferred): D7–D12 dashboard marts + Delta optimize.
+    "gold-marts-d7-d12": "Postgres → gold D7–D12 marts (declines, E-share, partner STP, complaints, recovery, persistency)",
+    "optimize": "Delta OPTIMIZE + VACUUM on all gold tables (168h retention floor)",
     "all": "Run bronze → silver → gold → sync → freshness",
 }
 
@@ -99,6 +102,38 @@ def main(argv: list[str] | None = None) -> int:
             for name, builder in GOLD_DATASET_BUILDERS.items():
                 logger.info("Building gold dataset %s...", name)
                 total_rows += builder(config)
+        # W35 (2026-12-04): D7–D12 marts read Postgres directly (the
+        # authoritative store) and merge into the gold Delta layer.
+        if args.job == "gold-marts-d7-d12":
+            from lakehouse.gold import _merge_delta_incremental
+            from lakehouse.marts_d7_d12 import MART_BUILDERS, _pg_conn
+
+            week_ending = datetime.now(timezone.utc).date().isoformat()
+            conn = _pg_conn()
+            try:
+                for name, builder in MART_BUILDERS.items():
+                    logger.info("Building mart %s for week ending %s...", name, week_ending)
+                    df = builder(conn, week_ending)
+                    # Merge key per mart: week_ending + the mart's natural
+                    # dimension (idempotent re-runs of the same week).
+                    dim_cols = [c for c in df.columns if c != "week_ending"]
+                    df = df.copy()
+                    df["mart_key"] = df["week_ending"].astype(str) + "|" + (
+                        df[dim_cols[0]].astype(str) if dim_cols else ""
+                    )
+                    rows = _merge_delta_incremental(
+                        f"{config.gold_root.rstrip('/')}/{name}" if hasattr(config, "gold_root")
+                        else f"s3://lakehouse/gold/{name}",
+                        df, "mart_key", config.delta_storage_options(),
+                    )
+                    total_rows += rows
+            finally:
+                conn.close()
+        if args.job == "optimize":
+            from lakehouse.optimize import run_optimize
+
+            results = run_optimize()
+            total_rows += sum(1 for v in results.values() if str(v).startswith("ok"))
     except Exception as e:
         duration_ms = int((time.time() - start_time) * 1000)
         store.save(args.job, args.job.replace("-", "."), since, total_rows,

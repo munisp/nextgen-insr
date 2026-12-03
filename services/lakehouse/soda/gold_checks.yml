@@ -1,0 +1,37 @@
+# 2026-12-04 (W35, W31-deferred): SodaCL quality gates on the Gold layer.
+# Runs in CI on gold-table changes and nightly against the warehouse.
+# A failed check fails the gate — a broken mart never reaches the dashboard.
+data_source lakehouse:
+  type: postgres
+  connection:
+    host: ${POSTGRES_HOST}
+    database: ${POSTGRES_DB}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+
+checks for gold_claim_outcomes:
+  - row_count > 0
+  - missing_count(claim_id) = 0
+  - duplicate_count(claim_id) = 0
+  - freshness(created_at) < 48h:
+      name: gold_claim_outcomes is fresh (two-runs-behind contract)
+
+checks for gold_pricing_adequacy:
+  - row_count > 0
+  - missing_count(policy_id) = 0
+  - min(annual_premium) >= 0:
+      name: premiums non-negative
+
+checks for d7_decline_mix:
+  - min(share_pct) >= 0:
+      name: decline shares non-negative
+  - max(share_pct) <= 100:
+      name: decline shares bounded
+
+checks for d9_partner_stp:
+  - min(stp_rate_pct) >= 0
+  - max(stp_rate_pct) <= 100
+
+checks for d12_persistency:
+  - min(lapse_pct) >= 0
+  - max(lapse_pct) <= 100

@@ -26,6 +26,7 @@ import {
 import type { getDb } from "../db";
 import {
   computeClaimRiskScore,
+  flagAtNotification,
   loadClaimRiskWeights,
   type ClaimRiskRawFeatures,
 } from "./claimRiskScorer";
@@ -151,6 +152,11 @@ export async function scoreClaimAtIntake(
     const weights = await loadClaimRiskWeights(db);
     const features = await extractIntakeFraudFeatures(db, claim);
     const result = computeClaimRiskScore(features, weights);
+    // 2026-12-04 (W35, Premiere U4/C3): deterministic notification-time hard
+    // rules layered on the statistical score. A firing rule stamps
+    // isFraudSuspected (same ledger column the photo-authenticity flag uses)
+    // so STP cannot straight-through a hard-rule claim.
+    const hardDecision = flagAtNotification(features, result.score, 1.1); // score-only flag stays with STP; rules add flags
     // Persist to fraud_assessments (same ledger as settlement path).
     await db.insert(fraudAssessments).values({
       claimId: claim.id,
@@ -158,12 +164,17 @@ export async function scoreClaimAtIntake(
       score: result.score.toFixed(5),
       riskBand: result.riskBand,
       modelVersion: result.modelType,
-      features: result.featureBreakdown,
+      features: { ...result.featureBreakdown, hardRulesFired: hardDecision.rulesFired },
     });
-    // Stamp claim.fraudScore so STP can read it.
+    // Stamp claim.fraudScore so STP can read it; hard-rule flags stamp
+    // isFraudSuspected alongside (audited via the fraud_assessments row).
     await db
       .update(claims)
-      .set({ fraudScore: result.score.toFixed(4), updatedAt: new Date() })
+      .set({
+        fraudScore: result.score.toFixed(4),
+        ...(hardDecision.rulesFired.length > 0 ? { isFraudSuspected: true } : {}),
+        updatedAt: new Date(),
+      })
       .where(eq(claims.id, claim.id));
     return { score: result.score, riskBand: result.riskBand };
   } catch {

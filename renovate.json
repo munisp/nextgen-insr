@@ -1,0 +1,15 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "group:allNonMajor", ":dependencyDashboard"],
+  "timezone": "Africa/Lagos",
+  "schedule": ["before 6am on Monday"],
+  "labels": ["dependencies", "renovate"],
+  "vulnerabilityAlerts": { "labels": ["security"], "schedule": ["at any time"], "automerge": false },
+  "packageRules": [
+    { "matchUpdateTypes": ["patch"], "automerge": true, "automergeType": "pr", "platformAutomerge": true },
+    { "matchUpdateTypes": ["major"], "labels": ["dependencies", "major"], "reviewers": ["munisp"] },
+    { "matchManagers": ["github-actions"], "pinDigests": true }
+  ],
+  "postUpdateOptions": ["pnpmDedupe"],
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on the first day of the month"] }
+}
