@@ -149,8 +149,8 @@ beforeAll(async () => {
       validation_report_uri varchar(512),
       reviewed_by integer,
       reviewed_at timestamp,
-      // W32 (2026-12-04): mirror the 4 columns added by migration 0125 so the
-      // PGlite DDL matches the real drizzle schema the router selects against.
+      -- W32 (2026-12-04): mirror the 4 columns added by migration 0125 so the
+      -- PGlite DDL matches the real drizzle schema the router selects against.
       evaluation_report_uri varchar(512),
       fairness_audit_uri varchar(512),
       psi_score numeric,
