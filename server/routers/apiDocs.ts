@@ -3,6 +3,7 @@
  * Provides OpenAPI/Swagger spec for all tRPC endpoints and microservices.
  */
 import { TRPCError } from "@trpc/server";
+import { z } from "zod";
 
 import { protectedProcedure, router } from "../_core/trpc";
 

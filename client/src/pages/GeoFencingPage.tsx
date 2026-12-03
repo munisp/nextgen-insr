@@ -5,9 +5,9 @@ import { Badge } from "@/components/ui/badge";
 import { MapPin, Shield, AlertTriangle } from "lucide-react";
 
 export default function GeoFencingPage() {
-  const zones = trpc.geoFenceDedicated.zones.useQuery();
-  const violations = trpc.geoFenceDedicated.agentLocations.useQuery();
-  const analytics = trpc.geoFenceDedicated.analytics.useQuery();
+  const zones = trpc.geoFenceDedicated.zones.useQuery({});
+  const violations = trpc.geoFenceDedicated.agentLocations.useQuery({});
+  const analytics = trpc.geoFenceDedicated.analytics.useQuery({});
 
   return (
     <DashboardLayout>

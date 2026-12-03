@@ -30,6 +30,7 @@ import type {
   Producer,
   Kafka as KafkaClient,
   EachMessagePayload,
+  SASLOptions,
 } from "kafkajs";
 
 import {
@@ -52,16 +53,16 @@ export interface KafkaConsumerConfig {
   retryBackoffMs: number;
   enableIdempotency: boolean;
   schemaRegistryUrl?: string;
-  sasl?: { mechanism: "plain" | "scram-sha-256" | "scram-sha-512"; username: string; password: string };
+  sasl?: SASLOptions;
   ssl?: boolean | { ca?: string; cert?: string; key?: string; rejectUnauthorized?: boolean };
 }
 
-function buildKafkaSaslConfig() {
+function buildKafkaSaslConfig(): SASLOptions | undefined {
   const mechanism = process.env.KAFKA_SASL_MECHANISM as "plain" | "scram-sha-256" | "scram-sha-512" | undefined;
   const username = process.env.KAFKA_SASL_USERNAME;
   const password = process.env.KAFKA_SASL_PASSWORD;
   if (mechanism && username && password) {
-    return { mechanism, username, password };
+    return { mechanism, username, password } as SASLOptions;
   }
   return undefined;
 }
