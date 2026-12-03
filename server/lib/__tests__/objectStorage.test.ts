@@ -55,6 +55,16 @@ describe("objectStorage", () => {
       );
     });
 
+    it("throws in production when OPENDAL_SCHEME=fs without break-glass", () => {
+      process.env.NODE_ENV = "production";
+      process.env.OPENDAL_SCHEME = "fs";
+      process.env.OPENDAL_ALLOW_FS_IN_PROD = "false";
+      resetObjectStorageOperator();
+      expect(() => getObjectStorageOperator()).toThrow(
+        "OPENDAL_SCHEME=fs is forbidden in production"
+      );
+    });
+
     it("throws in production when required S3 vars are missing", () => {
       process.env.NODE_ENV = "production";
       process.env.OPENDAL_SCHEME = "s3";
@@ -139,22 +149,20 @@ describe("objectStorage", () => {
     });
   });
 
-  describe("presign", () => {
-    it("returns a presign put result for fs backend (fallback)", async () => {
+  describe("presign fail-closed", () => {
+    it("throws on fs backend because presign is unsupported", async () => {
       const key = "test/presign.txt";
-      const result = await objectStoragePresignPut(key, "text/plain", 3600);
-      expect(result.key).toBe(key);
-      expect(result.method).toBe("PUT");
-      expect(result.expiresIn).toBe(3600);
-      expect(result.bucket).toBeDefined();
+      await expect(
+        objectStoragePresignPut(key, "text/plain", 3600)
+      ).rejects.toThrow();
     });
 
-    it("returns a presign get result for fs backend (fallback)", async () => {
+    it("throws on fs backend presignGet because presign is unsupported", async () => {
       const key = "test/presign-get.txt";
       await objectStoragePut(key, "content", "text/plain");
-      const result = await objectStoragePresignGet(key, 1800);
-      expect(result.downloadUrl).toContain(key);
-      expect(result.expiresIn).toBe(1800);
+      await expect(
+        objectStoragePresignGet(key, 1800)
+      ).rejects.toThrow();
       await objectStorageDelete(key);
     });
   });

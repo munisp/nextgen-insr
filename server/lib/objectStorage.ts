@@ -11,7 +11,7 @@
 
 import { Operator, type PresignedRequest } from "opendal";
 
-// ── Configuration ────────────────────────────────────────────────────────────
+// ── Configuration helpers ────────────────────────────────────────────────────
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -28,6 +28,53 @@ function optEnv(name: string, defaultValue?: string): string | undefined {
 function isProduction(): boolean {
   return process.env.NODE_ENV === "production";
 }
+
+// ── Deprecation-aware env lookup (OPENDAL_* first, legacy fallback) ─────────
+
+/**
+ * Resolve a storage config value from env with the OPENDAL_* name first,
+ * then legacy fallback, then default. In production, missing values throw.
+ *
+ * @param opendalName   Primary env var (OPENDAL_S3_*)
+ * @param legacyName    Legacy env var (MINIO_*, S3_*)
+ * @param devDefault    Default value for non-production environments
+ */
+function resolveStorageConfig(
+  opendalName: string,
+  legacyName: string,
+  devDefault: string
+): string {
+  const opendalValue = process.env[opendalName];
+  if (opendalValue && opendalValue.trim() !== "") {
+    return opendalValue;
+  }
+  const legacyValue = process.env[legacyName];
+  if (legacyValue && legacyValue.trim() !== "") {
+    // W29 deprecation: log once so operators know to migrate
+    // Use a module-level flag to avoid spamming
+    _logDeprecationOnce(legacyName, opendalName);
+    return legacyValue;
+  }
+  if (isProduction()) {
+    throw new Error(
+      `Missing required environment variable: ${opendalName} (legacy ${legacyName} also unset)`
+    );
+  }
+  return devDefault;
+}
+
+const _deprecatedLogged = new Set<string>();
+function _logDeprecationOnce(legacyName: string, opendalName: string): void {
+  if (_deprecatedLogged.has(legacyName)) return;
+  _deprecatedLogged.add(legacyName);
+  // eslint-disable-next-line no-console
+  console.warn(
+    `[W29 DEPRECATION] Environment variable ${legacyName} is deprecated. ` +
+      `Please migrate to ${opendalName}.`
+  );
+}
+
+// ── Operator builder (fail-closed in production) ─────────────────────────────
 
 /**
  * Build the OpenDAL operator from environment variables.
@@ -46,6 +93,19 @@ function buildOperator(): Operator {
   }
 
   if (scheme === "fs") {
+    if (isProduction()) {
+      const allowFs = optEnv("OPENDAL_ALLOW_FS_IN_PROD", "false") === "true";
+      if (!allowFs) {
+        throw new Error(
+          "OPENDAL_SCHEME=fs is forbidden in production. " +
+            "Set OPENDAL_ALLOW_FS_IN_PROD=true only for break-glass scenarios."
+        );
+      }
+      // eslint-disable-next-line no-console
+      console.error(
+        "[W29 BREAK-GLASS] OPENDAL_SCHEME=fs allowed in production via OPENDAL_ALLOW_FS_IN_PROD=true"
+      );
+    }
     const root = optEnv("OPENDAL_FS_ROOT", "/tmp/opendal-fs");
     return new Operator("fs", { root });
   }
@@ -54,46 +114,63 @@ function buildOperator(): Operator {
     const prod = isProduction();
     const bucket = prod
       ? requireEnv("OPENDAL_S3_BUCKET")
-      : optEnv("OPENDAL_S3_BUCKET", "insureportal-uploads");
+      : resolveStorageConfig(
+          "OPENDAL_S3_BUCKET",
+          "MINIO_UPLOADS_BUCKET",
+          "insureportal-uploads"
+        );
     const region = prod
       ? requireEnv("OPENDAL_S3_REGION")
-      : optEnv("OPENDAL_S3_REGION", "us-east-1");
+      : resolveStorageConfig("OPENDAL_S3_REGION", "S3_REGION", "us-east-1");
     const endpoint = prod
       ? requireEnv("OPENDAL_S3_ENDPOINT")
-      : optEnv("OPENDAL_S3_ENDPOINT", "http://minio:9000");
+      : resolveStorageConfig(
+          "OPENDAL_S3_ENDPOINT",
+          "MINIO_ENDPOINT",
+          "http://minio:9000"
+        );
     const accessKeyId = prod
       ? requireEnv("OPENDAL_S3_ACCESS_KEY_ID")
-      : optEnv("OPENDAL_S3_ACCESS_KEY_ID", "minioadmin");
+      : resolveStorageConfig(
+          "OPENDAL_S3_ACCESS_KEY_ID",
+          "MINIO_ACCESS_KEY",
+          "minioadmin"
+        );
     const secretAccessKey = prod
       ? requireEnv("OPENDAL_S3_SECRET_ACCESS_KEY")
-      : optEnv("OPENDAL_S3_SECRET_ACCESS_KEY", "minioadmin");
+      : resolveStorageConfig(
+          "OPENDAL_S3_SECRET_ACCESS_KEY",
+          "MINIO_SECRET_KEY",
+          "minioadmin"
+        );
 
     // Optional WORM / versioning passthrough for ransomware resilience (W29)
-    const enableVersioning = optEnv("OPENDAL_S3_ENABLE_VERSIONING", "false") === "true";
+    const enableVersioning =
+      optEnv("OPENDAL_S3_ENABLE_VERSIONING", "false") === "true";
     const objectLockMode = optEnv("OPENDAL_S3_OBJECT_LOCK_MODE", ""); // GOVERNANCE | COMPLIANCE
     const objectLockRetainDays = parseInt(
       optEnv("OPENDAL_S3_OBJECT_LOCK_RETAIN_DAYS", "0") ?? "0",
       10
     );
 
-    const options: Record<string, string | boolean | number> = {
+    // OpenDAL Rust operator options are Record<string, string> — stringify all values
+    const options: Record<string, string> = {
       bucket,
       region,
       endpoint,
       access_key_id: accessKeyId,
       secret_access_key: secretAccessKey,
       // Force path-style for MinIO compatibility (same as prior S3Client config)
-      // OpenDAL Rust options expect strings, not booleans.
       enable_virtual_host_style: "false",
     };
 
     if (enableVersioning) {
-      options.enable_versioning = true;
+      options.enable_versioning = "true";
     }
     if (objectLockMode) {
       options.object_lock_mode = objectLockMode;
       if (objectLockRetainDays > 0) {
-        options.object_lock_retain_until_date = objectLockRetainDays;
+        options.object_lock_retain_until_date = String(objectLockRetainDays);
       }
     }
 
@@ -299,9 +376,8 @@ export async function objectStorageList(
 
 /**
  * Issue a presigned PUT URL for direct client upload.
- * If the backend does not support presign, falls back to a
- * server-side signed URL via the existing S3 path (kept for
- * backward compatibility while routing through the abstraction).
+ * Throws if the backend does not support presign (e.g. fs, memory).
+ * Fail-closed: no silent fake-URL fallback.
  */
 export async function objectStoragePresignPut(
   key: string,
@@ -311,38 +387,27 @@ export async function objectStoragePresignPut(
   const op = getObjectStorageOperator();
   const nKey = normalizeKey(key);
 
-  try {
-    const presigned: PresignedRequest = await op.presignWrite(nKey, {
-      expire: expiresInSeconds,
-    });
-    return {
-      uploadUrl: presigned.url,
-      method: presigned.method,
-      headers: presigned.headers ?? {},
-      key: nKey,
-      bucket: optEnv("OPENDAL_S3_BUCKET", "insureportal-uploads") ?? "",
-      expiresIn: expiresInSeconds,
-    };
-  } catch {
-    // Backend does not support presign (e.g. fs, memory).
-    // Fallback: return a placeholder upload URL that routes back to
-    // the server via the existing proxied upload path.
-    // This keeps the abstraction contract even on backends without
-    // native presign support.
-    const url = buildObjectUrl(nKey);
-    return {
-      uploadUrl: url,
-      method: "PUT",
-      headers: { "Content-Type": contentType },
-      key: nKey,
-      bucket: optEnv("OPENDAL_S3_BUCKET", "insureportal-uploads") ?? "",
-      expiresIn: expiresInSeconds,
-    };
-  }
+  const presigned: PresignedRequest = await op.presignWrite(
+    nKey,
+    expiresInSeconds
+  );
+  return {
+    uploadUrl: presigned.url,
+    method: presigned.method,
+    headers: presigned.headers ?? {},
+    key: nKey,
+    bucket: resolveStorageConfig(
+      "OPENDAL_S3_BUCKET",
+      "MINIO_UPLOADS_BUCKET",
+      "insureportal-uploads"
+    ),
+    expiresIn: expiresInSeconds,
+  };
 }
 
 /**
  * Issue a presigned GET URL for direct client download.
+ * Throws if the backend does not support presign.
  */
 export async function objectStoragePresignGet(
   key: string,
@@ -350,15 +415,11 @@ export async function objectStoragePresignGet(
 ): Promise<{ downloadUrl: string; expiresIn: number }> {
   const op = getObjectStorageOperator();
   const nKey = normalizeKey(key);
-  try {
-    const presigned: PresignedRequest = await op.presignRead(nKey, {
-      expire: expiresInSeconds,
-    });
-    return { downloadUrl: presigned.url, expiresIn: expiresInSeconds };
-  } catch {
-    const url = buildObjectUrl(nKey);
-    return { downloadUrl: url, expiresIn: expiresInSeconds };
-  }
+  const presigned: PresignedRequest = await op.presignRead(
+    nKey,
+    expiresInSeconds
+  );
+  return { downloadUrl: presigned.url, expiresIn: expiresInSeconds };
 }
 
 // ── URL builder ──────────────────────────────────────────────────────────────
@@ -368,8 +429,14 @@ export async function objectStoragePresignGet(
  * For S3 path-style:  {endpoint}/{bucket}/{key}
  * For fs:             file://{root}/{key}
  * For memory:         memory://{key}
+ *
+ * In production this exercises the same requireEnv checks as buildOperator()
+ * via getObjectStorageOperator(), ensuring fail-closed behavior.
  */
 function buildObjectUrl(key: string): string {
+  // Ensure the operator is initialized (and therefore fail-closed checks run)
+  getObjectStorageOperator();
+
   const scheme = optEnv("OPENDAL_SCHEME", "s3");
   if (scheme === "fs") {
     const root = optEnv("OPENDAL_FS_ROOT", "/tmp/opendal-fs");
@@ -379,10 +446,16 @@ function buildObjectUrl(key: string): string {
     return `memory://${key}`;
   }
   // s3 (or other object backends)
-  const endpoint =
-    optEnv("OPENDAL_S3_ENDPOINT", "http://minio:9000") ?? "http://minio:9000";
-  const bucket =
-    optEnv("OPENDAL_S3_BUCKET", "insureportal-uploads") ?? "insureportal-uploads";
+  const endpoint = resolveStorageConfig(
+    "OPENDAL_S3_ENDPOINT",
+    "MINIO_ENDPOINT",
+    "http://minio:9000"
+  );
+  const bucket = resolveStorageConfig(
+    "OPENDAL_S3_BUCKET",
+    "MINIO_UPLOADS_BUCKET",
+    "insureportal-uploads"
+  );
   const cleanEndpoint = endpoint.replace(/\/+$/, "");
   return `${cleanEndpoint}/${bucket}/${key}`;
 }

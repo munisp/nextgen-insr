@@ -22,6 +22,22 @@ TEMPORAL_HOST = os.getenv("TEMPORAL_HOST", "temporal:7233")
 TEMPORAL_HTTP_URL = os.getenv("TEMPORAL_HTTP_URL", "http://temporal-ui:8080")
 TEMPORAL_NAMESPACE = os.getenv("TEMPORAL_NAMESPACE", "insureportal")
 
+# Production detection: match the NODE_ENV convention used by Node.js services
+_IS_PROD = os.getenv("NODE_ENV", os.getenv("ENVIRONMENT", "")).lower() == "production"
+
+
+def _require_env(name: str) -> str:
+    """Fail-closed env lookup: raise in production if missing or empty."""
+    value = os.getenv(name)
+    if value and value.strip():
+        return value
+    if _IS_PROD:
+        raise RuntimeError(
+            f"Missing required environment variable: {name}"
+        )
+    return ""
+
+
 # OpenDAL configuration (unified with Node.js side)
 OPENDAL_SCHEME = os.getenv("OPENDAL_SCHEME", "s3")
 OPENDAL_S3_BUCKET = os.getenv("OPENDAL_S3_BUCKET", "insureportal-lakehouse")
@@ -31,13 +47,30 @@ OPENDAL_S3_ACCESS_KEY_ID = os.getenv("OPENDAL_S3_ACCESS_KEY_ID", "minioadmin")
 OPENDAL_S3_SECRET_ACCESS_KEY = os.getenv("OPENDAL_S3_SECRET_ACCESS_KEY", "minioadmin")
 OPENDAL_FS_ROOT = os.getenv("OPENDAL_FS_ROOT", "/tmp/opendal-fs")
 
+# In production, validate that required S3 config is present (fail-closed)
+if _IS_PROD and OPENDAL_SCHEME == "s3":
+    _require_env("OPENDAL_S3_BUCKET")
+    _require_env("OPENDAL_S3_REGION")
+    _require_env("OPENDAL_S3_ENDPOINT")
+    _require_env("OPENDAL_S3_ACCESS_KEY_ID")
+    _require_env("OPENDAL_S3_SECRET_ACCESS_KEY")
+
 
 def _get_operator() -> opendal.Operator:
     """Build an OpenDAL operator from environment."""
     scheme = OPENDAL_SCHEME
     if scheme == "memory":
+        if _IS_PROD:
+            raise RuntimeError(
+                "OPENDAL_SCHEME=memory is forbidden in production (data is ephemeral)"
+            )
         return opendal.Operator("memory")
     if scheme == "fs":
+        if _IS_PROD:
+            raise RuntimeError(
+                "OPENDAL_SCHEME=fs is forbidden in production. "
+                "Use s3 or another persistent backend."
+            )
         return opendal.Operator("fs", root=OPENDAL_FS_ROOT)
     # s3 (default)
     return opendal.Operator(

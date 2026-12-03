@@ -9,9 +9,10 @@ from datetime import datetime, timezone
 import pytest
 import opendal
 
-# Force fs backend for tests
+# Force fs backend for tests (non-production)
 os.environ["OPENDAL_SCHEME"] = "fs"
 os.environ["OPENDAL_FS_ROOT"] = tempfile.mkdtemp(prefix="opendal-test-")
+os.environ["NODE_ENV"] = "test"
 
 from lakehouse.connectors.tigerbeetle_connector import (
     _get_operator,

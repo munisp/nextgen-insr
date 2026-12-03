@@ -32,6 +32,8 @@ export const BUCKETS = {
 /**
  * Upload a JSON snapshot to object storage.
  * Key format: {bucket}/{YYYY}/{MM}/{DD}/{filename}.json
+ * The bucket parameter is honored as a top-level prefix, preserving
+ * the multi-bucket layout of the original lakehouse architecture.
  */
 export async function uploadJsonSnapshot(
   bucket: string,
@@ -39,16 +41,16 @@ export async function uploadJsonSnapshot(
   data: object[]
 ): Promise<string | null> {
   const now = new Date();
-  const key = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${filename}.json`;
+  const key = `${bucket}/${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}/${filename}.json`;
 
   try {
     await objectStoragePut(key, JSON.stringify(data, null, 2), "application/json");
     logger.info(
-      `[Lakehouse] Uploaded ${data.length} records → ${bucket}/${key}`
+      `[Lakehouse] Uploaded ${data.length} records → ${key}`
     );
     return key;
   } catch (err) {
-    logger.warn({ err }, `[Lakehouse] Upload to ${bucket}/${key} failed`);
+    logger.warn({ err }, `[Lakehouse] Upload to ${key} failed`);
     return null;
   }
 }
@@ -74,11 +76,11 @@ export async function uploadSettlementSummary(
   date: string,
   summary: object
 ): Promise<string | null> {
-  const key = `${date.replace(/-/g, "/")}/settlement-summary-${date}.json`;
+  const key = `${BUCKETS.SETTLEMENTS}/${date.replace(/-/g, "/")}/settlement-summary-${date}.json`;
   try {
     await objectStoragePut(key, JSON.stringify(summary, null, 2), "application/json");
     logger.info(
-      `[Lakehouse] Settlement summary uploaded → ${BUCKETS.SETTLEMENTS}/${key}`
+      `[Lakehouse] Settlement summary uploaded → ${key}`
     );
     return key;
   } catch (err) {
@@ -109,7 +111,7 @@ export async function listSnapshots(
   datePrefix: string
 ): Promise<string[]> {
   try {
-    const prefix = datePrefix.replace(/-/g, "/");
+    const prefix = `${bucket}/${datePrefix.replace(/-/g, "/")}`;
     const entries = await objectStorageList(prefix, 100);
     return entries.map(e => e.key).filter(Boolean);
   } catch (err) {
