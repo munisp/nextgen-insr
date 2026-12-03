@@ -45,6 +45,11 @@ export function resolveJ03AdjudicationRoute(
 //     a missing/errored fraud score is NEVER auto-approved (fail-closed to
 //     the staff queue).
 export interface StpTierConfig {
+  /** W32 (2026-12-03): claim_stp_tiers.id when loaded from the DB — optional
+   *  so pure/test constructions of tier configs stay valid. Used only for
+   *  decision persistence (claim_stp_decisions.tier_config_id), never by the
+   *  routing logic itself. */
+  id?: number;
   productId: number | null;
   tierName: string;
   autoApproveCap: number;

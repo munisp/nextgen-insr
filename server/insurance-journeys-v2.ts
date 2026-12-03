@@ -82,6 +82,10 @@ const {
   checkApisixRateLimit, createApisixConsumer,
   createRemittanceOrder, generateOllamaRiskNarrative,
   invokeDaprService,
+  // W32 (2026-12-03): continuous-improvement layer activities (J21–J29).
+  runGlmRefit, runIbnrRefresh, evaluateFraudThresholds, runStpAnalytics,
+  runUwRuleAnalytics, runChurnRetrain, analyzeLlmFeedback,
+  runCvActiveLearningBatch, runModelDriftCheck,
 } = proxyActivities<typeof exts>({
   startToCloseTimeout: "5 minutes",
   retry: { maximumAttempts: 3, initialInterval: "2s", backoffCoefficient: 2 },
@@ -2407,6 +2411,388 @@ export async function J20_PlatformHealthMonitoringWorkflow(input: J20Input) {
     };
   } catch (err) {
     await recordJourneyComplete({ executionId, workflowId: `J20-${Date.now()}`, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// W32 (2026-12-03) — CONTINUOUS-IMPROVEMENT / LEARNING LAYER (J21–J29)
+// Offline learning ONLY. No workflow in this section may alter pricing
+// factors, underwriting accept/reject, or STP caps online — candidates are
+// registered as act_model_registry rows and promoted only via governance.
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── J21 — GLM Pricing Refit (weekly, offline) ───────────────────────────────
+export interface J21Input {
+  productLine?: string;
+  version?: string;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J21_GlmPricingRefitWorkflow(input: J21Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J21", journeyName: "GLM Pricing Refit (offline)",
+    workflowId: `J21-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy,
+    inputSnapshot: { productLine: input.productLine, version: input.version },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "glm_refit";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "actuary-engine" });
+    const result = await runGlmRefit({ productLine: input.productLine, version: input.version });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "actuary-engine",
+      metadata: { registryId: result.registryId, artefactUri: result.artefactUri } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_refit",
+      records: [{ kind: "glm_refit", registryId: result.registryId, artefactUri: result.artefactUri, metrics: result.metrics }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { registryId: result.registryId } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J22 — IBNR Refresh (weekly, offline) ────────────────────────────────────
+export interface J22Input {
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J22_IbnrRefreshWorkflow(input: J22Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J22", journeyName: "IBNR Refresh (offline)",
+    workflowId: `J22-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: {},
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "ibnr_refresh";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "actuary-engine" });
+    const result = await runIbnrRefresh();
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "actuary-engine",
+      metadata: { reportUri: result.reportUri, cdfToUltimate: result.cdfToUltimate } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_refit",
+      records: [{ kind: "ibnr_refresh", reportUri: result.reportUri, ldfs: result.ldfs, cdfToUltimate: result.cdfToUltimate }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J23 — Fraud Threshold Bandit Evaluation (weekly, offline) ───────────────
+export interface J23Input {
+  windowDays?: number;
+  candidates?: number[];
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J23_FraudThresholdEvalWorkflow(input: J23Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J23", journeyName: "Fraud Threshold Offline Bandit Evaluation",
+    workflowId: `J23-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy,
+    inputSnapshot: { windowDays: input.windowDays, candidates: input.candidates },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "bandit_evaluation";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "claims-fraud" });
+    const result = await evaluateFraudThresholds({ windowDays: input.windowDays, candidates: input.candidates });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "claims-fraud",
+      metadata: { reportUri: result.reportUri, recommendPromotion: result.recommendPromotion, championReward: result.championReward } });
+
+    if (result.recommendPromotion) {
+      currentStep = "emit_promotion_recommendation";
+      await emitInsuranceEvent({
+        topic: "learning.fraud_threshold.promotion_recommended",
+        eventType: "learning.fraud_threshold.promotion_recommended",
+        entityId: "claims-fraud",
+        payload: { reportUri: result.reportUri, championReward: result.championReward, bestCandidate: result.bestCandidate },
+      });
+    }
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_evaluation",
+      records: [{ kind: "fraud_threshold_bandit", reportUri: result.reportUri, recommendPromotion: result.recommendPromotion, championReward: result.championReward }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri, recommendPromotion: result.recommendPromotion } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J24 — STP Routing Analytics (weekly) ────────────────────────────────────
+export interface J24Input {
+  windowDays?: number;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J24_StpAnalyticsWorkflow(input: J24Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J24", journeyName: "STP Routing Analytics",
+    workflowId: `J24-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: { windowDays: input.windowDays },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "stp_analytics";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "claims-stp" });
+    const result = await runStpAnalytics({ windowDays: input.windowDays });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "claims-stp",
+      metadata: { reportUri: result.reportUri, overallAutoRate: result.overallAutoRate } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_analytics",
+      records: [{ kind: "stp_analytics", reportUri: result.reportUri, tiers: result.tiers, overallAutoRate: result.overallAutoRate }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J25 — UW Rule Hit Analytics (weekly) ────────────────────────────────────
+export interface J25Input {
+  windowDays?: number;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J25_UwRuleAnalyticsWorkflow(input: J25Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J25", journeyName: "UW Rule Hit Analytics",
+    workflowId: `J25-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: { windowDays: input.windowDays },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "uw_rule_analytics";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "underwriting" });
+    const result = await runUwRuleAnalytics({ windowDays: input.windowDays });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "underwriting",
+      metadata: { reportUri: result.reportUri } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_analytics",
+      records: [{ kind: "uw_rule_analytics", reportUri: result.reportUri, rules: result.rules }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J26 — Churn Model Retrain (monthly, offline) ────────────────────────────
+export interface J26Input {
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J26_ChurnRetrainWorkflow(input: J26Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J26", journeyName: "Churn Model Retrain (offline)",
+    workflowId: `J26-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: {},
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "churn_retrain";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "ml-churn" });
+    const result = await runChurnRetrain();
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "ml-churn",
+      metadata: { registryId: result.registryId, artefactUri: result.artefactUri } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_refit",
+      records: [{ kind: "churn_retrain", registryId: result.registryId, artefactUri: result.artefactUri, metrics: result.metrics }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { registryId: result.registryId } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J27 — LLM Feedback Quality Analysis (weekly) ────────────────────────────
+export interface J27Input {
+  windowDays?: number;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J27_LlmFeedbackAnalysisWorkflow(input: J27Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J27", journeyName: "LLM Feedback Quality Analysis",
+    workflowId: `J27-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: { windowDays: input.windowDays },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "llm_feedback_analysis";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "ollama-llm" });
+    const result = await analyzeLlmFeedback({ windowDays: input.windowDays });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "ollama-llm",
+      metadata: { reportUri: result.reportUri, overallThumbsDownRate: result.overallThumbsDownRate } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_analytics",
+      records: [{ kind: "llm_feedback_analysis", reportUri: result.reportUri, promptTypes: result.promptTypes, overallThumbsDownRate: result.overallThumbsDownRate }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J28 — CV Damage Active-Learning Batch (weekly) ──────────────────────────
+export interface J28Input {
+  confidenceCeiling?: number;
+  batchSize?: number;
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J28_CvActiveLearningWorkflow(input: J28Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J28", journeyName: "CV Damage Active-Learning Batch",
+    workflowId: `J28-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy,
+    inputSnapshot: { confidenceCeiling: input.confidenceCeiling, batchSize: input.batchSize },
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "active_learning_batch";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "cv-damage" });
+    const result = await runCvActiveLearningBatch({ confidenceCeiling: input.confidenceCeiling, batchSize: input.batchSize });
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "cv-damage",
+      metadata: { reportUri: result.reportUri, sampled: result.sampled } });
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_active_batch",
+      records: [{ kind: "cv_active_learning", reportUri: result.reportUri, sampled: result.sampled }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { reportUri: result.reportUri, sampled: result.sampled } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
+    throw err;
+  }
+}
+
+// ── J29 — Model Drift Check (daily) ─────────────────────────────────────────
+export interface J29Input {
+  triggeredBy: number;
+  idempotencyKey?: string;
+}
+
+export async function J29_ModelDriftCheckWorkflow(input: J29Input) {
+  let currentStep = "initializing";
+  setHandler(journeyCurrentStepQuery, () => currentStep);
+
+  const { executionId } = await recordJourneyStart({
+    journeyId: "J29", journeyName: "Model Drift Check",
+    workflowId: `J29-${Date.now()}`, runId: "",
+    triggeredBy: input.triggeredBy, inputSnapshot: {},
+    idempotencyKey: input.idempotencyKey,
+  });
+
+  try {
+    currentStep = "drift_check";
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "started", service: "model-monitoring" });
+    const result = await runModelDriftCheck();
+    await recordJourneyStep({ executionId, stepName: currentStep, status: "completed", service: "model-monitoring",
+      metadata: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts } });
+
+    if (result.psiAlerts + result.decayAlerts > 0) {
+      currentStep = "emit_drift_alerts";
+      await emitInsuranceEvent({
+        topic: "learning.model_drift.alerts_raised",
+        eventType: "learning.model_drift.alerts_raised",
+        entityId: "model-monitoring",
+        payload: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts },
+      });
+    }
+
+    currentStep = "ingest_lakehouse";
+    await ingestToLakehouse({
+      dataset: "learning_evaluation",
+      records: [{ kind: "model_drift_check", modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts }],
+      partitionKey: "learning",
+    });
+
+    await recordJourneyComplete({ executionId, status: "completed", outputSnapshot: { modelsChecked: result.modelsChecked, psiAlerts: result.psiAlerts, decayAlerts: result.decayAlerts } });
+  } catch (err) {
+    await recordJourneyComplete({ executionId, status: "failed", errorMessage: (err as Error).message });
     throw err;
   }
 }

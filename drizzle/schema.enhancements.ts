@@ -99,6 +99,7 @@ import {
   platformBillingLedger,
   billingRevenuePeriods,
   tenantBillingConfig,
+  actModelRegistry,
 } from "./schema";
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1033,3 +1034,97 @@ export type InsertEntityVersion = typeof entityVersions.$inferInsert;
 
 export type SchemaVersion = typeof schemaVersions.$inferSelect;
 export type InsertSchemaVersion = typeof schemaVersions.$inferInsert;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SECTION 7: W32 (2026-12-03) — Continuous-improvement / learning layer
+// Monitoring tables. Paired with hand-written migration
+// drizzle/0125_w32_model_monitoring.sql (hand-authored transcription, as with
+// 0124). Column names snake_case to match the SQL exactly.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** Drift alerts raised by the daily model drift detector. */
+export const modelDriftAlerts = pgTable(
+  "model_drift_alerts",
+  {
+    id: serial("id").primaryKey(),
+    modelRegistryId: integer("model_registry_id")
+      .notNull()
+      .references(() => actModelRegistry.id),
+    driftType: varchar("drift_type", { length: 32 }).notNull(), // psi | performance_decay | fairness
+    severity: varchar("severity", { length: 16 }).notNull(), // info | warning | critical
+    metricValue: numeric("metric_value").notNull(),
+    threshold: numeric("threshold").notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("open"), // open | resolved | auto_rolled_back
+    details: jsonb("details"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (t) => ({
+    modelIdx: index("mda_model_idx").on(t.modelRegistryId),
+    // Partial index mirrors migration: WHERE status = 'open'
+    openIdx: index("mda_open_idx").on(t.createdAt).where(sql`status = 'open'`),
+  })
+);
+
+/** Periodic actual-vs-expected performance snapshots per registered model. */
+export const modelPerformanceSnapshots = pgTable(
+  "model_performance_snapshots",
+  {
+    id: serial("id").primaryKey(),
+    modelRegistryId: integer("model_registry_id")
+      .notNull()
+      .references(() => actModelRegistry.id),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    periodEnd: timestamp("period_end", { withTimezone: true }).notNull(),
+    metricName: varchar("metric_name", { length: 64 }).notNull(),
+    actualValue: numeric("actual_value").notNull(),
+    expectedValue: numeric("expected_value"),
+    sampleSize: integer("sample_size").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    modelMetricIdx: index("mps_model_metric_idx").on(t.modelRegistryId, t.metricName, t.periodEnd),
+  })
+);
+
+/**
+ * Version history for system_config keys that control money/decisions
+ * (fraud thresholds, STP tier configs). Rollback = restore the prior row.
+ */
+export const configVersionHistory = pgTable(
+  "config_version_history",
+  {
+    id: serial("id").primaryKey(),
+    configKey: varchar("config_key", { length: 255 }).notNull(),
+    value: text("value").notNull(),
+    changedBy: integer("changed_by"),
+    changeReason: text("change_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    keyIdx: index("cvh_key_idx").on(t.configKey, t.createdAt),
+  })
+);
+
+export const modelDriftAlertsRelations = relations(modelDriftAlerts, ({ one }) => ({
+  model: one(actModelRegistry, {
+    fields: [modelDriftAlerts.modelRegistryId],
+    references: [actModelRegistry.id],
+  }),
+}));
+
+export const modelPerformanceSnapshotsRelations = relations(modelPerformanceSnapshots, ({ one }) => ({
+  model: one(actModelRegistry, {
+    fields: [modelPerformanceSnapshots.modelRegistryId],
+    references: [actModelRegistry.id],
+  }),
+}));
+
+export const configVersionHistoryRelations = relations(configVersionHistory, ({ }) => ({}));
+
+export type ModelDriftAlert = typeof modelDriftAlerts.$inferSelect;
+export type InsertModelDriftAlert = typeof modelDriftAlerts.$inferInsert;
+export type ModelPerformanceSnapshot = typeof modelPerformanceSnapshots.$inferSelect;
+export type InsertModelPerformanceSnapshot = typeof modelPerformanceSnapshots.$inferInsert;
+export type ConfigVersionHistoryEntry = typeof configVersionHistory.$inferSelect;
+export type InsertConfigVersionHistoryEntry = typeof configVersionHistory.$inferInsert;

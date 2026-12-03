@@ -18,7 +18,8 @@
  *   - Remittance order creation
  *   - Ollama risk narrative generation
  */
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, isNull, lt, ne, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 
 // 2026-09-22 (platform-fix, authz staleness): Permify-native relationship
 // writes must bust the Redis decision cache (P-wave perf #1) for the affected
@@ -33,8 +34,16 @@ import { getDb } from "./db";
 import { fluvioProduce } from "./fluvio";
 import { lagosDateString } from "./lib/lagosDate";
 import { tbCreateTransfer, tbEnsureAgentAccount, tbGetAgentBalance } from "./tbClient";
-import { agents, customers, transactions, auditLog } from "../drizzle/schema";
+import {
+  agents, customers, transactions, auditLog,
+  actModelRegistry, claims, policies, llmFeedback, claimStpDecisions,
+  cvDamageAssessments,
+} from "../drizzle/schema";
+import { outboxMessages } from "../drizzle/schema.enhancements";
 import { journeyExecutions, journeyStepEvents } from "../drizzle/schema.journeys";
+import { objectStoragePut } from "./lib/objectStorage";
+import { runOfflineBanditEvaluation } from "./lib/fraudBandit";
+import { runDailyDriftCheck } from "./lib/modelDriftDetector";
 import { getApisixAdminKey } from "./lib/envValidation";
 import { acquireLock, releaseLock } from "./lib/redisClient";
 
@@ -1252,4 +1261,413 @@ export async function invokeDaprService(input: {
 
   const data = await res.json().catch(() => null);
   return { success: true, data };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// W32 (2026-12-03) — Continuous-improvement layer activities (J21–J28).
+// Every activity computes from REAL rows and persists its report artefact to
+// object storage (OpenDAL) + an audit row. Promotion of any candidate model
+// flows through the act_model_registry governance lifecycle — nothing here
+// ever flips a serving model or threshold directly.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const ACTUARY_ANALYTICS_URL = process.env.ACTUARY_ANALYTICS_URL ?? "http://localhost:7085";
+
+interface LearningReportRef {
+  reportUri: string;
+  generatedAt: string;
+}
+
+async function persistReport(dataset: string, report: Record<string, unknown>): Promise<LearningReportRef> {
+  const generatedAt = new Date().toISOString();
+  const key = `learning/${dataset}/${generatedAt.slice(0, 10)}/${randomUUID()}.json`;
+  const { url } = await objectStoragePut(key, JSON.stringify(report, null, 2), "application/json");
+  return { reportUri: url, generatedAt };
+}
+
+async function auditLearningRun(action: string, metadata: Record<string, unknown>): Promise<void> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  await d.insert(auditLog).values({
+    action,
+    resource: "learning_layer",
+    resourceId: action,
+    metadata,
+    createdAt: new Date(),
+  });
+}
+
+// ── J21: GLM pricing refit (quarterly) ───────────────────────────────────────
+export async function runGlmRefit(input: {
+  productLine?: string;
+  version?: string;
+}): Promise<{ registryId: number; artefactUri: string; metrics: Record<string, unknown> }> {
+  const res = await safeFetch(
+    `${ACTUARY_ANALYTICS_URL}/api/v1/actuarial/glm/refit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ product_line: input.productLine ?? "all", version: input.version ?? null }),
+    },
+    120000 // GLM fits on a full book can take minutes
+  );
+  if (!res || !res.ok) {
+    throw new Error(`glm_refit_failed: actuary analytics ${res?.status ?? "unreachable"}`);
+  }
+  const data = await res.json() as {
+    artefact: Record<string, unknown>;
+    metrics: Record<string, unknown>;
+    dataset_hash: string;
+    fitted_at: string;
+  };
+  if (!data.artefact || typeof data.dataset_hash !== "string") {
+    throw new Error("glm_refit_bad_response: missing artefact/dataset_hash");
+  }
+
+  // Persist the artefact through OpenDAL (W29 storage abstraction).
+  const version = input.version ?? new Date().toISOString().slice(0, 7).replace("-", ".");
+  const key = `models/glm/${version}/${data.dataset_hash}.json`;
+  const { url } = await objectStoragePut(key, JSON.stringify(data.artefact), "application/json");
+
+  // Governance: candidate only. Promotion (validated → approved) requires the
+  // actuary admin flow with a NAICOM filing reference for pricing models.
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const [row] = await d.insert(actModelRegistry).values({
+    modelType: "freq_glm",
+    version,
+    artefactUri: url,
+    metrics: data.metrics,
+    trainedAt: new Date(data.fitted_at),
+    status: "candidate",
+  }).returning({ id: actModelRegistry.id });
+
+  await auditLearningRun("LEARNING_GLM_REFIT", {
+    registryId: row.id, version, artefactUri: url, metrics: data.metrics,
+  });
+  return { registryId: row.id, artefactUri: url, metrics: data.metrics };
+}
+
+// ── J22: IBNR development factor refresh (semi-annual) ───────────────────────
+export async function runIbnrRefresh(): Promise<{ reportUri: string; ldfs: number[]; cdfToUltimate: number }> {
+  const res = await safeFetch(
+    `${ACTUARY_ANALYTICS_URL}/api/v1/actuarial/ibnr/refresh`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+    120000
+  );
+  if (!res || !res.ok) {
+    throw new Error(`ibnr_refresh_failed: actuary analytics ${res?.status ?? "unreachable"}`);
+  }
+  const data = await res.json() as {
+    ldfs: number[]; cdfToUltimate: number; originPeriods: string[]; claimRows: number;
+  };
+  if (!Array.isArray(data.ldfs) || data.ldfs.length === 0) {
+    throw new Error("ibnr_refresh_bad_response: empty ldf vector");
+  }
+  const ref = await persistReport("ibnr_refresh", data as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_IBNR_REFRESH", {
+    reportUri: ref.reportUri, ldfs: data.ldfs, cdfToUltimate: data.cdfToUltimate, claimRows: data.claimRows,
+  });
+  return { reportUri: ref.reportUri, ldfs: data.ldfs, cdfToUltimate: data.cdfToUltimate };
+}
+
+// ── J23: fraud threshold offline bandit (weekly eval) ────────────────────────
+export async function evaluateFraudThresholds(input: {
+  windowDays?: number;
+  candidates?: number[];
+}): Promise<{ reportUri: string; recommendPromotion: boolean; championReward: number; bestCandidate: unknown }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const report = await runOfflineBanditEvaluation(d, {
+    windowDays: input.windowDays,
+    candidates: input.candidates,
+  });
+  const ref = await persistReport("fraud_threshold_bandit", report as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_FRAUD_BANDIT", {
+    reportUri: ref.reportUri,
+    championThreshold: report.championThreshold,
+    championReward: report.championReward,
+    recommendPromotion: report.recommendPromotion,
+  });
+  // NOTE: even when recommendPromotion is true, NOTHING is promoted here —
+  // the report goes to human review and the threshold only changes through
+  // system_config governance with a config_version_history snapshot.
+  return {
+    reportUri: ref.reportUri,
+    recommendPromotion: report.recommendPromotion,
+    championReward: report.championReward,
+    bestCandidate: report.bestCandidate,
+  };
+}
+
+// ── J24: STP rule performance analytics (weekly) ─────────────────────────────
+export async function runStpAnalytics(input: {
+  windowDays?: number;
+}): Promise<{ reportUri: string; tiers: unknown[]; overallAutoRate: number }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const since = new Date(Date.now() - (input.windowDays ?? 90) * 86_400_000);
+
+  const tiers = await d
+    .select({
+      tierConfigId: claimStpDecisions.tierConfigId,
+      route: claimStpDecisions.route,
+      decisions: count(),
+      avgClaimed: sql<string>`AVG(${claimStpDecisions.claimedAmount}::numeric)`,
+      approvedRate: sql<string>`AVG(CASE WHEN ${claims.status} IN ('paid','approved','partially_approved') THEN 1.0 ELSE 0.0 END)`,
+      fraudRate: sql<string>`AVG(CASE WHEN ${claims.isFraudSuspected} THEN 1.0 ELSE 0.0 END)`,
+    })
+    .from(claimStpDecisions)
+    .innerJoin(claims, eq(claims.id, claimStpDecisions.claimId))
+    .where(gte(claimStpDecisions.createdAt, since))
+    .groupBy(claimStpDecisions.tierConfigId, claimStpDecisions.route);
+
+  const [overall] = await d
+    .select({
+      total: count(),
+      autoRate: sql<string>`AVG(CASE WHEN ${claimStpDecisions.route} = 'auto' THEN 1.0 ELSE 0.0 END)`,
+    })
+    .from(claimStpDecisions)
+    .where(gte(claimStpDecisions.createdAt, since));
+
+  const report = {
+    windowDays: input.windowDays ?? 90,
+    since: since.toISOString(),
+    totalDecisions: Number(overall?.total ?? 0),
+    overallAutoRate: Number(overall?.autoRate ?? 0),
+    tiers,
+  };
+  const ref = await persistReport("stp_analytics", report as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_STP_ANALYTICS", {
+    reportUri: ref.reportUri, totalDecisions: report.totalDecisions, overallAutoRate: report.overallAutoRate,
+  });
+  return { reportUri: ref.reportUri, tiers, overallAutoRate: report.overallAutoRate };
+}
+
+// ── J25: UW appetite rule analytics (monthly) ────────────────────────────────
+export async function runUwRuleAnalytics(input: {
+  windowDays?: number;
+}): Promise<{ reportUri: string; rules: unknown[] }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const since = new Date(Date.now() - (input.windowDays ?? 90) * 86_400_000);
+
+  const rules = await d
+    .select({
+      ruleId: sql<string>`(${outboxMessages.payload}->>'ruleId')`,
+      decision: sql<string>`(${outboxMessages.payload}->>'decision')`,
+      hits: count(),
+      avgSumInsured: sql<string>`AVG((${outboxMessages.payload}->>'sumInsured')::numeric)`,
+    })
+    .from(outboxMessages)
+    .where(and(
+      eq(outboxMessages.topic, "uw.appetite_decision"),
+      gte(outboxMessages.createdAt, since),
+    ))
+    .groupBy(sql`(${outboxMessages.payload}->>'ruleId')`, sql`(${outboxMessages.payload}->>'decision')`);
+
+  const report = { windowDays: input.windowDays ?? 90, since: since.toISOString(), rules };
+  const ref = await persistReport("uw_rule_analytics", report as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_UW_RULE_ANALYTICS", { reportUri: ref.reportUri, ruleRows: rules.length });
+  return { reportUri: ref.reportUri, rules };
+}
+
+// ── J26: churn model retrain (monthly) ───────────────────────────────────────
+/**
+ * Real logistic-regression refit (batch gradient descent, fixed seed
+ * initialisation — deterministic) over the matured-policy cohort:
+ * features [log1p(annualPremium), paymentCount] → renewed.
+ * Registered as a candidate; promotion flows through governance.
+ */
+export async function runChurnRetrain(): Promise<{ registryId: number; artefactUri: string; metrics: Record<string, unknown> }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+
+  const rows = await d
+    .select({
+      policyId: policies.id,
+      annualPremium: policies.annualPremium,
+      renewed: sql<boolean>`EXISTS(
+        SELECT 1 FROM policies p2
+        WHERE p2."customerId" = ${policies.customerId}
+          AND p2."coverageType" = ${policies.coverageType}
+          AND p2."startDate" > ${policies.endDate}
+      )`,
+      paymentCount: sql<number>`(SELECT COUNT(*) FROM transactions t
+        WHERE t.metadata->>'policyId' = ${policies.id}::text)`,
+    })
+    .from(policies)
+    .where(lt(policies.endDate, new Date()))
+    .limit(50000);
+
+  if (rows.length < 200) {
+    throw new Error(
+      `churn_retrain_insufficient_data: ${rows.length} matured policies < 200 floor — no honest refit`
+    );
+  }
+
+  // Feature matrix (standardised) + labels.
+  const xs: number[][] = rows.map(r => [Math.log1p(Number(r.annualPremium)), Number(r.paymentCount)]);
+  const ys: number[] = rows.map(r => (r.renewed ? 1 : 0));
+  const means = [0, 1].map(j => xs.reduce((s, x) => s + x[j], 0) / xs.length);
+  const stds = [0, 1].map(j => {
+    const v = xs.reduce((s, x) => s + (x[j] - means[j]) ** 2, 0) / xs.length;
+    return Math.sqrt(v) || 1;
+  });
+  const X = xs.map(x => [(x[0] - means[0]) / stds[0], (x[1] - means[1]) / stds[1]]);
+
+  // Batch gradient descent, fixed iterations — deterministic refit.
+  let w0 = 0, w1 = 0, b = 0;
+  const lr = 0.1;
+  for (let iter = 0; iter < 2000; iter++) {
+    let g0 = 0, g1 = 0, gb = 0;
+    for (let i = 0; i < X.length; i++) {
+      const z = w0 * X[i][0] + w1 * X[i][1] + b;
+      const p = 1 / (1 + Math.exp(-z));
+      g0 += (p - ys[i]) * X[i][0];
+      g1 += (p - ys[i]) * X[i][1];
+      gb += p - ys[i];
+    }
+    w0 -= (lr * g0) / X.length;
+    w1 -= (lr * g1) / X.length;
+    b -= (lr * gb) / X.length;
+  }
+
+  // Honest in-sample AUC.
+  const scored = X.map((x, i) => ({ p: 1 / (1 + Math.exp(-(w0 * x[0] + w1 * x[1] + b))), y: ys[i] }))
+    .sort((a2, b2) => b2.p - a2.p);
+  const pos = ys.filter(y => y === 1).length;
+  const neg = ys.length - pos;
+  let auc = 0, cumNeg = 0;
+  for (const s of scored) {
+    if (s.y === 0) cumNeg++;
+    else auc += cumNeg;
+  }
+  auc = pos > 0 && neg > 0 ? auc / (pos * neg) : 0;
+
+  const artefact = {
+    artefactType: "churn_logistic_v1",
+    coefficients: { wPremium: w0, wPaymentCount: w1, intercept: b },
+    standardisation: { means, stds },
+    trainedRows: rows.length,
+    positiveRate: pos / rows.length,
+  };
+  const version = new Date().toISOString().slice(0, 7).replace("-", ".");
+  const key = `models/churn/${version}/${randomUUID()}.json`;
+  const { url } = await objectStoragePut(key, JSON.stringify(artefact), "application/json");
+
+  const [row] = await d.insert(actModelRegistry).values({
+    modelType: "churn",
+    version,
+    artefactUri: url,
+    metrics: { auc: Number(auc.toFixed(4)), trainedRows: rows.length, positiveRate: artefact.positiveRate },
+    trainedAt: new Date(),
+    status: "candidate",
+  }).returning({ id: actModelRegistry.id });
+
+  await auditLearningRun("LEARNING_CHURN_RETRAIN", {
+    registryId: row.id, version, artefactUri: url, auc, trainedRows: rows.length,
+  });
+  return { registryId: row.id, artefactUri: url, metrics: { auc, trainedRows: rows.length } };
+}
+
+// ── J27: LLM quality feedback analysis (weekly) ──────────────────────────────
+export async function analyzeLlmFeedback(input: {
+  windowDays?: number;
+}): Promise<{ reportUri: string; promptTypes: unknown[]; overallThumbsDownRate: number }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const since = new Date(Date.now() - (input.windowDays ?? 30) * 86_400_000);
+
+  const promptTypes = await d
+    .select({
+      promptType: llmFeedback.promptType,
+      feedbackCount: count(),
+      thumbsDownRate: sql<string>`AVG(CASE WHEN ${llmFeedback.thumbs} = -1 THEN 1.0 ELSE 0.0 END)`,
+      outcomeFollowedRate: sql<string>`AVG(CASE WHEN ${llmFeedback.outcomeFollowed} THEN 1.0 ELSE 0.0 END)`,
+    })
+    .from(llmFeedback)
+    .where(gte(llmFeedback.createdAt, since))
+    .groupBy(llmFeedback.promptType);
+
+  const [overall] = await d
+    .select({
+      total: count(),
+      thumbsDownRate: sql<string>`AVG(CASE WHEN ${llmFeedback.thumbs} = -1 THEN 1.0 ELSE 0.0 END)`,
+    })
+    .from(llmFeedback)
+    .where(gte(llmFeedback.createdAt, since));
+
+  const report = {
+    windowDays: input.windowDays ?? 30,
+    since: since.toISOString(),
+    totalFeedback: Number(overall?.total ?? 0),
+    promptTypes,
+  };
+  const ref = await persistReport("llm_feedback_analysis", report as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_LLM_FEEDBACK", {
+    reportUri: ref.reportUri, totalFeedback: report.totalFeedback,
+  });
+  return {
+    reportUri: ref.reportUri,
+    promptTypes,
+    overallThumbsDownRate: Number(overall?.thumbsDownRate ?? 0),
+  };
+}
+
+// ── J28: CV active-learning batch (weekly sample) ────────────────────────────
+export async function runCvActiveLearningBatch(input: {
+  confidenceCeiling?: number;
+  batchSize?: number;
+}): Promise<{ reportUri: string; sampled: number }> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const ceiling = input.confidenceCeiling ?? 0.6;
+  const limit = Math.min(input.batchSize ?? 200, 1000);
+
+  const lowConfidence = await d
+    .select({
+      id: cvDamageAssessments.id,
+      claimId: cvDamageAssessments.claimId,
+      imageUrl: cvDamageAssessments.imageUrl,
+      damageType: cvDamageAssessments.damageType,
+      confidenceScore: cvDamageAssessments.confidenceScore,
+      modelVersion: cvDamageAssessments.modelVersion,
+    })
+    .from(cvDamageAssessments)
+    .where(and(
+      lt(cvDamageAssessments.confidenceScore, String(ceiling)),
+      isNull(cvDamageAssessments.reviewedBy),
+    ))
+    .orderBy(cvDamageAssessments.confidenceScore)
+    .limit(limit);
+
+  const batch = {
+    confidenceCeiling: ceiling,
+    sampledAt: new Date().toISOString(),
+    samples: lowConfidence,
+  };
+  const ref = await persistReport("cv_active_learning", batch as unknown as Record<string, unknown>);
+  await auditLearningRun("LEARNING_CV_ACTIVE_BATCH", {
+    reportUri: ref.reportUri, sampled: lowConfidence.length, confidenceCeiling: ceiling,
+  });
+  return { reportUri: ref.reportUri, sampled: lowConfidence.length };
+}
+
+// ── Daily model drift check (design §4.2.6) ──────────────────────────────────
+export async function runModelDriftCheck(): Promise<{
+  modelsChecked: number;
+  psiAlerts: number;
+  decayAlerts: number;
+}> {
+  const d = await getDb();
+  if (!d) throw new Error("Database unavailable");
+  const results = await runDailyDriftCheck(d);
+  const psiAlerts = results.filter(r => r.psiAlertRaised).length;
+  const decayAlerts = results.filter(r => r.performanceDecayAlertRaised).length;
+  await auditLearningRun("LEARNING_DRIFT_CHECK", {
+    modelsChecked: results.length, psiAlerts, decayAlerts,
+    results: results.map(r => ({ id: r.modelRegistryId, psi: r.psi })),
+  });
+  return { modelsChecked: results.length, psiAlerts, decayAlerts };
 }

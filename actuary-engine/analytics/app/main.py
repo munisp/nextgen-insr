@@ -8,7 +8,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -476,6 +476,40 @@ def _adequacy_producer():
             self.events.append((topic, payload))
 
     return _BufferProducer()
+
+
+# ── W32 (2026-12-03): offline learning endpoints (J21/J22) ──────────────────
+class GlmRefitRequest(BaseModel):
+    product_line: str = "all"
+    version: str | None = None
+    min_policies: int = 100
+
+
+@app.post("/api/v1/actuarial/glm/refit")
+def glm_refit(req: GlmRefitRequest):
+    """Offline GLM frequency/severity refit. Registers a CANDIDATE artefact
+    only — never touches live rating factors (governance promotes)."""
+    from actuary_analytics.jobs.glm_refit import run_glm_refit
+
+    try:
+        return run_glm_refit(
+            product_line=req.product_line,
+            version=req.version,
+            min_policies=req.min_policies,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/actuarial/ibnr/refresh")
+def ibnr_refresh():
+    """Offline IBNR triangle refresh → chain-ladder LDFs + report artefact."""
+    from actuary_analytics.jobs.ibnr_refresh import run_ibnr_refresh
+
+    try:
+        return run_ibnr_refresh()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 if __name__ == "__main__":

@@ -275,3 +275,28 @@ export const uwAppetiteRules = pgTable(
 );
 export type UwAppetiteRuleRow = typeof uwAppetiteRules.$inferSelect;
 export type InsertUwAppetiteRuleRow = typeof uwAppetiteRules.$inferInsert;
+
+// ─── W32 (2026-12-03): claim_stp_decisions — persisted STP routing ──────────
+// One row per STP routing decision: the resolved tier config, fraud score and
+// claimed amount at decision time. Feeds the J24 STP analytics loop and the
+// gold_claim_outcomes training set. Paired with migration
+// drizzle/0125_w32_model_monitoring.sql.
+export const claimStpDecisions = pgTable(
+  "claim_stp_decisions",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    productId: integer("product_id"),
+    route: varchar("route", { length: 16 }).notNull(), // auto | staff_queue
+    tierConfigId: integer("tier_config_id"), // resolved claim_stp_tiers.id (null when none matched)
+    fraudScore: numeric("fraud_score"),
+    claimedAmount: numeric("claimed_amount").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    claimIdx: index("csd_claim_idx").on(t.claimId),
+    tierIdx: index("csd_tier_idx").on(t.tierConfigId, t.createdAt),
+  })
+);
+export type ClaimStpDecisionRow = typeof claimStpDecisions.$inferSelect;
+export type InsertClaimStpDecisionRow = typeof claimStpDecisions.$inferInsert;

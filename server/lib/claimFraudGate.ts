@@ -37,6 +37,31 @@ import {
   loadClaimRiskWeights,
   type ClaimRiskRawFeatures,
 } from "./claimRiskScorer";
+// W32 (2026-12-03): every gate evaluation is also logged as a bandit record
+// for the J23 offline threshold evaluator (best-effort — never blocks settlement).
+import { emitFraudDecisionLogged } from "./feedbackEvents";
+// W32 (2026-12-03, P2 #18): champion/challenger shadow scoring behind the
+// Unleash flag. Shadow semantics ONLY — the challenger signal is computed
+// and logged but NEVER alters the gate decision (fail-closed preserved).
+import { FeatureFlag, isEnabled } from "../../shared/feature-flags/featureFlags";
+import { getFraudRingSignals } from "./fraudGraph";
+
+/**
+ * Best-effort challenger shadow signal (FalkorDB ring score). Returns null on
+ * ANY failure or when the rollout flag is off — the gate decision never
+ * depends on this value.
+ */
+async function challengerShadowScore(claimId: number): Promise<number | null> {
+  try {
+    if (!isEnabled(FeatureFlag.FRAUD_MODEL_CHALLENGER_ENABLED, undefined, false)) {
+      return null;
+    }
+    const ring = await getFraudRingSignals("default", [`claim-${claimId}`]);
+    return Math.min(1, Math.max(0, ring.ringScore));
+  } catch {
+    return null;
+  }
+}
 
 type GateDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -151,10 +176,19 @@ export async function assessClaimForSettlement(
   // A claim a journey/ML check already flagged is never settled without a
   // human review — the flag is finally READ (was write-only before W5-B).
   if (claim.isFraudSuspected) {
+    const flagScore = claim.fraudScore != null ? Number(claim.fraudScore) : 1;
+    await emitFraudDecisionLogged(db, {
+      claimId: claim.id,
+      score: flagScore,
+      threshold: null,
+      decision: "blocked",
+      modelVersion: "flag",
+      features: { preExistingFraudFlag: true },
+    });
     return {
       decision: "blocked",
       reason: "pre_existing_fraud_flag: claims.isFraudSuspected is true",
-      score: claim.fraudScore != null ? Number(claim.fraudScore) : 1,
+      score: flagScore,
       riskBand: "high",
       threshold: null,
       modelType: "flag",
@@ -166,6 +200,13 @@ export async function assessClaimForSettlement(
   const threshold = await loadSettleFraudThreshold(db);
   const features = await extractSettlementFraudFeatures(db, claim);
   const result = computeClaimRiskScore(features, weights);
+  // W32: challenger shadow signal (null unless the rollout flag is on and the
+  // graph store answers) — logged, never acted on.
+  const shadow = await challengerShadowScore(claim.id);
+  const loggedFeatures: Record<string, unknown> = {
+    ...result.featureBreakdown,
+    ...(shadow != null ? { challengerShadowScore: shadow } : {}),
+  };
 
   // Real ledger write (migration 0098) — one row per gate evaluation.
   await db.insert(fraudAssessments).values({
@@ -178,6 +219,14 @@ export async function assessClaimForSettlement(
   });
 
   if (result.score >= threshold) {
+    await emitFraudDecisionLogged(db, {
+      claimId: claim.id,
+      score: result.score,
+      threshold,
+      decision: "blocked",
+      modelVersion: result.modelType,
+      features: loggedFeatures,
+    });
     return {
       decision: "blocked",
       reason: `heuristic-v1 score ${result.score.toFixed(4)} >= settle block threshold ${threshold}`,
@@ -187,6 +236,15 @@ export async function assessClaimForSettlement(
       modelType: result.modelType,
     };
   }
+
+  await emitFraudDecisionLogged(db, {
+    claimId: claim.id,
+    score: result.score,
+    threshold,
+    decision: "allowed",
+    modelVersion: result.modelType,
+    features: loggedFeatures,
+  });
 
   // Allowed: stamp the claim's (previously write-only) fraud score.
   await db

@@ -7186,6 +7186,10 @@ export const actModelTypeEnum = pgEnum("act_model_type", [
   "mortality",
   "capital",
   "fraud_link",
+  // W32 (2026-12-03): learning-layer candidate types (J26/J28/J27 artefacts).
+  "churn",
+  "cv_damage",
+  "llm_prompt",
 ]);
 
 export const actModelStatusEnum = pgEnum("act_model_status", [
@@ -7590,6 +7594,12 @@ export const actModelRegistry = pgTable(
     validationReportUri: varchar("validation_report_uri", { length: 512 }),
     reviewedBy: integer("reviewed_by"),
     reviewedAt: timestamp("reviewed_at"),
+    // W32 (2026-12-03): evaluation-harness output — backtest report URI,
+    // fairness audit URI, latest PSI score, champion/challenger shadow metrics.
+    evaluationReportUri: varchar("evaluation_report_uri", { length: 512 }),
+    fairnessAuditUri: varchar("fairness_audit_uri", { length: 512 }),
+    psiScore: numeric("psi_score"),
+    shadowMetrics: jsonb("shadow_metrics"),
     tenantId: integer("tenantId"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
@@ -8555,3 +8565,29 @@ export const lakehouseWorkflowRuns = pgTable(
 );
 export type LakehouseWorkflowRunsRow = typeof lakehouseWorkflowRuns.$inferSelect;
 export type InsertLakehouseWorkflowRunsRow = typeof lakehouseWorkflowRuns.$inferInsert;
+
+// ─── W32 (2026-12-03): llm_feedback — LLM quality loop ──────────────────────
+// Thumbs + outcome join for the J27 LLM quality-feedback workflow. Stores a
+// sha256 hash of the response text only (no PII). Paired with migration
+// drizzle/0125_w32_model_monitoring.sql.
+export const llmFeedback = pgTable(
+  "llm_feedback",
+  {
+    id: serial("id").primaryKey(),
+    sessionId: varchar("session_id", { length: 128 }).notNull(),
+    promptType: varchar("prompt_type", { length: 64 }).notNull(),
+    responseHash: varchar("response_hash", { length: 64 }).notNull(),
+    thumbs: integer("thumbs").notNull(), // 1 (up) | -1 (down)
+    outcomeFollowed: boolean("outcome_followed"),
+    userId: integer("user_id"),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    thumbsChk: check("llm_feedback_thumbs_chk", sql`${t.thumbs} IN (-1, 1)`),
+    sessionIdx: index("llm_feedback_session_idx").on(t.sessionId),
+    promptIdx: index("llm_feedback_prompt_idx").on(t.promptType, t.createdAt),
+  })
+);
+export type LlmFeedbackRow = typeof llmFeedback.$inferSelect;
+export type InsertLlmFeedbackRow = typeof llmFeedback.$inferInsert;

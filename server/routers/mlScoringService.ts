@@ -1,11 +1,12 @@
 import { TRPCError } from "@trpc/server";
-import { desc, eq, and, count, sql } from "drizzle-orm";
+import { desc, eq, and, count, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { auditLog, claims, fraudAssessments, policies } from "../../drizzle/schema";
+import { auditLog, claims, fraudAssessments, policies, actModelRegistry } from "../../drizzle/schema";
 import { mlScoreResults } from "../../drizzle/schema.additions";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { getFraudRingSignals } from "../lib/fraudGraph";
 import {
   computeClaimRiskScore,
   loadClaimRiskWeights,
@@ -350,6 +351,109 @@ export const mlScoringServiceRouter = router({
         message:
           "transaction_scoring_not_delivered: heuristic-v1 scores claims (scoreClaim); no real transaction-level feature source exists",
       });
+    }),
+
+  // ── W32 (2026-12-03, P1 #11): champion/challenger shadow scoring ─────────
+  // Runs the champion (heuristic-v1) and the registered challenger (latest
+  // candidate/validated fraud_link model — the FalkorDB ring signal) on the
+  // same claim, persists BOTH scores (shadow rows are flagged in the feature
+  // breakdown), and NEVER acts on the challenger. Fail-closed: no registered
+  // challenger → PRECONDITION_FAILED (there is nothing honest to compare).
+  shadowScoreClaim: protectedProcedure
+    .input(z.object({ claimId: z.number().int().positive() }))
+    .mutation(async ({ input, ctx }) => {
+      const database = await getDb();
+      if (!database) throw NO_DB();
+
+      // Champion: the production heuristic-v1 score (same path as scoreClaim).
+      const weights = await loadClaimRiskWeights(database);
+      const { features, claim } = await extractClaimFeatures(database, input.claimId);
+      const champion = computeClaimRiskScore(features, weights);
+
+      // Challenger: latest fraud_link model in candidate/validated status.
+      const [challengerModel] = await database
+        .select()
+        .from(actModelRegistry)
+        .where(and(
+          eq(actModelRegistry.modelType, "fraud_link"),
+          inArray(actModelRegistry.status, ["candidate", "validated"]),
+        ))
+        .orderBy(desc(actModelRegistry.id))
+        .limit(1);
+      if (!challengerModel) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "NO_CHALLENGER: no fraud_link model in candidate/validated status — " +
+            "register a challenger via actuaryAdmin before shadow scoring",
+        });
+      }
+
+      // Real challenger signal: FalkorDB fraud-ring score for this claim.
+      // Shadow semantics: computed, persisted, returned — never routed into
+      // any settlement/approval decision.
+      const ring = await getFraudRingSignals("default", [`claim-${input.claimId}`]);
+      const challengerScore = Math.min(1, Math.max(0, ring.ringScore));
+
+      const scoredBy = ctx.user?.email ?? ctx.user?.id?.toString() ?? null;
+      const [championRow] = await database.insert(mlScoreResults).values({
+        subjectType: "claim",
+        subjectId: input.claimId,
+        modelType: MODEL_TYPE,
+        score: champion.score.toFixed(5),
+        riskBand: champion.riskBand,
+        featureBreakdownJson: { ...champion.featureBreakdown, shadow: "champion" },
+        scoredBy,
+      }).returning();
+      const [challengerRow] = await database.insert(mlScoreResults).values({
+        subjectType: "claim",
+        subjectId: input.claimId,
+        modelType: `fraud_link:${challengerModel.version}`,
+        score: challengerScore.toFixed(5),
+        riskBand: challengerScore >= 0.7 ? "high" : challengerScore >= 0.4 ? "medium" : "low",
+        featureBreakdownJson: {
+          shadow: "challenger",
+          ringSignals: {
+            sharedDeviceCount: ring.sharedDeviceCount,
+            sharedAccountCount: ring.sharedAccountCount,
+            agentClaimDensity: ring.agentClaimDensity,
+            garageDensity: ring.garageDensity,
+          },
+        },
+        scoredBy,
+      }).returning();
+
+      // Shadow metrics land on the registry row for the J23 evaluation harness.
+      await database.update(actModelRegistry)
+        .set({
+          shadowMetrics: sql`COALESCE(${actModelRegistry.shadowMetrics}, '{}'::jsonb) || ${JSON.stringify({
+            lastShadowAt: new Date().toISOString(),
+            lastClaimId: input.claimId,
+            lastChampionScore: champion.score,
+            lastChallengerScore: challengerScore,
+          })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(eq(actModelRegistry.id, challengerModel.id));
+
+      return {
+        claimId: input.claimId,
+        policyId: claim.policyId,
+        champion: {
+          scoreId: championRow.id,
+          modelType: MODEL_TYPE,
+          score: champion.score,
+          riskBand: champion.riskBand,
+        },
+        challenger: {
+          scoreId: challengerRow.id,
+          modelType: `fraud_link:${challengerModel.version}`,
+          registryId: challengerModel.id,
+          score: challengerScore,
+          ringSignals: ring,
+        },
+        actedOn: "champion", // the challenger NEVER drives a decision (shadow mode)
+      };
     }),
 
   // Real persisted score history from ml_score_results (empty when no claim

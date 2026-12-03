@@ -17,6 +17,7 @@ from lakehouse.gold import (
     compute_loss_ratio_mart, compute_claims_kpi, compute_dashboard_metrics,
     sync_dashboard_metrics_to_postgres, update_freshness_metadata,
 )
+from lakehouse.gold_datasets import BUILDERS as GOLD_DATASET_BUILDERS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("lakehouse.runner")
@@ -31,6 +32,9 @@ JOBS: dict[str, str] = {
     "gold-dashboard": "KPI + loss-ratio → gold.lakehouse_gold_dashboard (Delta)",
     "sync-dashboard": "Gold Delta → Postgres lakehouse_gold_dashboard (W14 owns dashboard_metrics)",
     "freshness": "Update gold_freshness metadata",
+    # W32 (2026-12-03): model-ready gold training sets. Deliberately NOT part
+    # of "all" — these are offline learning jobs, run on their own schedule.
+    "gold-datasets": "Postgres → gold model-ready training sets (claim outcomes, pricing adequacy, fraud labeled, churn cohorts, UW rule hits)",
     "all": "Run bronze → silver → gold → sync → freshness",
 }
 
@@ -90,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.job in ("freshness", "all"):
             logger.info("Updating freshness metadata...")
             total_rows += update_freshness_metadata(config, store)
+        # W32 (2026-12-03): deliberately excluded from "all" — offline learning.
+        if args.job == "gold-datasets":
+            for name, builder in GOLD_DATASET_BUILDERS.items():
+                logger.info("Building gold dataset %s...", name)
+                total_rows += builder(config)
     except Exception as e:
         duration_ms = int((time.time() - start_time) * 1000)
         store.save(args.job, args.job.replace("-", "."), since, total_rows,
