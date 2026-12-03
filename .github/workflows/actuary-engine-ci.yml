@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # v1.100.0 (already pinned)
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master (pinned 2026-12-03) (already pinned)
         # Pinned to the same stable-branch HEAD commit services-ci.yml uses
         # (dtolnay, 2026-11-15); toolchain pinned explicitly to 1.100.0 so the
         # compiler version is deterministic (channel-rust-stable.toml,
@@ -68,7 +68,7 @@ jobs:
       # rebuilt — one rust toolchain in the pipeline, single source of truth
       # for the .so the Go tests link and load against.
       - name: Upload cdylib for the go job
-        uses: actions/upload-artifact@b4b15b8c7c6ac17ea4e36eefec4980c56222f5f7 # v4.4.0
+        uses: actions/upload-artifact@50769540e7f4bd5e21e526ee35c689e35e0d6874 # v4.4.0
         with:
           name: actuary-kernels-cdylib
           path: actuary-engine/kernels/target/release/libactuary_kernels.so
@@ -128,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - uses: actions/setup-python@0b93645e9fea7318e5dfcd5ab57f40c36dc7a92e # v5.3.0
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
         with:
           # 2026-11-28 (W34-E fix, PR #358 FAILURE 1): 3.12, not 3.11 —
           # aggregate==2.1.0 declares Requires-Python >=3.12, so the 3.11
