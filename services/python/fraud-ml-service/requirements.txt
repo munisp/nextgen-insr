@@ -6,7 +6,7 @@
 # CI runs Python 3.11 (services-ci.yml); 2.4.6 is the latest 3.11-compatible
 # release (PyPI requires_python verified 2026-11-26).
 fastapi==0.165.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 pydantic==2.14.4
 numpy==2.4.6
 scikit-learn==1.9.1
