@@ -1,5 +1,5 @@
 module github.com/insureportal/ledger-gateway
 
-go 1.22.0
+go 1.26
 
-require github.com/tigerbeetle/tigerbeetle-go v0.17.10
+require github.com/tigerbeetle/tigerbeetle-go v0.18.0
