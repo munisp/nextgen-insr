@@ -17,9 +17,10 @@ import { TRPCError } from "@trpc/server";
 import { eq, desc, and, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { riTreaties, riCessions } from "../../drizzle/schema";
+import { riTreaties, riCessions, riClaimCessions } from "../../drizzle/schema";
 import { adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
 
 // Exact-kobo helpers — integer math only, no floating-point money.
 function floorCeded(premiumKobo: number, pct: number): number {
@@ -332,5 +333,170 @@ export const reinsuranceRouter = router({
         totalRetainedKobo: Number(a?.totalRetained ?? 0),
         activeCessions: Number(a?.count ?? 0),
       };
+    }),
+
+  // ── W28: per-claim cession computation (claim settlement hook) ─────────────
+  computeClaimCession: adminProcedure
+    .input(
+      z.object({
+        claimId: z.number().int().positive(),
+        policyId: z.number().int().positive(),
+        claimAmountKobo: z.number().int().min(0),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const tenantId = assertTenant(ctx);
+      const db = await getDb();
+      if (!db) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      }
+
+      // Check if a cession already exists for this claim
+      const [existing] = await db
+        .select()
+        .from(riClaimCessions)
+        .where(
+          and(
+            eq(riClaimCessions.claimId, input.claimId),
+            eq(riClaimCessions.tenantId, tenantId)
+          )
+        )
+        .limit(1);
+      if (existing) {
+        throw new TRPCError({
+          code: "CONFLICT",
+          message: `Claim cession already exists for claim ${input.claimId}. (2026-12-03 W28)`,
+        });
+      }
+
+      // Load active treaties for this tenant
+      const treaties = await db
+        .select()
+        .from(riTreaties)
+        .where(
+          and(
+            eq(riTreaties.tenantId, tenantId),
+            eq(riTreaties.status, "active")
+          )
+        )
+        .orderBy(desc(riTreaties.createdAt));
+
+      // No treaty → no cession (not an error)
+      if (treaties.length === 0) {
+        return {
+          claimId: input.claimId,
+          treatyId: null,
+          cededKobo: 0,
+          retainedKobo: input.claimAmountKobo,
+          note: "No active treaty — full retention. (2026-12-03 W28)",
+        };
+      }
+
+      // Use first active quota-share treaty
+      const qsTreaty = treaties.find(t => t.treatyType === "quota_share");
+      if (!qsTreaty) {
+        return {
+          claimId: input.claimId,
+          treatyId: null,
+          cededKobo: 0,
+          retainedKobo: input.claimAmountKobo,
+          note: "No quota-share treaty available — full retention. (2026-12-03 W28)",
+        };
+      }
+
+      const pct = Number(qsTreaty.cessionPct);
+      let cededKobo = floorCeded(input.claimAmountKobo, pct);
+      if (qsTreaty.cessionLimitKobo != null && cededKobo > qsTreaty.cessionLimitKobo) {
+        cededKobo = Number(qsTreaty.cessionLimitKobo);
+      }
+      const retainedKobo = exactRetained(input.claimAmountKobo, cededKobo);
+
+      if (cededKobo + retainedKobo !== input.claimAmountKobo) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `Cession math invariant violated: ${cededKobo} + ${retainedKobo} ≠ ${input.claimAmountKobo}. (2026-12-03 W28)`,
+        });
+      }
+
+      // Persist with outbox in same transaction
+      const cession = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(riClaimCessions)
+          .values({
+            tenantId,
+            treatyId: qsTreaty.id,
+            claimId: input.claimId,
+            policyId: input.policyId,
+            claimAmountKobo: input.claimAmountKobo,
+            cededKobo,
+            retainedKobo,
+            calcTrace: {
+              treatyType: qsTreaty.treatyType,
+              cessionPct: pct,
+              cessionLimitKobo: qsTreaty.cessionLimitKobo,
+              floorCeded: true,
+              invariantCheck: cededKobo + retainedKobo === input.claimAmountKobo,
+            },
+            status: "active",
+            createdBy: ctx.user.id,
+          })
+          .returning();
+
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(row.id),
+          aggregateType: "reinsurance.claim_cession",
+          eventType: "reinsurance.claim_cession_created",
+          topic: "reinsurance.claim_cession",
+          payload: {
+            cessionId: row.id,
+            claimId: input.claimId,
+            policyId: input.policyId,
+            treatyId: qsTreaty.id,
+            cededKobo,
+            retainedKobo,
+            tenantId,
+          },
+        });
+
+        return row;
+      });
+
+      return {
+        cessionId: cession.id,
+        claimId: input.claimId,
+        treatyId: qsTreaty.id,
+        cededKobo,
+        retainedKobo,
+        calcTrace: cession.calcTrace,
+      };
+    }),
+
+  listClaimCessions: adminProcedure
+    .input(
+      z.object({
+        claimId: z.number().optional(),
+        policyId: z.number().optional(),
+        limit: z.number().int().min(1).max(100).default(20),
+        offset: z.number().int().min(0).default(0),
+      }).optional()
+    )
+    .query(async ({ input, ctx }) => {
+      const tenantId = assertTenant(ctx);
+      const db = await getDb();
+      if (!db) return { cessions: [], total: 0 };
+      const where = and(
+        eq(riClaimCessions.tenantId, tenantId),
+        input?.claimId ? eq(riClaimCessions.claimId, input.claimId) : undefined,
+        input?.policyId ? eq(riClaimCessions.policyId, input.policyId) : undefined
+      );
+      const rows = await db
+        .select()
+        .from(riClaimCessions)
+        .where(where)
+        .orderBy(desc(riClaimCessions.createdAt))
+        .limit(input?.limit ?? 20)
+        .offset(input?.offset ?? 0);
+      const [{ value }] = await db.select({ value: sql<number>`count(*)` }).from(riClaimCessions).where(eq(riClaimCessions.tenantId, tenantId));
+      return { cessions: rows, total: Number(value) };
     }),
 });

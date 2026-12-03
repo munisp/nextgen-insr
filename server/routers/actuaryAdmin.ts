@@ -57,11 +57,10 @@
  * which this router deliberately does NOT call (ip semantics preserved:
  * PG lifecycle here, Go activation there).
  */
-import { z } from "zod";
-import { router } from "../_core/trpc";
 import { TRPCError } from "@trpc/server";
 import { eq, and, asc, ne, sql } from "drizzle-orm";
-import { getDb } from "../db";
+import { z } from "zod";
+
 import {
   actProductLines,
   actRateVersions,
@@ -70,9 +69,16 @@ import {
   actCapitalRuns,
   actReferralRules,
   actExposureLimits,
+  actModelRegistry,
+  actModelLifecycleEvents,
+  rbcFactorVersions,
 } from "@schema";
-import { writeAuditLog } from "../lib/auditLogger";
+
+import { router } from "../_core/trpc";
+import { getDb } from "../db";
 import { actuaryAdminProcedure } from "./actuaryRoleGuard";
+import { writeAuditLog } from "../lib/auditLogger";
+import { enqueueOutboxEvent } from "../lib/outboxEmit";
 
 const productLineSchema = z.string().min(1).max(64);
 
@@ -823,5 +829,202 @@ export const actuaryAdminRouter = router({
         ? rows.filter(r => r.lineCode === input.productLine)
         : rows;
       return { rules: filtered, count: filtered.length };
+    }),
+
+  // ── W28: Model Governance — lifecycle transitions with guards + outbox ─────
+  transitionModelStatus: actuaryAdminProcedure("manage_models")
+    .input(
+      z.object({
+        modelId: z.number().int().positive(),
+        toStatus: z.enum(["candidate", "validated", "approved", "retired"]),
+        validationReportUri: z.string().url().optional(),
+        reviewerAttestation: z.string().min(1).optional(),
+        reason: z.string().optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const db = await requireRealDb();
+      const [model] = await db
+        .select()
+        .from(actModelRegistry)
+        .where(eq(actModelRegistry.id, input.modelId))
+        .limit(1);
+      if (!model) {
+        throw new TRPCError({ code: "NOT_FOUND", message: `Model ${input.modelId} not found.` });
+      }
+
+      const fromStatus = model.status;
+      const toStatus = input.toStatus;
+
+      // Guard: valid transitions only
+      // candidate → validated → approved → retired
+      // Skips are forbidden; retirement from candidate/validated is allowed.
+      const validTransitions: Record<string, string[]> = {
+        candidate: ["validated", "retired"],
+        validated: ["approved", "candidate", "retired"],
+        approved: ["retired"],
+        retired: [],
+      };
+      if (!validTransitions[fromStatus]?.includes(toStatus)) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `Illegal transition ${fromStatus} → ${toStatus}. Valid from ${fromStatus}: ${validTransitions[fromStatus]?.join(", ") ?? "none"}.`,
+        });
+      }
+
+      // Guard: approved → validated/approved requires validation report
+      if ((fromStatus === "validated" && toStatus === "approved") || (fromStatus === "candidate" && toStatus === "approved")) {
+        if (!input.validationReportUri) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "approved transition requires a validationReportUri.",
+          });
+        }
+        if (!input.reviewerAttestation) {
+          throw new TRPCError({
+            code: "PRECONDITION_FAILED",
+            message: "approved transition requires a reviewerAttestation.",
+          });
+        }
+      }
+
+      const updated = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(actModelRegistry)
+          .set({
+            status: toStatus,
+            validationReportUri: input.validationReportUri ?? model.validationReportUri,
+            reviewedBy: ctx.user!.id,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(actModelRegistry.id, input.modelId))
+          .returning();
+
+        await tx.insert(actModelLifecycleEvents).values({
+          modelRegistryId: input.modelId,
+          fromStatus,
+          toStatus,
+          transitionedBy: ctx.user!.id,
+          validationReportUri: input.validationReportUri ?? null,
+          reviewerAttestation: input.reviewerAttestation ?? null,
+          reason: input.reason ?? null,
+        });
+
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(input.modelId),
+          aggregateType: "actuarial.model_registry",
+          eventType: "actuarial.model_status_changed",
+          topic: "actuarial.model_status_changed",
+          payload: {
+            modelId: input.modelId,
+            fromStatus,
+            toStatus,
+            transitionedBy: ctx.user!.id,
+            validationReportUri: input.validationReportUri,
+            reason: input.reason,
+          },
+        });
+
+        return row;
+      });
+
+      await audit({
+        action: `actuary_model_${fromStatus}_to_${toStatus}`,
+        resourceId: String(input.modelId),
+        metadata: { fromStatus, toStatus, userId: ctx.user!.id, reason: input.reason },
+      });
+
+      return { id: updated.id, fromStatus, toStatus, transitioned: true };
+    }),
+
+  listModelLifecycleEvents: actuaryAdminProcedure("manage_models")
+    .input(z.object({ modelId: z.number().int().positive().optional() }).optional())
+    .query(async ({ input }) => {
+      const db = await requireRealDb();
+      const rows = await db
+        .select()
+        .from(actModelLifecycleEvents)
+        .where(
+          input?.modelId
+            ? eq(actModelLifecycleEvents.modelRegistryId, input.modelId)
+            : undefined
+        )
+        .orderBy(asc(actModelLifecycleEvents.createdAt))
+        .limit(500);
+      return { events: rows, count: rows.length };
+    }),
+
+  // ── W28: RBC Factor Version CRUD ───────────────────────────────────────────
+  upsertRbcFactorVersion: actuaryAdminProcedure("manage_assumptions")
+    .input(
+      z.object({
+        versionName: z.string().min(1).max(64),
+        effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        effectiveTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        underwritingFactor: z.number().min(0).max(1).default(0.30),
+        reservingFactor: z.number().min(0).max(1).default(0.25),
+        creditFactor: z.number().min(0).max(1).default(0.10),
+        marketFactor: z.number().min(0).max(1).default(0.05),
+        operationalFactor: z.number().min(0).max(1).default(0.03),
+        operationalFloorKobo: z.number().int().min(0).default(50_000_000),
+        status: z.enum(["draft", "active", "retired"]).optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      const db = await requireRealDb();
+      const [existing] = await db
+        .select()
+        .from(rbcFactorVersions)
+        .where(eq(rbcFactorVersions.versionName, input.versionName))
+        .limit(1);
+      if (existing) {
+        const [updated] = await db
+          .update(rbcFactorVersions)
+          .set({
+            effectiveFrom: input.effectiveFrom,
+            effectiveTo: input.effectiveTo ?? null,
+            underwritingFactor: String(input.underwritingFactor),
+            reservingFactor: String(input.reservingFactor),
+            creditFactor: String(input.creditFactor),
+            marketFactor: String(input.marketFactor),
+            operationalFactor: String(input.operationalFactor),
+            operationalFloorKobo: input.operationalFloorKobo,
+            status: input.status ?? existing.status,
+            updatedAt: new Date(),
+          })
+          .where(eq(rbcFactorVersions.id, existing.id))
+          .returning();
+        return { id: updated.id, created: false as const };
+      }
+      const [created] = await db
+        .insert(rbcFactorVersions)
+        .values({
+          versionName: input.versionName,
+          effectiveFrom: input.effectiveFrom,
+          effectiveTo: input.effectiveTo ?? null,
+          underwritingFactor: String(input.underwritingFactor),
+          reservingFactor: String(input.reservingFactor),
+          creditFactor: String(input.creditFactor),
+          marketFactor: String(input.marketFactor),
+          operationalFactor: String(input.operationalFactor),
+          operationalFloorKobo: input.operationalFloorKobo,
+          status: input.status ?? "draft",
+        })
+        .returning();
+      return { id: created.id, created: true as const };
+    }),
+
+  listRbcFactorVersions: actuaryAdminProcedure("manage_assumptions")
+    .input(z.object({ status: z.enum(["draft", "active", "retired"]).optional() }).optional())
+    .query(async ({ input }) => {
+      const db = await requireRealDb();
+      const rows = await db
+        .select()
+        .from(rbcFactorVersions)
+        .where(input?.status ? eq(rbcFactorVersions.status, input.status) : undefined)
+        .orderBy(asc(rbcFactorVersions.id))
+        .limit(500);
+      return { versions: rows, count: rows.length };
     }),
 });

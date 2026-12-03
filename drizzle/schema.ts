@@ -7585,6 +7585,10 @@ export const actModelRegistry = pgTable(
     trainedAt: timestamp("trainedAt"),
     status: actModelStatusEnum("status").default("candidate").notNull(),
     approvedBy: integer("approvedBy"),
+    // W28: model governance — validation report + reviewer attestation
+    validationReportUri: varchar("validationReportUri", { length: 512 }),
+    reviewedBy: integer("reviewedBy"),
+    reviewedAt: timestamp("reviewedAt"),
     tenantId: integer("tenantId"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
@@ -8266,3 +8270,148 @@ export const actIbnrRuns = pgTable(
 );
 export type ActIbnrRun = typeof actIbnrRuns.$inferSelect;
 export type InsertActIbnrRun = typeof actIbnrRuns.$inferInsert;
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 2026-12-03 W28: actuarial engine completion tables
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ── act_ifrs17_cohorts — per-cohort PAA measurement outputs ────────────────
+export const actIfrs17Cohorts = pgTable(
+  "act_ifrs17_cohorts",
+  {
+    id: serial("id").primaryKey(),
+    runId: integer("run_id")
+      .references(() => actIfrs17Runs.id)
+      .notNull(),
+    cohortKey: varchar("cohort_key", { length: 64 }).notNull(),
+    measurementModel: varchar("measurement_model", { length: 8 })
+      .notNull()
+      .default("PAA"),
+    writtenPremiumKobo: bigint("written_premium_kobo", { mode: "number" })
+      .notNull(),
+    coveragePeriodDays: integer("coverage_period_days").notNull(),
+    daysElapsed: integer("days_elapsed").notNull(),
+    unearnedPremiumReserveKobo: bigint("unearned_premium_reserve_kobo", {
+      mode: "number",
+    }).notNull(),
+    riskAdjustmentKobo: bigint("risk_adjustment_kobo", { mode: "number" })
+      .notNull()
+      .default(0),
+    lrcKobo: bigint("lrc_kobo", { mode: "number" }).notNull(),
+    licKobo: bigint("lic_kobo", { mode: "number" }).notNull(),
+    onerous: boolean("onerous").notNull().default(false),
+    lossComponentKobo: bigint("loss_component_kobo", { mode: "number" })
+      .notNull()
+      .default(0),
+    ibnrRunId: integer("ibnr_run_id").references(() => actIbnrRuns.id),
+    inputsHash: varchar("inputs_hash", { length: 64 }).notNull(),
+    codeVersion: varchar("code_version", { length: 64 }).notNull(),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    runKeyIdx: uniqueIndex("actifrs17cohort_run_key_idx").on(t.runId, t.cohortKey),
+    runIdx: index("actifrs17cohort_run_idx").on(t.runId),
+    tenantIdx: index("actifrs17cohort_tenant_idx").on(t.tenantId),
+  })
+);
+export type ActIfrs17Cohort = typeof actIfrs17Cohorts.$inferSelect;
+export type InsertActIfrs17Cohort = typeof actIfrs17Cohorts.$inferInsert;
+
+// ── rbc_factor_versions — versioned NAICOM-style RBC factors as DATA ───────
+export const rbcFactorVersions = pgTable(
+  "rbc_factor_versions",
+  {
+    id: serial("id").primaryKey(),
+    versionName: varchar("version_name", { length: 64 }).notNull().unique(),
+    effectiveFrom: date("effective_from").notNull(),
+    effectiveTo: date("effective_to"),
+    underwritingFactor: numeric("underwriting_factor", { precision: 8, scale: 4 })
+      .notNull()
+      .default("0.3000"),
+    reservingFactor: numeric("reserving_factor", { precision: 8, scale: 4 })
+      .notNull()
+      .default("0.2500"),
+    creditFactor: numeric("credit_factor", { precision: 8, scale: 4 })
+      .notNull()
+      .default("0.1000"),
+    marketFactor: numeric("market_factor", { precision: 8, scale: 4 })
+      .notNull()
+      .default("0.0500"),
+    operationalFactor: numeric("operational_factor", { precision: 8, scale: 4 })
+      .notNull()
+      .default("0.0300"),
+    operationalFloorKobo: bigint("operational_floor_kobo", { mode: "number" })
+      .notNull()
+      .default(50_000_000),
+    status: varchar("status", { length: 16 }).notNull().default("draft"),
+    approvedBy: integer("approved_by"),
+    approvedAt: timestamp("approved_at"),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    statusIdx: index("rbcfv_status_idx").on(t.status),
+    tenantIdx: index("rbcfv_tenant_idx").on(t.tenantId),
+  })
+);
+export type RbcFactorVersion = typeof rbcFactorVersions.$inferSelect;
+export type InsertRbcFactorVersion = typeof rbcFactorVersions.$inferInsert;
+
+// ── act_model_lifecycle_events — model transition audit ────────────────────
+export const actModelLifecycleEvents = pgTable(
+  "act_model_lifecycle_events",
+  {
+    id: serial("id").primaryKey(),
+    modelRegistryId: integer("model_registry_id")
+      .references(() => actModelRegistry.id)
+      .notNull(),
+    fromStatus: varchar("from_status", { length: 16 }).notNull(),
+    toStatus: varchar("to_status", { length: 16 }).notNull(),
+    transitionedBy: integer("transitioned_by").notNull(),
+    validationReportUri: varchar("validation_report_uri", { length: 512 }),
+    reviewerAttestation: text("reviewer_attestation"),
+    reason: text("reason"),
+    tenantId: integer("tenant_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  t => ({
+    modelIdx: index("actmle_model_idx").on(t.modelRegistryId),
+    tenantIdx: index("actmle_tenant_idx").on(t.tenantId),
+  })
+);
+export type ActModelLifecycleEvent = typeof actModelLifecycleEvents.$inferSelect;
+export type InsertActModelLifecycleEvent = typeof actModelLifecycleEvents.$inferInsert;
+
+// ── ri_claim_cessions — per-claim cession records ──────────────────────────
+export const riClaimCessions = pgTable(
+  "ri_claim_cessions",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id").notNull(),
+    treatyId: integer("treaty_id")
+      .references(() => riTreaties.id)
+      .notNull(),
+    claimId: integer("claim_id").notNull(),
+    policyId: integer("policy_id").notNull(),
+    claimAmountKobo: bigint("claim_amount_kobo", { mode: "number" }).notNull(),
+    cededKobo: bigint("ceded_kobo", { mode: "number" }).notNull(),
+    retainedKobo: bigint("retained_kobo", { mode: "number" }).notNull(),
+    calcTrace: jsonb("calc_trace").notNull().default({}),
+    status: varchar("status", { length: 16 }).notNull().default("active"),
+    createdBy: integer("created_by").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  t => ({
+    treatyIdx: index("ricc_treaty_idx").on(t.treatyId),
+    claimIdx: index("ricc_claim_idx").on(t.claimId),
+    policyIdx: index("ricc_policy_idx").on(t.policyId),
+    tenantIdx: index("ricc_tenant_idx").on(t.tenantId),
+  })
+);
+export type RiClaimCession = typeof riClaimCessions.$inferSelect;
+export type InsertRiClaimCession = typeof riClaimCessions.$inferInsert;
