@@ -37,15 +37,15 @@ describe("Security Hardening Middleware", () => {
     expect(detectSqlInjection("normal search term")).toBe(false);
   });
 
-  it("generates CSRF tokens of correct length", () => {
-    const token = generateCsrfToken();
+  it("generates CSRF tokens of correct length", async () => {
+    const token = await generateCsrfToken("session-1");
     expect(token.length).toBe(64);
     expect(/^[A-Za-z0-9]+$/.test(token)).toBe(true);
   });
 
-  it("generates unique CSRF tokens", () => {
-    const t1 = generateCsrfToken();
-    const t2 = generateCsrfToken();
+  it("generates unique CSRF tokens", async () => {
+    const t1 = await generateCsrfToken("session-1");
+    const t2 = await generateCsrfToken("session-2");
     expect(t1).not.toBe(t2);
   });
 
