@@ -18,8 +18,8 @@ default = []
 python = ["dep:pyo3", "dep:numpy"]
 
 [dependencies]
-pyo3 = { version = "0.23", optional = true, features = ["extension-module"] }
-numpy = { version = "0.23", optional = true }
+pyo3 = { version = "0.29", optional = true, features = ["extension-module"] }
+numpy = { version = "0.29", optional = true }
 
 [profile.release]
 opt-level = 3
