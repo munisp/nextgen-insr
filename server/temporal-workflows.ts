@@ -17,6 +17,7 @@ import {
 
 import * as journeyActivities from "./journey-activities";
 import type * as activities from "./temporal-activities";
+import type * as lakehouseActivities from "./temporal-activities-lakehouse";
 
 // ── Activity proxies ──────────────────────────────────────────────────────────
 const {
@@ -643,7 +644,7 @@ const {
   runSyncDashboardJob,
   runFreshnessJob,
   sendToLakehouseDLQ,
-} = proxyActivities<typeof import("./temporal-activities-lakehouse")>({
+} = proxyActivities<typeof lakehouseActivities>({
   startToCloseTimeout: "10 minutes",
   retry: {
     maximumAttempts: 3,

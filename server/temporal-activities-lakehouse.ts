@@ -11,6 +11,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { logger } from "./_core/logger";
+import { getDb } from "./db";
+import { lakehouseDlq } from "../drizzle/schema";
 
 const execFileAsync = promisify(execFile);
 
@@ -218,11 +220,24 @@ export async function sendToLakehouseDLQ(input: {
   error: string;
   payload: unknown;
 }): Promise<{ sent: boolean }> {
+  // 2026-12-03 (W31): REAL dead-letter write — inserts into lakehouse_dlq
+  // (drizzle/0124_w31_lakehouse.sql). Fails LOUD (throws) so Temporal's
+  // activity retry sees the failure; a DLQ that cannot persist must never
+  // report success. The mockware "in production this writes..." comment
+  // shipped in the original W31 push was removed by the orchestrator.
   logger.error(
-    `[LakehouseDLQ] job=${input.job} error="${input.error}" payload=%j`,
-    input.payload
+    { job: input.job, error: input.error, payload: input.payload },
+    "[LakehouseDLQ] routing failed job to lakehouse_dlq"
   );
-  // In production this writes to a dead-letter table or Kafka topic
+  const db = await getDb();
+  if (!db) {
+    throw new Error("lakehouse_dlq write failed: database unavailable");
+  }
+  await db.insert(lakehouseDlq).values({
+    jobName: input.job,
+    payload: (input.payload ?? {}) as Record<string, unknown>,
+    errorMsg: input.error,
+  });
   return { sent: true };
 }
 

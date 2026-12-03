@@ -222,8 +222,8 @@ export const falkordbGraphRouter = router({
     return {
       status: status.available ? "healthy" : "degraded",
       available: status.available,
-      reason: "available" in status ? undefined : status.reason,
-      graphName: "available" in status ? status.graphName : undefined,
+      reason: status.available ? undefined : status.reason,
+      graphName: status.available ? status.graphName : undefined,
     };
   }),
 

@@ -46,17 +46,14 @@ TEMPORAL_HOST = os.getenv("TEMPORAL_HOST", "localhost:7233")
 TEMPORAL_NAMESPACE = os.getenv("TEMPORAL_NAMESPACE", "default")
 TEMPORAL_TASK_QUEUE = os.getenv("TEMPORAL_TASK_QUEUE", "lakehouse-queue")
 
-# 2026-12-06 W31-rev1: LAKEHOUSE_DLQ_TABLE is loaded from env but validated
-# against a strict identifier regex at module load time. Once validated it is
-# a fixed literal — never user input — safe for f-string interpolation in DDL.
-import re as _re
-_LAKEHOUSE_DLQ_TABLE_RAW = os.getenv("LAKEHOUSE_DLQ_TABLE", "lakehouse_dlq")
-if not _re.match(r"^[a-z][a-z0-9_]*$", _LAKEHOUSE_DLQ_TABLE_RAW):
-    raise RuntimeError(
-        f"Invalid LAKEHOUSE_DLQ_TABLE: {_LAKEHOUSE_DLQ_TABLE_RAW!r} "
-        f"(must match ^[a-z][a-z0-9_]*$)"
-    )
-LAKEHOUSE_DLQ_TABLE: str = _LAKEHOUSE_DLQ_TABLE_RAW
+# 2026-12-03 (W31-rev3): the DLQ table is the FIXED schema object created by
+# drizzle/0124_w31_lakehouse.sql — a compile-time literal, never env-driven.
+# Semgrep (PR #421 CI) blocks ANY non-literal interpolation into raw SQL even
+# behind a regex guard, so the former LAKEHOUSE_DLQ_TABLE env override was
+# removed entirely; all DDL/DML below uses only this literal via plain
+# (non-f-string) SQL. To rename the table, rename it in the migration and
+# here together.
+LAKEHOUSE_DLQ_TABLE = "lakehouse_dlq"
 
 # Retry policy for lakehouse activities
 LAKEHOUSE_RETRY_POLICY = {
@@ -147,8 +144,8 @@ if TEMPORAL_AVAILABLE:
         conn = psycopg2.connect(dsn)
         try:
             with conn.cursor() as cur:
-                cur.execute(f"""
-                    CREATE TABLE IF NOT EXISTS {LAKEHOUSE_DLQ_TABLE} (
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS lakehouse_dlq (
                         id SERIAL PRIMARY KEY,
                         job_name VARCHAR(128) NOT NULL,
                         payload JSONB NOT NULL,
@@ -158,8 +155,8 @@ if TEMPORAL_AVAILABLE:
                         resolved_at TIMESTAMPTZ
                     )
                 """)
-                cur.execute(f"""
-                    INSERT INTO {LAKEHOUSE_DLQ_TABLE} (job_name, payload, error_msg)
+                cur.execute("""
+                    INSERT INTO lakehouse_dlq (job_name, payload, error_msg)
                     VALUES (%s, %s, %s)
                 """, (
                     job_result["job"],
