@@ -133,8 +133,9 @@ beforeAll(async () => {
     )`);
 
   // W28: act_model_registry (extended)
-  // NOTE: drizzle queries quoted column names as defined in schema.ts.
-  // Existing columns use camelCase; new W28 columns also use camelCase.
+  // NOTE: drizzle-orm quotes column names as defined in schema.ts.
+  // Existing columns use camelCase (quoted by drizzle); new W28 columns
+  // use snake_case per verifier R1 fix (unquoted in DDL → lowercase in PG).
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS act_model_registry (
       id serial PRIMARY KEY,
@@ -145,9 +146,9 @@ beforeAll(async () => {
       "trainedAt" timestamp,
       status varchar(16) NOT NULL DEFAULT 'candidate',
       "approvedBy" integer,
-      "validationReportUri" varchar(512),
-      "reviewedBy" integer,
-      "reviewedAt" timestamp,
+      validation_report_uri varchar(512),
+      reviewed_by integer,
+      reviewed_at timestamp,
       "tenantId" integer,
       "createdAt" timestamp DEFAULT now() NOT NULL,
       "updatedAt" timestamp DEFAULT now() NOT NULL

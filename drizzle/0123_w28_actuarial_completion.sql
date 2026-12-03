@@ -108,7 +108,21 @@ CREATE INDEX IF NOT EXISTS ricc_policy_idx ON ri_claim_cessions (policy_id);
 CREATE INDEX IF NOT EXISTS ricc_tenant_idx ON ri_claim_cessions (tenant_id);
 
 -- ═══════════════════════════════════════════════════════════════════════════
--- 5. Extend act_model_registry for governance (W28)
+-- 5. Extend act_model_status enum with "validated" (W28 lifecycle transition)
+-- ═══════════════════════════════════════════════════════════════════════════
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_enum
+    WHERE enumlabel = 'validated'
+      AND enumtypid = (SELECT oid FROM pg_type WHERE typname = 'act_model_status')
+  ) THEN
+    ALTER TYPE act_model_status ADD VALUE IF NOT EXISTS 'validated';
+  END IF;
+END $$;
+
+-- ═══════════════════════════════════════════════════════════════════════════
+-- 6. Extend act_model_registry for governance (W28)
 -- ═══════════════════════════════════════════════════════════════════════════
 DO $$
 BEGIN

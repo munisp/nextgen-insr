@@ -971,47 +971,98 @@ export const actuaryAdminRouter = router({
         status: z.enum(["draft", "active", "retired"]).optional(),
       })
     )
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const db = await requireRealDb();
       const [existing] = await db
         .select()
         .from(rbcFactorVersions)
         .where(eq(rbcFactorVersions.versionName, input.versionName))
         .limit(1);
+
+      const effFrom = new Date(input.effectiveFrom);
+      const effTo = input.effectiveTo ? new Date(input.effectiveTo) : null;
+
       if (existing) {
-        const [updated] = await db
-          .update(rbcFactorVersions)
-          .set({
-            effectiveFrom: input.effectiveFrom,
-            effectiveTo: input.effectiveTo ?? null,
+        const updated = await db.transaction(async (tx) => {
+          const [row] = await tx
+            .update(rbcFactorVersions)
+            .set({
+              effectiveFrom: effFrom,
+              effectiveTo: effTo,
+              underwritingFactor: String(input.underwritingFactor),
+              reservingFactor: String(input.reservingFactor),
+              creditFactor: String(input.creditFactor),
+              marketFactor: String(input.marketFactor),
+              operationalFactor: String(input.operationalFactor),
+              operationalFloorKobo: input.operationalFloorKobo,
+              status: input.status ?? existing.status,
+              updatedAt: new Date(),
+            })
+            .where(eq(rbcFactorVersions.id, existing.id))
+            .returning();
+
+          await enqueueOutboxEvent(tx, {
+            aggregateId: String(row.id),
+            aggregateType: "actuarial.rbc_factor_version",
+            eventType: "actuarial.rbc_factor_version_updated",
+            topic: "actuarial.rbc_factor_version",
+            payload: {
+              versionId: row.id,
+              versionName: input.versionName,
+              status: input.status ?? existing.status,
+            },
+          });
+
+          return row;
+        });
+
+        await audit({
+          action: "actuary_rbc_factor_version_updated",
+          resourceId: String(updated.id),
+          metadata: { versionName: input.versionName, userId: ctx.user!.id },
+        });
+
+        return { id: updated.id, created: false as const };
+      }
+
+      const created = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(rbcFactorVersions)
+          .values({
+            versionName: input.versionName,
+            effectiveFrom: effFrom,
+            effectiveTo: effTo,
             underwritingFactor: String(input.underwritingFactor),
             reservingFactor: String(input.reservingFactor),
             creditFactor: String(input.creditFactor),
             marketFactor: String(input.marketFactor),
             operationalFactor: String(input.operationalFactor),
             operationalFloorKobo: input.operationalFloorKobo,
-            status: input.status ?? existing.status,
-            updatedAt: new Date(),
+            status: input.status ?? "draft",
           })
-          .where(eq(rbcFactorVersions.id, existing.id))
           .returning();
-        return { id: updated.id, created: false as const };
-      }
-      const [created] = await db
-        .insert(rbcFactorVersions)
-        .values({
-          versionName: input.versionName,
-          effectiveFrom: input.effectiveFrom,
-          effectiveTo: input.effectiveTo ?? null,
-          underwritingFactor: String(input.underwritingFactor),
-          reservingFactor: String(input.reservingFactor),
-          creditFactor: String(input.creditFactor),
-          marketFactor: String(input.marketFactor),
-          operationalFactor: String(input.operationalFactor),
-          operationalFloorKobo: input.operationalFloorKobo,
-          status: input.status ?? "draft",
-        })
-        .returning();
+
+        await enqueueOutboxEvent(tx, {
+          aggregateId: String(row.id),
+          aggregateType: "actuarial.rbc_factor_version",
+          eventType: "actuarial.rbc_factor_version_created",
+          topic: "actuarial.rbc_factor_version",
+          payload: {
+            versionId: row.id,
+            versionName: input.versionName,
+            status: input.status ?? "draft",
+          },
+        });
+
+        return row;
+      });
+
+      await audit({
+        action: "actuary_rbc_factor_version_created",
+        resourceId: String(created.id),
+        metadata: { versionName: input.versionName, userId: ctx.user!.id },
+      });
+
       return { id: created.id, created: true as const };
     }),
 

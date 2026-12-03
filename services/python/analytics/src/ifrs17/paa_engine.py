@@ -4,6 +4,11 @@ Honesty contract: every output is derived from real DB data.
 Empty book → INSUFFICIENT_DATA, never fabricated numbers.
 Deterministic given snapshot (12-month reproducibility).
 
+MONEY MATH: analytical computations use float internally (UPR, LRC, LIC,
+risk adjustment). The TS persistence layer (server/routers/ifrs17.ts)
+converts every monetary output to kobo-exact integers via Math.round(val * 100)
+at the persistence boundary. Never persist float money.
+
 2026-12-03 W28: replaces placeholder logic in ifrs17-engine.
 """
 

@@ -5,6 +5,10 @@ versioned, not hardcoded constants.
 
 RBC ratio = available_capital / required_capital
 
+MONEY MATH: analytical computations use float internally (charges, ratios).
+Any persisted monetary values must be converted to kobo-exact integers
+(Math.round(val * 100)) at the persistence boundary. Never persist float money.
+
 2026-12-03 W28: real capital engine.
 """
 

@@ -41,7 +41,7 @@ def _model_approved_for_line(product_line: str) -> bool:
                 text("""
                     SELECT 1 FROM act_model_registry mr
                     JOIN act_product_lines pl ON pl.code = :product_line
-                    WHERE mr.model_type IN ('freq_glm_poisson', 'sev_glm_gamma')
+                    WHERE mr.model_type IN ('freq_glm', 'sev_glm')
                       AND mr.status = 'approved'
                     LIMIT 1
                 """),

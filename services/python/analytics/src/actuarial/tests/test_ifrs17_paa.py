@@ -81,7 +81,10 @@ class TestCohortKeyValidation:
     def test_insufficient_data_empty_book(self):
         """Empty book should return INSUFFICIENT_DATA, never fabricated numbers."""
         engine = Ifrs17PaaEngine(db_url="postgresql://dummy")
-        # With a dummy DB URL, get_cohort_policies will fail on connect,
-        # but we test the intent via the method signature and the honesty contract.
-        # In a real test with PGlite, this would return INSUFFICIENT_DATA.
-        pass
+        # Mock get_cohort_policies to return empty DataFrame → INSUFFICIENT_DATA
+        import pandas as pd
+        original = engine.get_cohort_policies
+        engine.get_cohort_policies = lambda *args, **kwargs: pd.DataFrame()
+        result = engine.measure_cohort("motor:2026", "2026-12-31", 0.75, None)
+        engine.get_cohort_policies = original
+        assert result["status"] == "INSUFFICIENT_DATA"

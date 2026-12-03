@@ -7190,6 +7190,7 @@ export const actModelTypeEnum = pgEnum("act_model_type", [
 
 export const actModelStatusEnum = pgEnum("act_model_status", [
   "candidate",
+  "validated",
   "approved",
   "retired",
 ]);
@@ -7586,9 +7587,9 @@ export const actModelRegistry = pgTable(
     status: actModelStatusEnum("status").default("candidate").notNull(),
     approvedBy: integer("approvedBy"),
     // W28: model governance — validation report + reviewer attestation
-    validationReportUri: varchar("validationReportUri", { length: 512 }),
-    reviewedBy: integer("reviewedBy"),
-    reviewedAt: timestamp("reviewedAt"),
+    validationReportUri: varchar("validation_report_uri", { length: 512 }),
+    reviewedBy: integer("reviewed_by"),
+    reviewedAt: timestamp("reviewed_at"),
     tenantId: integer("tenantId"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
@@ -8315,6 +8316,10 @@ export const actIfrs17Cohorts = pgTable(
     runKeyIdx: uniqueIndex("actifrs17cohort_run_key_idx").on(t.runId, t.cohortKey),
     runIdx: index("actifrs17cohort_run_idx").on(t.runId),
     tenantIdx: index("actifrs17cohort_tenant_idx").on(t.tenantId),
+    // W28: mirror migration 0123 CHECK constraints
+    writtenPremiumCheck: check("actifrs17cohort_wp_nonneg", sql`${t.writtenPremiumKobo} >= 0`),
+    coveragePeriodCheck: check("actifrs17cohort_cp_pos", sql`${t.coveragePeriodDays} > 0`),
+    daysElapsedCheck: check("actifrs17cohort_de_nonneg", sql`${t.daysElapsed} >= 0`),
   })
 );
 export type ActIfrs17Cohort = typeof actIfrs17Cohorts.$inferSelect;
@@ -8356,6 +8361,8 @@ export const rbcFactorVersions = pgTable(
   t => ({
     statusIdx: index("rbcfv_status_idx").on(t.status),
     tenantIdx: index("rbcfv_tenant_idx").on(t.tenantId),
+    // W28: mirror migration 0123 CHECK constraint
+    statusCheck: check("rbcfv_status_enum", sql`${t.status} IN ('draft','active','retired')`),
   })
 );
 export type RbcFactorVersion = typeof rbcFactorVersions.$inferSelect;
@@ -8411,6 +8418,11 @@ export const riClaimCessions = pgTable(
     claimIdx: index("ricc_claim_idx").on(t.claimId),
     policyIdx: index("ricc_policy_idx").on(t.policyId),
     tenantIdx: index("ricc_tenant_idx").on(t.tenantId),
+    // W28: mirror migration 0123 CHECK constraints
+    claimAmountNonneg: check("ricc_claim_nonneg", sql`${t.claimAmountKobo} >= 0`),
+    cededNonneg: check("ricc_ceded_nonneg", sql`${t.cededKobo} >= 0`),
+    retainedNonneg: check("ricc_retained_nonneg", sql`${t.retainedKobo} >= 0`),
+    exactKobo: check("ricc_exact_kobo", sql`${t.cededKobo} + ${t.retainedKobo} = ${t.claimAmountKobo}`),
   })
 );
 export type RiClaimCession = typeof riClaimCessions.$inferSelect;

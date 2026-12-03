@@ -325,6 +325,9 @@ export const ifrs17Router = router({
         const cohorts = Array.isArray(result.cohorts) ? result.cohorts : [];
         for (const c of cohorts as Array<Record<string, unknown>>) {
           if (c.status !== "completed") continue;
+          // 2026-12-03 W28: kobo-exact persistence boundary — analytical engine
+          // returns float naira; we convert to integer kobo via Math.round(val * 100)
+          // before inserting into the bigint kobo column. Never persist float money.
           await tx.insert(actIfrs17Cohorts).values({
             runId: run.id,
             cohortKey: String(c.cohort_key),
