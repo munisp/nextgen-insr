@@ -2,13 +2,13 @@
 # info.version, verified 2026-11-26). CI installs this file and the runtime
 # Dockerfile installs the same file - floating >= ranges made both build
 # from whatever PyPI served that day (unpinned supply-chain input).
-# numpy==2.4.6 (not latest 2.5.5): numpy>=2.5 requires Python >=3.12 while
+# numpy==2.5.5 (not latest 2.5.5): numpy>=2.5 requires Python >=3.12 while
 # CI runs Python 3.11 (services-ci.yml); 2.4.6 is the latest 3.11-compatible
 # release (PyPI requires_python verified 2026-11-26).
 fastapi==0.165.0
 uvicorn==0.54.0
 pydantic==2.14.4
-numpy==2.4.6
+numpy==2.5.5
 opencv-python-headless==5.1.0.95
 mediapipe==1.2.3
 redis==8.2.0
