@@ -25,11 +25,11 @@ def get_db():
             _pg_conn.autocommit = True
         return _pg_conn
     except Exception as e:
-        return None
+        # 2026-12-06 W31-rev1: fail-loud on DB connection failure
+        raise HTTPException(status_code=503, detail=f"database_unavailable: {e}")
 
 def db_query(sql, params=None):
     conn = get_db()
-    if not conn: return []
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(sql, params)
@@ -38,7 +38,8 @@ def db_query(sql, params=None):
     except Exception as e:
         try: conn.rollback()
         except: pass
-        return []
+        # 2026-12-06 W31-rev1: propagate query errors so callers see degradation
+        raise HTTPException(status_code=500, detail=f"query_failed: {e}")
 from fastapi.middleware.cors import CORSMiddleware
 from datetime import datetime, timedelta
 import logging
@@ -100,7 +101,9 @@ _os_logger = OpenSearchLogger(_opensearch_url, "lakehouse-analytics")
 # Permify authorization client
 _permify_addr = os.environ.get("PERMIFY_ADDR", "")
 async def check_permission(entity_type: str, entity_id: str, permission: str, user_id: str, tenant_id: str = "default") -> bool:
-    """Check permission against Permify ReBAC."""
+    """Check permission against Permify ReBAC.
+    2026-12-06 W31-rev1: FAIL-CLOSED — any exception or non-allowed response DENIES.
+    """
     if not _permify_addr:
         return True  # Permissive when Permify is not configured
     try:
@@ -117,7 +120,8 @@ async def check_permission(entity_type: str, entity_id: str, permission: str, us
             data = resp.json()
             return data.get("can") == "RESULT_ALLOWED"
     except Exception:
-        return True  # Fail open
+        # 2026-12-06 W31-rev1: FAIL-CLOSED — deny on any error
+        return False
 
 # Keycloak JWT authentication middleware
 from fastapi import Request, HTTPException

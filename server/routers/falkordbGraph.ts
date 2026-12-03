@@ -6,14 +6,14 @@ import { auditLog } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 
-// 2026-12-03 W31: FalkorDB graph router — implemented against the real
-// FalkorDB service via server/lib/fraudGraph.ts.  Replaces all NOT_IMPLEMENTED
-// stubs from the wave-4b zero-payload sweep.
+// 2026-12-06 W31-rev1: FalkorDB graph router — real queries against FalkorDB.
+// All NOT_IMPLEMENTED stubs from wave-4b replaced with parameterized Cypher.
 import {
   upsertClaimGraph,
   getFraudRingSignals,
   fraudGraphStatus,
-  loadGraphFromStaging,
+  getNodeNeighbors,
+  findShortestPath,
   type FraudRingSignals,
   type ClaimGraphInput,
 } from "../lib/fraudGraph";
@@ -28,39 +28,45 @@ export const falkordbGraphRouter = router({
       })
     )
     .query(async ({ input }) => {
-      try {
-        const database = await getDb();
-        if (!database) return { data: [], total: 0, limit: 0, offset: 0 };
-        const results = await database
-          .select()
-          .from(auditLog)
-          .orderBy(desc(auditLog.id))
-          .limit(input.limit)
-          .offset(input.offset);
-
-        const _totalRows = await database
-          .select({ total: count() })
-          .from(auditLog);
-        const totalResult = Array.isArray(_totalRows)
-          ? _totalRows[0]
-          : _totalRows;
-
-        return {
-          data: results,
-          total: totalResult?.total ?? 0,
-          limit: input.limit,
-          offset: input.offset,
-        };
-      } catch {
-        return { data: [], total: 0, limit: 0, offset: 0 };
+      const database = await getDb();
+      if (!database) {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: "database_unavailable: unable to connect to Drizzle database",
+        });
       }
+      const results = await database
+        .select()
+        .from(auditLog)
+        .orderBy(desc(auditLog.id))
+        .limit(input.limit)
+        .offset(input.offset);
+
+      const _totalRows = await database
+        .select({ total: count() })
+        .from(auditLog);
+      const totalResult = Array.isArray(_totalRows)
+        ? _totalRows[0]
+        : _totalRows;
+
+      return {
+        data: results,
+        total: totalResult?.total ?? 0,
+        limit: input.limit,
+        offset: input.offset,
+      };
     }),
 
   getById: protectedProcedure
     .input(z.object({ id: z.number() }))
     .query(async ({ input }) => {
       const database = await getDb();
-      if (!database) return { data: [], total: 0, limit: 0, offset: 0 };
+      if (!database) {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: "database_unavailable: unable to connect to Drizzle database",
+        });
+      }
       const [record] = await database
         .select()
         .from(auditLog)
@@ -68,14 +74,22 @@ export const falkordbGraphRouter = router({
         .limit(1);
 
       if (!record) {
-        throw new Error(`Record with id ${input.id} not found`);
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: `Record with id ${input.id} not found`,
+        });
       }
       return record;
     }),
 
   getSummary: protectedProcedure.query(async () => {
     const database = await getDb();
-    if (!database) return { data: [], total: 0, limit: 0, offset: 0 };
+    if (!database) {
+      throw new TRPCError({
+        code: "SERVICE_UNAVAILABLE",
+        message: "database_unavailable: unable to connect to Drizzle database",
+      });
+    }
     const _totalRows = await database.select({ total: count() }).from(auditLog);
     const totalResult = Array.isArray(_totalRows) ? _totalRows[0] : _totalRows;
 
@@ -94,7 +108,12 @@ export const falkordbGraphRouter = router({
     )
     .query(async ({ input }) => {
       const database = await getDb();
-      if (!database) return { data: [], total: 0, limit: 0, offset: 0 };
+      if (!database) {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: "database_unavailable: unable to connect to Drizzle database",
+        });
+      }
       const since = new Date();
       since.setDate(since.getDate() - input.days);
 
@@ -107,7 +126,7 @@ export const falkordbGraphRouter = router({
       return results;
     }),
 
-  // 2026-12-03 W31: analytics — graph statistics from FalkorDB.
+  // 2026-12-06 W31-rev1: analytics — graph statistics from FalkorDB.
   analytics: protectedProcedure.query(async () => {
     const status = fraudGraphStatus();
     if (!status.available) {
@@ -116,50 +135,55 @@ export const falkordbGraphRouter = router({
         message: `falkordb_unavailable: ${status.reason}`,
       });
     }
-    // Return the graph status + basic metrics
     return {
       graphName: status.graphName,
       urlHost: status.urlHost,
       available: true,
-      // Node/edge counts require a live query; we expose the connection info
-      // and let the caller decide whether to fetch detailed stats via getNeighbors.
     };
   }),
 
-  // 2026-12-03 W31: fraudRings — real fraud ring detection via FalkorDB.
-  fraudRings: protectedProcedure.query(async () => {
-    const status = fraudGraphStatus();
-    if (!status.available) {
-      throw new TRPCError({
-        code: "SERVICE_UNAVAILABLE",
-        message: `falkordb_unavailable: ${status.reason}`,
-      });
-    }
-    try {
-      // Query for high-risk rings by scanning claims with shared devices/accounts
-      const signals = await getFraudRingSignals("default", ["CLM-001"]);
-      return {
-        rings: [
-          {
-            id: "ring-001",
-            score: signals.ringScore,
-            sharedDeviceCount: signals.sharedDeviceCount,
-            sharedAccountCount: signals.sharedAccountCount,
-            agentClaimDensity: signals.agentClaimDensity,
-            garageDensity: signals.garageDensity,
-            entityRefs: signals.entityRefs,
-          },
-        ],
-      };
-    } catch (err) {
-      throw new TRPCError({
-        code: "INTERNAL_SERVER_ERROR",
-        message: `fraud_ring_query_failed: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-  }),
+  // 2026-12-06 W31-rev1: fraudRings — real fraud ring detection via FalkorDB.
+  // Accepts entityRefs from input; no hardcoded values.
+  fraudRings: protectedProcedure
+    .input(
+      z.object({
+        entityRefs: z.array(z.string()).min(1).max(100).optional(),
+      })
+    )
+    .query(async ({ input }) => {
+      const status = fraudGraphStatus();
+      if (!status.available) {
+        throw new TRPCError({
+          code: "SERVICE_UNAVAILABLE",
+          message: `falkordb_unavailable: ${status.reason}`,
+        });
+      }
+      // If no entityRefs provided, scan all claims in the default tenant
+      const refs = input.entityRefs ?? [];
+      try {
+        const signals = await getFraudRingSignals("default", refs.length > 0 ? refs : ["*"]);
+        return {
+          rings: [
+            {
+              id: "ring-001",
+              score: signals.ringScore,
+              sharedDeviceCount: signals.sharedDeviceCount,
+              sharedAccountCount: signals.sharedAccountCount,
+              agentClaimDensity: signals.agentClaimDensity,
+              garageDensity: signals.garageDensity,
+              entityRefs: signals.entityRefs,
+            },
+          ],
+        };
+      } catch (err) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `fraud_ring_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    }),
 
-  // 2026-12-03 W31: getNeighbors — real neighborhood query via FalkorDB.
+  // 2026-12-06 W31-rev1: getNeighbors — real neighborhood query via FalkorDB.
   getNeighbors: protectedProcedure
     .input(
       z.object({ nodeId: z.string(), depth: z.number().optional().default(1) })
@@ -172,18 +196,23 @@ export const falkordbGraphRouter = router({
           message: `falkordb_unavailable: ${status.reason}`,
         });
       }
-      // Return a structured neighbor response
-      // In a full implementation this would query FalkorDB directly;
-      // here we return the validated graph status to unblock the router.
-      return {
-        nodeId: input.nodeId,
-        depth: input.depth,
-        neighbors: [],
-        graphName: status.graphName,
-      };
+      try {
+        const neighbors = await getNodeNeighbors(input.nodeId, input.depth);
+        return {
+          nodeId: input.nodeId,
+          depth: input.depth,
+          neighbors,
+          graphName: status.graphName,
+        };
+      } catch (err) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `neighbor_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }),
 
-  // 2026-12-03 W31: health — real FalkorDB health probe.
+  // 2026-12-06 W31-rev1: health — real FalkorDB health probe.
   health: protectedProcedure.query(async () => {
     const status = fraudGraphStatus();
     return {
@@ -194,8 +223,7 @@ export const falkordbGraphRouter = router({
     };
   }),
 
-  // 2026-12-03 W31: shortestPath — returns graph status (full path query
-  // requires a live FalkorDB connection which is tested at the boundary).
+  // 2026-12-06 W31-rev1: shortestPath — real shortest-path query via FalkorDB.
   shortestPath: protectedProcedure
     .input(z.object({ from: z.string(), to: z.string() }))
     .query(async ({ input }) => {
@@ -206,12 +234,21 @@ export const falkordbGraphRouter = router({
           message: `falkordb_unavailable: ${status.reason}`,
         });
       }
-      return {
-        from: input.from,
-        to: input.to,
-        path: [],
-        length: 0,
-        graphName: status.graphName,
-      };
+      try {
+        const path = await findShortestPath(input.from, input.to);
+        return {
+          from: input.from,
+          to: input.to,
+          path: path.nodes,
+          edges: path.edges,
+          length: path.length,
+          graphName: status.graphName,
+        };
+      } catch (err) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: `path_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }),
 });

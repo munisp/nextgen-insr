@@ -45,7 +45,18 @@ except ImportError:
 TEMPORAL_HOST = os.getenv("TEMPORAL_HOST", "localhost:7233")
 TEMPORAL_NAMESPACE = os.getenv("TEMPORAL_NAMESPACE", "default")
 TEMPORAL_TASK_QUEUE = os.getenv("TEMPORAL_TASK_QUEUE", "lakehouse-queue")
-LAKEHOUSE_DLQ_TABLE = os.getenv("LAKEHOUSE_DLQ_TABLE", "lakehouse_dlq")
+
+# 2026-12-06 W31-rev1: LAKEHOUSE_DLQ_TABLE is loaded from env but validated
+# against a strict identifier regex at module load time. Once validated it is
+# a fixed literal — never user input — safe for f-string interpolation in DDL.
+import re as _re
+_LAKEHOUSE_DLQ_TABLE_RAW = os.getenv("LAKEHOUSE_DLQ_TABLE", "lakehouse_dlq")
+if not _re.match(r"^[a-z][a-z0-9_]*$", _LAKEHOUSE_DLQ_TABLE_RAW):
+    raise RuntimeError(
+        f"Invalid LAKEHOUSE_DLQ_TABLE: {_LAKEHOUSE_DLQ_TABLE_RAW!r} "
+        f"(must match ^[a-z][a-z0-9_]*$)"
+    )
+LAKEHOUSE_DLQ_TABLE: str = _LAKEHOUSE_DLQ_TABLE_RAW
 
 # Retry policy for lakehouse activities
 LAKEHOUSE_RETRY_POLICY = {

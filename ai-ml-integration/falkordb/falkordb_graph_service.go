@@ -164,7 +164,11 @@ func (c *FalkorDBClient) ExecuteQuery(ctx context.Context, query string, params 
 	// Build the GRAPH.QUERY command
 	args := []interface{}{"GRAPH.QUERY", c.graphName, query}
 	if params != nil {
-		paramsJSON, _ := json.Marshal(params)
+		paramsJSON, err := json.Marshal(params)
+		if err != nil {
+			c.recordError()
+			return nil, fmt.Errorf("failed to marshal query params: %w", err)
+		}
 		args = append(args, "--params", string(paramsJSON))
 	}
 

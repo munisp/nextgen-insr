@@ -470,6 +470,125 @@ export async function loadGraphFromStaging(
   return { loaded, errors };
 }
 
+export interface NeighborNode {
+  id: string;
+  labels: string[];
+  properties: Record<string, unknown>;
+  relationship: string;
+  direction: "out" | "in";
+}
+
+export interface GraphPath {
+  nodes: Array<{ id: string; labels: string[] }>;
+  edges: Array<{ source: string; target: string; type: string }>;
+  length: number;
+}
+
+/**
+ * Get neighbors of a node up to a given depth.
+ * 2026-12-06 W31-rev1: fully parameterized Cypher.
+ */
+export async function getNodeNeighbors(
+  nodeId: string,
+  depth: number
+): Promise<NeighborNode[]> {
+  const { db, graphName } = ensureClient();
+  const g = db.select_graph(graphName);
+
+  validateRef(nodeId);
+  if (depth < 1) depth = 1;
+  if (depth > 5) depth = 5; // cap depth to prevent excessive queries
+
+  const query = `
+    MATCH (n {ref: $node_id})-[r*1..$depth]-(m)
+    WHERE n <> m
+    RETURN DISTINCT m.ref AS id, labels(m) AS labels, properties(m) AS props,
+                    type(r[0]) AS rel_type, startNode(r[0]).ref = $node_id AS is_out
+    LIMIT 100
+  `;
+
+  let result: { result_set: unknown[][] };
+  try {
+    result = await g.query(query, { node_id: nodeId, depth });
+  } catch (err) {
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: `falkordb_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
+  const neighbors: NeighborNode[] = [];
+  if (!result.result_set) return neighbors;
+
+  for (const row of result.result_set) {
+    const id = String(row[0] ?? "");
+    const labels = Array.isArray(row[1]) ? (row[1] as string[]) : [];
+    const props = (row[2] as Record<string, unknown>) ?? {};
+    const relType = String(row[3] ?? "");
+    const isOut = Boolean(row[4]);
+    if (id) {
+      neighbors.push({
+        id,
+        labels,
+        properties: props,
+        relationship: relType,
+        direction: isOut ? "out" : "in",
+      });
+    }
+  }
+  return neighbors;
+}
+
+/**
+ * Find shortest path between two nodes.
+ * 2026-12-06 W31-rev1: fully parameterized Cypher.
+ */
+export async function findShortestPath(
+  fromId: string,
+  toId: string,
+  maxHops: number = 10
+): Promise<GraphPath> {
+  const { db, graphName } = ensureClient();
+  const g = db.select_graph(graphName);
+
+  validateRef(fromId);
+  validateRef(toId);
+  if (maxHops < 1) maxHops = 1;
+  if (maxHops > 10) maxHops = 10;
+
+  const query = `
+    MATCH path = shortestPath((a {ref: $from_id})-[*1..$max_hops]-(b {ref: $to_id}))
+    RETURN [n IN nodes(path) | {id: n.ref, labels: labels(n)}] AS node_list,
+           [r IN relationships(path) | {source: startNode(r).ref, target: endNode(r).ref, type: type(r)}] AS edge_list,
+           length(path) AS path_length
+  `;
+
+  let result: { result_set: unknown[][] };
+  try {
+    result = await g.query(query, { from_id: fromId, to_id: toId, max_hops: maxHops });
+  } catch (err) {
+    throw new TRPCError({
+      code: "SERVICE_UNAVAILABLE",
+      message: `falkordb_query_failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+  }
+
+  if (!result.result_set || result.result_set.length === 0) {
+    return { nodes: [], edges: [], length: 0 };
+  }
+
+  const row = result.result_set[0];
+  const nodeList = (row[0] as Array<{ id: string; labels: string[] }>) ?? [];
+  const edgeList = (row[1] as Array<{ source: string; target: string; type: string }>) ?? [];
+  const pathLength = (row[2] as number) ?? 0;
+
+  return {
+    nodes: nodeList,
+    edges: edgeList,
+    length: pathLength,
+  };
+}
+
 /** Status probe for health checks. */
 export function fraudGraphStatus():
   | { available: false; reason: string }

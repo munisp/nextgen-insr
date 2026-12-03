@@ -8448,7 +8448,9 @@ export const lakehouseDlq = pgTable(
   },
   (t) => ({
     jobIdx: index("lakehouse_dlq_job_idx").on(t.jobName),
-    pendingIdx: index("lakehouse_dlq_pending_idx").on(t.createdAt),
+    // 2026-12-06 W31-rev1: partial index name aligned with migration 0124;
+    // only unresolved (pending) DLQ entries.
+    createdIdx: index("lakehouse_dlq_created_idx").on(t.createdAt).where(sql`${t.resolvedAt} IS NULL`),
   })
 );
 export type LakehouseDlqRow = typeof lakehouseDlq.$inferSelect;
@@ -8508,3 +8510,48 @@ export const customerFeedback = pgTable(
 );
 export type CustomerFeedbackRow = typeof customerFeedback.$inferSelect;
 export type InsertCustomerFeedbackRow = typeof customerFeedback.$inferInsert;
+
+// 2026-12-06 W31-rev1: pgTables for migration 0124 tables that were missing from schema.ts.
+
+export const lakehouseSchemaRegistry = pgTable(
+  "lakehouse_schema_registry",
+  {
+    id: serial("id").primaryKey(),
+    subject: varchar("subject", { length: 256 }).notNull(),
+    version: integer("version").notNull(),
+    schemaType: varchar("schema_type", { length: 16 }).notNull(),
+    schemaJson: jsonb("schema_json").notNull(),
+    compatibility: varchar("compatibility", { length: 16 }).notNull().default("BACKWARD"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    subjectIdx: index("lakehouse_schema_subject_idx").on(t.subject),
+    versionIdx: index("lakehouse_schema_version_idx").on(t.subject, t.version),
+    uniqueSubjectVersion: uniqueIndex("lakehouse_schema_registry_subject_version_idx").on(t.subject, t.version),
+  })
+);
+export type LakehouseSchemaRegistryRow = typeof lakehouseSchemaRegistry.$inferSelect;
+export type InsertLakehouseSchemaRegistryRow = typeof lakehouseSchemaRegistry.$inferInsert;
+
+export const lakehouseWorkflowRuns = pgTable(
+  "lakehouse_workflow_runs",
+  {
+    id: serial("id").primaryKey(),
+    workflowId: varchar("workflow_id", { length: 256 }).notNull().unique(),
+    runId: varchar("run_id", { length: 256 }),
+    triggeredBy: varchar("triggered_by", { length: 32 }).notNull(),
+    status: varchar("status", { length: 32 }).notNull().default("running"),
+    phases: jsonb("phases").notNull().default("[]"),
+    totalRows: bigint("total_rows", { mode: "number" }).notNull().default(0),
+    durationMs: integer("duration_ms"),
+    errorMsg: text("error_msg"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => ({
+    statusIdx: index("lakehouse_wfrun_status_idx").on(t.status),
+    startedIdx: index("lakehouse_wfrun_started_idx").on(t.startedAt),
+  })
+);
+export type LakehouseWorkflowRunsRow = typeof lakehouseWorkflowRuns.$inferSelect;
+export type InsertLakehouseWorkflowRunsRow = typeof lakehouseWorkflowRuns.$inferInsert;

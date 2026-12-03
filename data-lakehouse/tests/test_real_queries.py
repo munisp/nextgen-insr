@@ -46,7 +46,7 @@ def test_run_query_returns_real_results():
     data = resp.json()
     assert "result" in data
     assert "execution_time_ms" in data
-    assert "rows_returned" in data
+    assert "rows_scanned" in data
     assert data["engine"] == "PostgreSQL"
 
 

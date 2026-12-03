@@ -248,8 +248,9 @@ def sync_dashboard_metrics_to_postgres(config: Any, checkpoint_store: Any) -> in
                     """, (row["metric_date"], row["d1_received"], row["d2_paid_count"], row["d3_paid_value"],
                           row["d4_median_days"], row["d5_inside_48h_pct"], row["d6_open_30d_count"],
                           row["d6_open_30d_value"], row["gross_loss_ratio"], row["net_loss_ratio"], row["sample_size_flag"]))
-                conn.commit()
+                # 2026-12-06 W31-rev1: checkpoint BEFORE commit so failure rolls back.
                 checkpoint_store.save("sync_dashboard", "lakehouse_gold_dashboard", datetime.now(timezone.utc), len(gold_df), success=True)
+                conn.commit()
                 return len(gold_df)
             else:
                 # Fallback: stage for W14's dashboard_metrics
@@ -258,8 +259,9 @@ def sync_dashboard_metrics_to_postgres(config: Any, checkpoint_store: Any) -> in
                         INSERT INTO lakehouse_sync_staging (target_table, payload) VALUES ('dashboard_metrics', %s)
                         ON CONFLICT DO NOTHING
                     """, (json.dumps(dict(row), default=str),))
-                conn.commit()
+                # 2026-12-06 W31-rev1: checkpoint BEFORE commit so failure rolls back.
                 checkpoint_store.save("sync_dashboard", "lakehouse_sync_staging", datetime.now(timezone.utc), len(gold_df), success=True)
+                conn.commit()
                 return len(gold_df)
     finally:
         conn.close()
