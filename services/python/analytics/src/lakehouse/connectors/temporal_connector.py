@@ -1,7 +1,7 @@
 """
-Temporal → Lakehouse Connector
+Temporal → Lakehouse Connector (W29 — migrated to Apache OpenDAL).
 Exports workflow execution history, activity results, and workflow
-metrics from the Temporal HTTP API into the S3 lakehouse.
+metrics from the Temporal HTTP API into the object storage lakehouse.
 """
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ import os
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
-import boto3
 import httpx
+import opendal
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -21,10 +21,68 @@ log = logging.getLogger(__name__)
 TEMPORAL_HOST = os.getenv("TEMPORAL_HOST", "temporal:7233")
 TEMPORAL_HTTP_URL = os.getenv("TEMPORAL_HTTP_URL", "http://temporal-ui:8080")
 TEMPORAL_NAMESPACE = os.getenv("TEMPORAL_NAMESPACE", "insureportal")
-S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://minio:9000")
-S3_ACCESS_KEY = os.getenv("S3_ACCESS_KEY", "minioadmin")
-S3_SECRET_KEY = os.getenv("S3_SECRET_KEY", "minioadmin")
-S3_BUCKET = os.getenv("S3_BUCKET", "insureportal-lakehouse")
+
+# Production detection: match the NODE_ENV convention used by Node.js services
+_IS_PROD = os.getenv("NODE_ENV", os.getenv("ENVIRONMENT", "")).lower() == "production"
+
+
+def _require_env(name: str) -> str:
+    """Fail-closed env lookup: raise in production if missing or empty."""
+    value = os.getenv(name)
+    if value and value.strip():
+        return value
+    if _IS_PROD:
+        raise RuntimeError(
+            f"Missing required environment variable: {name}"
+        )
+    return ""
+
+
+# OpenDAL configuration (unified with Node.js side)
+OPENDAL_SCHEME = os.getenv("OPENDAL_SCHEME", "s3")
+OPENDAL_S3_BUCKET = os.getenv("OPENDAL_S3_BUCKET", "insureportal-lakehouse")
+OPENDAL_S3_REGION = os.getenv("OPENDAL_S3_REGION", "us-east-1")
+OPENDAL_S3_ENDPOINT = os.getenv("OPENDAL_S3_ENDPOINT", "http://minio:9000")
+OPENDAL_S3_ACCESS_KEY_ID = os.getenv("OPENDAL_S3_ACCESS_KEY_ID", "minioadmin")
+OPENDAL_S3_SECRET_ACCESS_KEY = os.getenv("OPENDAL_S3_SECRET_ACCESS_KEY", "minioadmin")
+OPENDAL_FS_ROOT = os.getenv("OPENDAL_FS_ROOT", "/tmp/opendal-fs")
+
+# In production, validate that required S3 config is present (fail-closed)
+if _IS_PROD and OPENDAL_SCHEME == "s3":
+    _require_env("OPENDAL_S3_BUCKET")
+    _require_env("OPENDAL_S3_REGION")
+    _require_env("OPENDAL_S3_ENDPOINT")
+    _require_env("OPENDAL_S3_ACCESS_KEY_ID")
+    _require_env("OPENDAL_S3_SECRET_ACCESS_KEY")
+
+
+def _get_operator() -> opendal.Operator:
+    """Build an OpenDAL operator from environment."""
+    scheme = OPENDAL_SCHEME
+    if scheme == "memory":
+        if _IS_PROD:
+            raise RuntimeError(
+                "OPENDAL_SCHEME=memory is forbidden in production (data is ephemeral)"
+            )
+        return opendal.Operator("memory")
+    if scheme == "fs":
+        if _IS_PROD:
+            raise RuntimeError(
+                "OPENDAL_SCHEME=fs is forbidden in production. "
+                "Use s3 or another persistent backend."
+            )
+        return opendal.Operator("fs", root=OPENDAL_FS_ROOT)
+    # s3 (default)
+    return opendal.Operator(
+        "s3",
+        bucket=OPENDAL_S3_BUCKET,
+        region=OPENDAL_S3_REGION,
+        endpoint=OPENDAL_S3_ENDPOINT,
+        access_key_id=OPENDAL_S3_ACCESS_KEY_ID,
+        secret_access_key=OPENDAL_S3_SECRET_ACCESS_KEY,
+        enable_virtual_host_style="false",
+    )
+
 
 WORKFLOW_EXECUTION_SCHEMA = pa.schema([
     pa.field("workflow_id", pa.string()),
@@ -75,25 +133,9 @@ INSURANCE_WORKFLOW_TYPES = [
 ]
 
 
-def _get_s3():
-    try:
-        return boto3.client(
-            "s3",
-            endpoint_url=S3_ENDPOINT,
-            aws_access_key_id=S3_ACCESS_KEY,
-            aws_secret_access_key=S3_SECRET_KEY,
-        )
-    except Exception as e:
-        log.warning(f"S3 unavailable: {e}")
-        return None
-
-
 def _write_parquet(records: List[Dict], schema: pa.Schema, s3_key: str) -> Dict[str, Any]:
     if not records:
         return {"status": "skip", "rows": 0}
-    s3 = _get_s3()
-    if not s3:
-        return {"status": "no_s3", "rows": 0}
 
     arrays = []
     for field in schema:
@@ -123,11 +165,12 @@ def _write_parquet(records: List[Dict], schema: pa.Schema, s3_key: str) -> Dict[
     buf.seek(0)
 
     try:
-        s3.put_object(Bucket=S3_BUCKET, Key=s3_key, Body=buf.read())
-        log.info(f"[Temporal→Lakehouse] Wrote {len(records)} rows → s3://{S3_BUCKET}/{s3_key}")
+        op = _get_operator()
+        op.write(s3_key, buf.read())
+        log.info(f"[Temporal→Lakehouse] Wrote {len(records)} rows → {s3_key}")
         return {"status": "ok", "rows": len(records), "key": s3_key}
     except Exception as e:
-        log.error(f"[Temporal→Lakehouse] S3 write failed: {e}")
+        log.error(f"[Temporal→Lakehouse] Object storage write failed: {e}")
         return {"status": "error", "error": str(e)}
 
 

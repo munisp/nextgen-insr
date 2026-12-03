@@ -80,15 +80,9 @@ export const memberClaimsAiRouter = router({
         throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
       }
 
-      // 2026-12-02 W15-fix: ENV has no s3PublicUrl field. Build the
-      // in-cluster object URL from the MinIO forcePathStyle contract
-      // (server/_core/s3.ts): {endpoint}/{bucket}/{key}.
-      const { ENV } = await import("../_core/env");
-      const uploadsBucket = process.env.MINIO_UPLOADS_BUCKET ?? "insureportal-uploads";
-      const fileUrl = `${ENV.minioEndpoint}/${uploadsBucket}/${input.uploadKey}`.replace(
-        /\/+/g,
-        "/"
-      ).replace("http:/", "http://").replace("https:/", "https://");
+      // W29: Build canonical object URL through the OpenDAL abstraction.
+      const { objectStorageUrl } = await import("../lib/objectStorage");
+      const fileUrl = objectStorageUrl(input.uploadKey);
 
       // Record the document row (claim_documents schema exists, drizzle/schema.ts:5004).
       const [doc] = await d

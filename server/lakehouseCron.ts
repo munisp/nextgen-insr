@@ -137,33 +137,15 @@ async function snapshotAgentMetrics(date: string): Promise<void> {
     avgFraudScore: r.avgFraudScore ?? 0,
   }));
 
-  // Upload to agent_metrics bucket
-  const { S3Client, PutObjectCommand } = await import("@aws-sdk/client-s3");
-  const MINIO_ENDPOINT = process.env.MINIO_ENDPOINT ?? "http://localhost:9000";
-  const s3 = new S3Client({
-    endpoint: MINIO_ENDPOINT,
-    region: process.env.MINIO_REGION ?? "us-east-1",
-    credentials: {
-      accessKeyId: process.env.MINIO_ACCESS_KEY ?? "minioadmin",
-      secretAccessKey: process.env.MINIO_SECRET_KEY ?? "minioadmin",
-    },
-    forcePathStyle: true,
-  });
-
+  // W29: Upload via OpenDAL abstraction
+  const { objectStoragePut } = await import("./lib/objectStorage");
   const [y, m, d] = date.split("-");
   const key = `${y}/${m}/${d}/agent-metrics-${date}.json`;
   try {
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: BUCKETS.AGENT_METRICS,
-        Key: key,
-        Body: JSON.stringify(metrics, null, 2),
-        ContentType: "application/json",
-        Metadata: {
-          "record-count": String(metrics.length),
-          "snapshot-date": date,
-        },
-      })
+    await objectStoragePut(
+      key,
+      JSON.stringify(metrics, null, 2),
+      "application/json"
     );
     logger.info(
       { key, count: metrics.length, date },
@@ -172,7 +154,7 @@ async function snapshotAgentMetrics(date: string): Promise<void> {
   } catch (err) {
     logger.warn(
       { err },
-      "[LakehouseCron] Agent metrics upload failed (MinIO may be unavailable)"
+      "[LakehouseCron] Agent metrics upload failed (object storage may be unavailable)"
     );
   }
 }
