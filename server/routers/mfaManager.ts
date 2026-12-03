@@ -24,7 +24,7 @@ function mfaNotImplemented(capability: string): TRPCError {
   });
 }
 
-const getMfaStatus = protectedProcedure.input(z.object({}).strict()).query(({ ctx }) => {
+const getMfaStatus = protectedProcedure.input(z.object({}).strict().optional()).query(({ ctx }) => {
   // Honest status: the DB flag is reported as-is, plus the hard truth that
   // no second factor can actually be enrolled or challenged in this
   // deployment, so `available` is always false.
@@ -35,23 +35,23 @@ const getMfaStatus = protectedProcedure.input(z.object({}).strict()).query(({ ct
   };
 });
 
-const enableTotp = protectedProcedure.input(z.object({}).strict()).mutation(() => {
+const enableTotp = protectedProcedure.input(z.object({}).strict().optional()).mutation(() => {
   throw mfaNotImplemented("TOTP enrollment");
 });
 
-const verifyTotp = protectedProcedure.input(z.object({}).strict()).mutation(() => {
+const verifyTotp = protectedProcedure.input(z.object({}).strict().optional()).mutation(() => {
   throw mfaNotImplemented("TOTP verification");
 });
 
-const enableSms2fa = protectedProcedure.input(z.object({}).strict()).mutation(() => {
+const enableSms2fa = protectedProcedure.input(z.object({}).strict().optional()).mutation(() => {
   throw mfaNotImplemented("SMS 2FA enrollment");
 });
 
-const disableMfa = protectedProcedure.input(z.object({}).strict()).mutation(() => {
+const disableMfa = protectedProcedure.input(z.object({}).strict().optional()).mutation(() => {
   throw mfaNotImplemented("MFA disable");
 });
 
-const getBackupCodes = protectedProcedure.input(z.object({}).strict()).query(() => {
+const getBackupCodes = protectedProcedure.input(z.object({}).strict().optional()).query(() => {
   throw mfaNotImplemented("MFA backup codes");
 });
 

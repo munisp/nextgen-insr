@@ -125,10 +125,10 @@ const API_SPEC = {
 } as const;
 
 export const apiDocsRouter = router({
-  getSpec: protectedProcedure.input(z.object({}).strict()).query(() => API_SPEC),
-  openapi: protectedProcedure.input(z.object({}).strict()).query(() => API_SPEC),
+  getSpec: protectedProcedure.input(z.object({}).strict().optional()).query(() => API_SPEC),
+  openapi: protectedProcedure.input(z.object({}).strict().optional()).query(() => API_SPEC),
 
-  endpoints: protectedProcedure.input(z.object({}).strict()).query(() => {
+  endpoints: protectedProcedure.input(z.object({}).strict().optional()).query(() => {
     return {
       trpc: {
         base: "/api/trpc",

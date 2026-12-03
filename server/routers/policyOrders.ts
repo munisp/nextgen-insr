@@ -14,7 +14,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
 export const policyOrdersRouter = router({
-  list: protectedProcedure.input(z.object({}).strict()).query(async () => {
+  list: protectedProcedure.input(z.object({}).strict().optional()).query(async () => {
     throw new TRPCError({
       code: "NOT_IMPLEMENTED",
       message:
