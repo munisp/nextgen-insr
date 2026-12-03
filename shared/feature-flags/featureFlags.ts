@@ -52,6 +52,12 @@ export enum FeatureFlag {
   ANALYTICS_PREDICTIVE_CHURN = 'analytics.predictive-churn',
   ANALYTICS_GEOSPATIAL = 'analytics.geospatial',
 
+  // W32 (2026-12-03): champion/challenger shadow rollout (design §5.3 #18).
+  // Shadow semantics ONLY — the challenger score is computed and logged but
+  // NEVER acted on while the flag is in shadow mode.
+  FRAUD_MODEL_CHALLENGER_ENABLED = 'fraud.model-challenger-enabled',
+  PRICING_MODEL_CHALLENGER_ENABLED = 'pricing.model-challenger-enabled',
+
   // Infrastructure
   INFRA_MAINTENANCE_MODE = 'infra.maintenance-mode',
   INFRA_READ_ONLY_MODE = 'infra.read-only-mode',

@@ -37,6 +37,7 @@ import { hasPhoneOwnershipProof } from "./lib/phoneOtp";
 import { encryptPii, piiDedupeHash } from "./lib/piiCrypto";
 import { validateIncidentWindow, validateWaitingPeriod } from "./lib/policyLifecycle";
 import { resolveRating, RatingUnavailableError } from "./lib/ratingEngine";
+import { emitUwAppetiteDecision, emitPricingQuoteBound, emitClaimOutcomeRecorded } from "./lib/feedbackEvents";
 import { evaluateAppetite } from "./lib/uwGuidelines";
 import { acquireLock, releaseLock, getRedisClient } from "./lib/redisClient";
 import { tbCreateTransfer, tbEnsureAgentAccount, tbGetAgentBalance } from "./tbClient";
@@ -46,6 +47,7 @@ import {
   insuranceProducts, underwritingApplications as underwritingApps,
   complianceChecks, policyRenewals, reinsuranceTreaties,
   posTerminals, idempotencyRecords, beneficiaries,
+  claimStpDecisions, quoteRatingStages,
 } from "../drizzle/schema";
 import { premiums, commissions } from "../drizzle/schema.additions";
 
@@ -533,11 +535,15 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
     coverageClass = prod?.coverageType ?? null;
   }
   coverageClass ??= input.policyType ?? null;
+  // W32 (2026-12-03): captured for the uw.appetite_decision feedback event
+  // emitted once the application row (and its real id) exists.
+  let appetiteHit: { decision: string; matchedRuleId: number | null } | null = null;
   if (coverageClass) {
     const appetite = await evaluateAppetite(d, coverageClass, {
       sumInsured: input.sumInsured,
       ...(input.riskFactors ?? {}),
     });
+    appetiteHit = { decision: appetite.decision, matchedRuleId: appetite.matchedRuleId };
     if (appetite.decision === "reject") {
       riskCategory = "declined";
       conditions.push(`Appetite rule ${appetite.matchedRuleId}: ${appetite.reason}`);
@@ -658,7 +664,7 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
   // regulatory-relevant silent drop (bizrules-audit §4). If the insert fails
   // the activity throws and Temporal retries; decisions never occur without
   // an audit row.
-  await d.insert(underwritingApps).values({
+  const [uwAppRow] = await d.insert(underwritingApps).values({
     applicationRef,
     customerId: input.customerId,
     productId: input.productId ?? 0,
@@ -671,7 +677,18 @@ Return JSON: {"score": number, "category": "low|medium|high|declined", "conditio
     status: approved ? "approved" : "declined",
     conditions: conditions.length > 0 ? conditions : null,
     decisionAt: new Date(),
-  });
+  }).returning({ id: underwritingApps.id });
+
+  // W32 (2026-12-03): feedback outbox — appetite decision for the J25 loop.
+  if (appetiteHit && coverageClass && uwAppRow) {
+    await emitUwAppetiteDecision(d, {
+      applicationId: uwAppRow.id,
+      ruleId: appetiteHit.matchedRuleId,
+      decision: appetiteHit.decision,
+      sumInsured: input.sumInsured,
+      coverageType: coverageClass,
+    });
+  }
 
   await emit("underwriting-events", { eventType: "underwriting.completed", customerId: input.customerId, riskScore, riskCategory, approved });
   return { approved, riskScore, riskCategory, conditions, suggestedPremium, declineReason, scoreSource, referred: false };
@@ -831,6 +848,27 @@ export async function createInsurancePolicy(input: {
 
   await emit("policy-events", { eventType: "policy.created", policyId: policy.id, policyNumber, customerId: input.customerId });
   await audit("POLICY_CREATED", "policies", String(policy.id), { policyNumber, customerId: input.customerId, premiumAmount: input.premiumAmount });
+
+  // W32 (2026-12-03): feedback outbox — pricing.quote_bound for the pricing
+  // adequacy loop. Factors are read back from the persisted 6-stage rating
+  // rows (W25 quote_rating_stages) — never reconstructed from memory.
+  if (input.quoteId != null) {
+    const stageRows = await d
+      .select()
+      .from(quoteRatingStages)
+      .where(eq(quoteRatingStages.quoteId, input.quoteId))
+      .orderBy(quoteRatingStages.stageNumber);
+    const factorStage = stageRows.find(s => s.stageName === "factor_loadings");
+    const factorsApplied = factorStage != null
+      ? ((factorStage.inputJson as { appliedFactors?: unknown[] }).appliedFactors ?? [])
+      : [];
+    await emitPricingQuoteBound(d, {
+      quoteId: input.quoteId,
+      tableId: null, // rating-table id is not persisted per quote (W25); stage rows carry the reproducible inputs
+      factorsApplied,
+      finalPremium: input.premiumAmount,
+    });
+  }
   return { policyId: policy.id, policyNumber };
 }
 
@@ -1183,6 +1221,16 @@ export async function adjudicateClaim(input: {
 
   await emit("claims-events", { eventType: `claim.${input.decision}`, claimId: input.claimId, approvedAmount: input.approvedAmount });
   await audit("CLAIM_ADJUDICATED", "claims", String(input.claimId), { decision: input.decision, approvedAmount: input.approvedAmount });
+  // W32 (2026-12-03): feedback outbox — journey auto-tier outcomes feed the
+  // same gold_claim_outcomes loop as staff adjudications.
+  await emitClaimOutcomeRecorded(d, {
+    claimId: input.claimId,
+    finalStatus: statusMap[input.decision],
+    approvedAmount: input.approvedAmount ?? null,
+    fraudConfirmed: false, // auto-tier never confirms fraud; flagged claims never reach auto-adjudication
+    settledAt: null,
+    adjudicatorId: null, // system decision (server-trusted auto-tier)
+  });
   return { decision: input.decision, approvedAmount: input.approvedAmount ?? null };
 }
 

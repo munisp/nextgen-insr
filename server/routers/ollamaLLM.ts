@@ -16,13 +16,15 @@
  *   - Text embeddings (nomic-embed-text)
  */
 import { TRPCError } from "@trpc/server";
-import { desc, count, eq } from "drizzle-orm";
+import { createHash, randomUUID } from "node:crypto";
+import { and, desc, count, eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { auditLog } from "../../drizzle/schema";
+import { auditLog, llmFeedback } from "../../drizzle/schema";
 import { logger } from "../_core/logger";
 import { protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
+import { emitLlmAdviceGiven } from "../lib/feedbackEvents";
 
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_URL ?? "http://localhost:11434";
@@ -119,10 +121,25 @@ export const ollamaLLMRouter = router({
         }).catch(() => {});
       }
 
+      // W32 (2026-12-03): llm.advice_given feedback event + join keys for
+      // recordFeedback (the client thumbs-votes against sessionId/responseHash;
+      // only the sha256 of the advice is stored — no PII in the loop).
+      const sessionId = randomUUID();
+      const responseHash = createHash("sha256").update(result.response).digest("hex");
+      if (db) {
+        await emitLlmAdviceGiven(db, {
+          sessionId,
+          promptType: "generate",
+          responseHash,
+        });
+      }
+
       return {
         model: result.model,
         response: result.response,
         done: result.done,
+        sessionId,
+        responseHash,
         metrics: {
           totalDurationMs: result.total_duration ? Math.round(result.total_duration / 1e6) : null,
           loadDurationMs: result.load_duration ? Math.round(result.load_duration / 1e6) : null,
@@ -429,5 +446,53 @@ export const ollamaLLMRouter = router({
         recentCalls: recent,
         supportedModels: SUPPORTED_MODELS,
       };
+    }),
+
+  // W32 (2026-12-03, P0 #4): LLM quality feedback. A thumbs vote is a REAL
+  // llm_feedback row — the J27 weekly analysis reads these. responseHash is
+  // the sha256 of the advice text (client-computed; the server never stores
+  // the advice body here — no PII in the feedback loop).
+  recordFeedback: protectedProcedure
+    .input(z.object({
+      sessionId: z.string().min(1).max(128),
+      promptType: z.string().min(1).max(64),
+      responseHash: z.string().regex(/^[0-9a-f]{64}$/, "responseHash must be a sha256 hex digest"),
+      thumbs: z.union([z.literal(1), z.literal(-1)]),
+      outcomeFollowed: z.boolean().optional(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Database unavailable" });
+      const [row] = await db.insert(llmFeedback).values({
+        sessionId: input.sessionId,
+        promptType: input.promptType,
+        responseHash: input.responseHash,
+        thumbs: input.thumbs,
+        outcomeFollowed: input.outcomeFollowed ?? null,
+        userId: ctx.user?.id ?? null,
+        tenantId: (ctx.user as { tenantId?: number | null } | undefined)?.tenantId ?? null,
+      }).returning({ id: llmFeedback.id });
+      return { recorded: true, feedbackId: row.id };
+    }),
+
+  // W32 (2026-12-03): late outcome join — when the user later followed (or
+  // ignored) the advice, the same row is updated so J27 can measure
+  // advice-taken rate per prompt type.
+  markFeedbackOutcome: protectedProcedure
+    .input(z.object({
+      feedbackId: z.number().int().positive(),
+      outcomeFollowed: z.boolean(),
+    }))
+    .mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "SERVICE_UNAVAILABLE", message: "Database unavailable" });
+      const updated = await db.update(llmFeedback)
+        .set({ outcomeFollowed: input.outcomeFollowed })
+        .where(and(eq(llmFeedback.id, input.feedbackId), eq(llmFeedback.userId, ctx.user?.id ?? -1)))
+        .returning({ id: llmFeedback.id });
+      if (updated.length === 0) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Feedback row not found for this user" });
+      }
+      return { recorded: true };
     }),
 });

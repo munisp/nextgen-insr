@@ -75,6 +75,7 @@ import {
 } from "../lib/claimSla";
 import { nairaToKobo, koboToNaira } from "../lib/moneyKobo";
 import { enqueueOutboxEvent } from "../lib/outboxEmit";
+import { emitClaimOutcomeRecorded } from "../lib/feedbackEvents";
 import { evaluateStpDecision } from "../lib/stpAutoDecision";
 // Exported contract only (const); insuranceWorkflows.ts is NOT edited.
 
@@ -372,6 +373,17 @@ async function adjudicateClaimCore(
       },
       createdAt: new Date(),
     });
+  });
+
+  // W32 (2026-12-03): feedback outbox — final outcome for the learning layer
+  // (gold_claim_outcomes). Best-effort, post-commit: never blocks adjudication.
+  await emitClaimOutcomeRecorded(d, {
+    claimId: input.claimId,
+    finalStatus: statusMap[input.decision],
+    approvedAmount: input.decision === "rejected" ? null : input.approvedAmount ?? null,
+    fraudConfirmed: claim.isFraudSuspected === true && input.decision === "rejected",
+    settledAt: null, // settlement timestamp is stamped by the settlement path
+    adjudicatorId: ctx.user?.id ?? null,
   });
 
   return { success: true };
