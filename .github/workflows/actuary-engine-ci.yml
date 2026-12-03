@@ -118,12 +118,6 @@ jobs:
     name: Python analytics (pytest)
     runs-on: ubuntu-24.04  # 2026-11-28 (W34-E): pinned, mirroring services-ci.yml
     timeout-minutes: 30
-    env:
-      # 2026-12-03 (W30, PR #420): pin the OpenBLAS kernel so scipy
-      # least_squares numerics are bit-identical across runner hardware.
-      # Unpinned, DYNAMIC_ARCH picked different kernels on AWS vs Azure
-      # runners and the NSS golden (rel=1e-9) drifted ~1.3e-7.
-      OPENBLAS_CORETYPE: HASWELL
     steps:
       - uses: actions/checkout@v4
 
