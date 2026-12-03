@@ -344,8 +344,9 @@ export async function objectStorageList(
   const op = getObjectStorageOperator();
   const nPrefix = normalizeKey(prefix);
   const entries: StorageListEntry[] = [];
+  // opendal Node list() resolves to Entry[] (sync-iterable) — plain for..of
   const lister = await op.list(nPrefix);
-  for await (const entry of lister) {
+  for (const entry of lister) {
     if (entries.length >= limit) break;
     const p = entryPath(entry);
     // Skip directory entries (fs backend includes the prefix itself)
