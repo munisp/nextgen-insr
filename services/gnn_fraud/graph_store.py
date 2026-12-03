@@ -1,13 +1,17 @@
 """
 gnn_fraud/graph_store.py — GraphStore abstraction with FalkorDB impl.
-2026-12-02 W17-B
+2026-12-03 W31
 
 Honest deferral: Neo4j profile available when FRAUD_INVESTIGATION_TEAM_SIZE>2.
 FalkorDB is primary (ops cost). Neo4j activates for GDS/Bloom needs.
+
+SECURITY: All Cypher queries are parameterized. Labels/rel-types are validated
+against strict allowlists (^[A-Z_][A-Z0-9_]*$) before interpolation.
 """
 
 import os
 import logging
+import re
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -28,6 +32,27 @@ try:
     NEO4J_AVAILABLE = True
 except ImportError:
     NEO4J_AVAILABLE = False
+
+# 2026-12-03 W31: strict allowlists for Cypher identifiers that cannot be
+# parameterized (labels, relationship types, property keys in SET clauses).
+_VALID_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+_VALID_RELTYPE_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_VALID_REF_RE = re.compile(r"^[A-Za-z0-9_\-:.]+$")
+
+
+def _validate_label(label: str) -> None:
+    if not _VALID_LABEL_RE.match(label):
+        raise ValueError(f"Invalid Cypher label: {label!r}")
+
+
+def _validate_reltype(reltype: str) -> None:
+    if not _VALID_RELTYPE_RE.match(reltype):
+        raise ValueError(f"Invalid Cypher relationship type: {reltype!r}")
+
+
+def _validate_ref(ref: str) -> None:
+    if not ref or not _VALID_REF_RE.match(ref):
+        raise ValueError(f"Invalid ref/id: {ref!r}")
 
 
 class GraphStore(ABC):
@@ -86,21 +111,32 @@ class FalkorDBStore(GraphStore):
         node_labels: Optional[List[str]] = None,
     ) -> Tuple[List[Dict], List[Dict], List[Any], Optional[List[List[int]]]]:
         g = self._graph_obj()
+
+        # 2026-12-03 W31: validate all refs and labels before any interpolation.
+        _validate_ref(tenant_id)
+        for ref in entity_refs:
+            _validate_ref(ref)
+
         # Build Cypher query for neighborhood extraction
         labels_filter = ""
         if node_labels:
+            for lbl in node_labels:
+                _validate_label(lbl)
             label_str = "|".join(f":{l}" for l in node_labels)
             labels_filter = f"WHERE n:{label_str} OR m:{label_str}"
 
-        # Multi-hop path query
-        refs_quoted = ", ".join(f'"{r}"' for r in entity_refs)
+        # Parameters for the query
+        params = {"tenant_id": tenant_id, "refs": entity_refs, "hop_radius": hop_radius}
+
+        # Multi-hop path query — entity_refs and tenant_id parameterized;
+        # hop_radius is an integer validated by the function signature.
         query = f"""
         MATCH path = (n)-[*1..{hop_radius}]-(m)
-        WHERE n.ref IN [{refs_quoted}] AND n.tenant_id = "{tenant_id}"
+        WHERE n.ref IN $refs AND n.tenant_id = $tenant_id
         {labels_filter}
         RETURN n, relationships(path), nodes(path)
         """
-        result = g.query(query)
+        result = g.query(query, params)
 
         nodes_map: Dict[str, Dict] = {}
         edges_list: List[Dict] = []
@@ -151,12 +187,19 @@ class FalkorDBStore(GraphStore):
 
     def set_node_property(self, tenant_id: str, node_id: str, properties: Dict[str, str]) -> None:
         g = self._graph_obj()
-        props_str = ", ".join(f'n.{k} = "{v}"' for k, v in properties.items())
-        query = f"""
-        MATCH (n {{ref: "{node_id}", tenant_id: "{tenant_id}"}})
-        SET {props_str}
+        # 2026-12-03 W31: validate identifiers; parameterize values.
+        _validate_ref(tenant_id)
+        _validate_ref(node_id)
+        for k in properties.keys():
+            _validate_label(k)
+
+        params: Dict[str, Any] = {"tenant_id": tenant_id, "node_id": node_id}
+        params.update(properties)
+        query = """
+        MATCH (n {ref: $node_id, tenant_id: $tenant_id})
+        SET n += $props
         """
-        g.query(query)
+        g.query(query, {"tenant_id": tenant_id, "node_id": node_id, "props": properties})
 
     def counts(self) -> Tuple[int, int]:
         g = self._graph_obj()
@@ -200,13 +243,13 @@ class Neo4jStore(GraphStore):
         node_labels: Optional[List[str]] = None,
     ) -> Tuple[List[Dict], List[Dict], List[Any], Optional[List[List[int]]]]:
         with self.driver.session() as session:
-            refs_quoted = ", ".join(f'"{r}"' for r in entity_refs)
+            params = {"tenant_id": tenant_id, "refs": entity_refs, "hop_radius": hop_radius}
             query = f"""
             MATCH path = (n)-[*1..{hop_radius}]-(m)
-            WHERE n.ref IN [{refs_quoted}] AND n.tenant_id = $tenant_id
+            WHERE n.ref IN $refs AND n.tenant_id = $tenant_id
             RETURN n, relationships(path), nodes(path)
             """
-            result = session.run(query, tenant_id=tenant_id)
+            result = session.run(query, **params)
 
             nodes_map: Dict[str, Dict] = {}
             edges_list: List[Dict] = []

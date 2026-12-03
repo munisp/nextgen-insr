@@ -1,6 +1,6 @@
 """
 gnn_fraud/model.py — GraphSAGE fraud scorer (2-layer, honest small model).
-2026-12-02 W17-B
+2026-12-03 W31
 
 MODEL CARD: services/gnn_fraud/models/MODEL_CARD.md
 Owner: W17-B Graph Intelligence Squad
@@ -9,6 +9,13 @@ Version: controlled by MODEL_CARD.md
 
 RUNTIME BOUNDARY: torch/torch_geometric are heavy. In sandbox we verify
 structure + light deps only; Docker build installs torch+PyG.
+
+TRAINING PIPELINE (W31):
+  1. Try lakehouse gold claim_graph_features.parquet via OpenDAL.
+  2. If absent, extract from Postgres (claims JOIN members JOIN policies),
+     feature-engineer, write parquet to lakehouse gold via OpenDAL.
+  3. Convert DataFrame → PyG Data list (real graph, not synthetic).
+  4. Train GraphSAGE on real data.
 """
 
 import os
@@ -191,56 +198,248 @@ class GraphSAGEScorer:
         return score, contributions
 
 
+# ── OpenDAL helpers for lakehouse I/O ────────────────────────────────────────
+# 2026-12-03 W31: reuse the same env convention as tigerbeetle_connector.py.
+
+def _get_opendal_operator():
+    """Build OpenDAL operator from environment (same config as W29)."""
+    try:
+        import opendal
+    except ImportError:
+        raise RuntimeError("opendal Python package not installed")
+
+    scheme = os.getenv("OPENDAL_SCHEME", "s3")
+    if scheme == "memory":
+        return opendal.Operator("memory")
+    if scheme == "fs":
+        root = os.getenv("OPENDAL_FS_ROOT", "/tmp/opendal-fs")
+        return opendal.Operator("fs", root=root)
+    # s3 default
+    return opendal.Operator(
+        "s3",
+        bucket=os.getenv("OPENDAL_S3_BUCKET", "insureportal-lakehouse"),
+        region=os.getenv("OPENDAL_S3_REGION", "us-east-1"),
+        endpoint=os.getenv("OPENDAL_S3_ENDPOINT", "http://minio:9000"),
+        access_key_id=os.getenv("OPENDAL_S3_ACCESS_KEY_ID", "minioadmin"),
+        secret_access_key=os.getenv("OPENDAL_S3_SECRET_ACCESS_KEY", "minioadmin"),
+        enable_virtual_host_style="false",
+    )
+
+
+def _read_parquet_from_lakehouse(key: str):
+    """Read a Parquet file from object storage via OpenDAL into a pandas DataFrame."""
+    import io
+    try:
+        import pandas as pd
+    except ImportError:
+        raise RuntimeError("pandas required for lakehouse parquet reading")
+    op = _get_opendal_operator()
+    data = op.read(key)
+    return pd.read_parquet(io.BytesIO(data))
+
+
+def _write_parquet_to_lakehouse(df, key: str) -> None:
+    """Write a pandas DataFrame to object storage as Parquet via OpenDAL."""
+    import io
+    op = _get_opendal_operator()
+    buf = io.BytesIO()
+    df.to_parquet(buf, index=False, compression="snappy")
+    buf.seek(0)
+    op.write(key, buf.read())
+    logger.info("Wrote parquet to lakehouse: %s (%d rows)", key, len(df))
+
+
+# ── Feature extraction pipeline ──────────────────────────────────────────────
+
+def _extract_claim_graph_features_from_postgres(dsn: str):
+    """Extract claim graph features from Postgres and return a DataFrame.
+    2026-12-03 W31: real SQL query, real feature engineering.
+    """
+    import psycopg2
+    import pandas as pd
+
+    conn = psycopg2.connect(dsn)
+    try:
+        query = """
+            SELECT
+                c.id AS claim_id,
+                c.amount AS claim_amount,
+                c.status AS claim_status,
+                c.claim_type,
+                c.created_at AS claim_created_at,
+                c.notification_date,
+                c.decision_date,
+                c.payment_date,
+                c.approved_amount,
+                m.id AS member_id,
+                m.registration_date AS member_registration_date,
+                p.id AS policy_id,
+                p.premium AS policy_premium,
+                p.product_id AS policy_product_id,
+                p.status AS policy_status,
+                p.effective_date AS policy_effective_date,
+                p.expiry_date AS policy_expiry_date,
+                COALESCE(fr.fraud_score, 0.0) AS fraud_label
+            FROM claims c
+            JOIN members m ON c.member_id = m.id
+            JOIN policies p ON c.policy_id = p.id
+            LEFT JOIN (
+                SELECT claim_id, MAX(fraud_score) AS fraud_score
+                FROM fraud_assessments
+                WHERE created_at > NOW() - INTERVAL '90 days'
+                GROUP BY claim_id
+            ) fr ON fr.claim_id = c.id
+            WHERE c.created_at > NOW() - INTERVAL '90 days'
+        """
+        df = pd.read_sql_query(query, conn)
+    finally:
+        conn.close()
+
+    # Feature engineering
+    df["claim_amount_log"] = np.log1p(df["claim_amount"].fillna(0).astype(float))
+    df["policy_premium_log"] = np.log1p(df["policy_premium"].fillna(0).astype(float))
+    df["days_to_decision"] = (
+        pd.to_datetime(df["decision_date"]) - pd.to_datetime(df["claim_created_at"])
+    ).dt.days.fillna(-1)
+    df["days_to_payment"] = (
+        pd.to_datetime(df["payment_date"]) - pd.to_datetime(df["claim_created_at"])
+    ).dt.days.fillna(-1)
+    df["member_tenure_days"] = (
+        pd.to_datetime(df["claim_created_at"]) - pd.to_datetime(df["member_registration_date"])
+    ).dt.days.fillna(0)
+
+    # Encode categoricals
+    status_map = {"notified": 0, "triaged": 1, "decided": 2, "approved": 3, "paid": 4, "declined": 5, "closed": 6}
+    df["claim_status_code"] = df["claim_status"].map(status_map).fillna(0)
+    df["policy_status_code"] = df["policy_status"].map(status_map).fillna(0)
+
+    # One-hot claim_type (top types)
+    type_dummies = pd.get_dummies(df["claim_type"], prefix="type")
+    df = pd.concat([df, type_dummies], axis=1)
+
+    return df
+
+
+def _build_pyg_data_from_features(df: "pd.DataFrame") -> List[Any]:
+    """Convert a feature DataFrame into a list of PyG Data objects.
+    2026-12-03 W31: builds ONE heterogeneous graph per (policy, member) cluster.
+    """
+    if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE:
+        raise RuntimeError("torch/torch_geometric required")
+    import pandas as pd
+
+    if df.empty:
+        logger.warning("Feature DataFrame is empty — no training data")
+        return []
+
+    # Group by policy_id to form connected subgraphs
+    data_list = []
+    numeric_cols = [c for c in df.columns if c not in {
+        "claim_id", "member_id", "policy_id", "claim_type",
+        "claim_status", "policy_status", "claim_created_at",
+        "notification_date", "decision_date", "payment_date",
+        "member_registration_date", "policy_effective_date", "policy_expiry_date",
+        "fraud_label",
+    } and df[c].dtype.kind in "iufcb"]
+
+    for policy_id, group in df.groupby("policy_id"):
+        if len(group) < 2:
+            continue
+        group = group.reset_index(drop=True)
+        # Node features: numeric columns
+        x = torch.tensor(group[numeric_cols].fillna(0).values, dtype=torch.float32)
+        # Edges: fully connect claims within the same policy (clique)
+        n = len(group)
+        src = []
+        dst = []
+        for i in range(n):
+            for j in range(i + 1, n):
+                src.extend([i, j])
+                dst.extend([j, i])
+        if not src:
+            src = list(range(n))
+            dst = list(range(n))
+        edge_index = torch.tensor([src, dst], dtype=torch.long)
+        # Labels: fraud_label (binary)
+        y = torch.tensor(group["fraud_label"].fillna(0).values, dtype=torch.long)
+        data = Data(x=x, edge_index=edge_index, y=y)
+        data_list.append(data)
+
+    logger.info("Built %d PyG Data objects from %d rows", len(data_list), len(df))
+    return data_list
+
+
+def _ensure_claim_graph_features(data_dir: str, dsn: str) -> str:
+    """Ensure claim_graph_features.parquet exists in lakehouse gold.
+    If absent, extract from Postgres and write via OpenDAL.
+    Returns the local or remote path for reading.
+    """
+    lakehouse_key = "gold/claim_graph_features.parquet"
+    local_path = os.path.join(data_dir, "gold", "claim_graph_features.parquet")
+
+    # Try OpenDAL first
+    try:
+        df = _read_parquet_from_lakehouse(lakehouse_key)
+        logger.info("Loaded claim_graph_features from lakehouse via OpenDAL (%d rows)", len(df))
+        # Save locally for fast re-read
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        df.to_parquet(local_path, index=False)
+        return local_path
+    except Exception as e:
+        logger.info("Lakehouse gold features not found (%s) — extracting from Postgres", e)
+
+    # Extract from Postgres
+    df = _extract_claim_graph_features_from_postgres(dsn)
+    if df.empty:
+        raise RuntimeError("No claim data available in Postgres for training")
+
+    # Write to local cache AND lakehouse via OpenDAL
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+    df.to_parquet(local_path, index=False)
+    try:
+        _write_parquet_to_lakehouse(df, lakehouse_key)
+    except Exception as e:
+        logger.warning("Failed to write features to lakehouse via OpenDAL: %s", e)
+
+    return local_path
+
+
+# ── Training entrypoint ──────────────────────────────────────────────────────
+
 def train_model(
     data_dir: str,
     model_dir: str,
     epochs: int = 100,
     lr: float = 0.001,
 ) -> ModelCard:
-    """Training entrypoint reading lakehouse gold features when present,
-    else Postgres extract (real SQL)."""
+    """Training entrypoint reading lakehouse gold features via OpenDAL,
+    falling back to Postgres extraction pipeline that writes back to lakehouse.
+    2026-12-03 W31: NEVER uses synthetic data on the production path.
+    """
     if not TORCH_AVAILABLE or not TORCH_GEOMETRIC_AVAILABLE:
         raise RuntimeError("torch/torch_geometric required for training")
 
-    import psycopg2
+    import pandas as pd
     from torch_geometric.data import DataLoader
 
-    # Try lakehouse first
-    lakehouse_path = os.path.join(data_dir, "gold", "claim_graph_features.parquet")
-    if os.path.exists(lakehouse_path):
-        logger.info("Loading training data from lakehouse: %s", lakehouse_path)
-        import pandas as pd
-        df = pd.read_parquet(lakehouse_path)
-        # TODO: convert DataFrame to PyG Data list
-        raise NotImplementedError("Lakehouse→PyG conversion not yet implemented")
-    else:
-        # Postgres extract — real SQL
-        dsn = os.getenv("DATABASE_URL", "postgresql://localhost/insureportal")
-        logger.info("Loading training data from Postgres: %s", dsn)
-        conn = psycopg2.connect(dsn)
-        cur = conn.cursor()
-        # Extract claim graph features
-        cur.execute("""
-            SELECT c.id, c.amount, c.status, c.claim_type, c.created_at,
-                   m.id as member_id, m.registration_date,
-                   p.id as policy_id, p.premium, p.product_id
-            FROM claims c
-            JOIN members m ON c.member_id = m.id
-            JOIN policies p ON c.policy_id = p.id
-            WHERE c.created_at > NOW() - INTERVAL '90 days'
-        """)
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
-        logger.info("Fetched %d rows from Postgres", len(rows))
+    dsn = os.getenv("DATABASE_URL", "postgresql://localhost/insureportal")
 
-        # Build synthetic training graph from rows
-        # (Full implementation would feature-engineer from rows)
-        # For now, create a deterministic fixture graph for reproducibility
-        data_list = _build_fixture_training_graph(rows)
+    # Ensure features exist (extract → OpenDAL if missing)
+    features_path = _ensure_claim_graph_features(data_dir, dsn)
+    df = pd.read_parquet(features_path)
+    logger.info("Loaded training features: %d rows, %d cols", len(df), len(df.columns))
+
+    # Convert to PyG Data list
+    data_list = _build_pyg_data_from_features(df)
+    if not data_list:
+        raise RuntimeError("No training graphs could be built from features")
+
+    # Determine input_dim from actual data
+    input_dim = data_list[0].x.shape[1]
+    logger.info("Training on %d graphs with input_dim=%d", len(data_list), input_dim)
 
     # Train
-    model = GraphSAGEModel(in_channels=16, hidden_channels=32, out_channels=1)
+    model = GraphSAGEModel(in_channels=input_dim, hidden_channels=32, out_channels=1)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     criterion = nn.BCELoss()
 
@@ -265,18 +464,24 @@ def train_model(
         purpose="Claim fraud scoring over insurance KG",
         version="1.0.0",
         validation_ref="services/model_governance/reports/gnn_v1.0.0.json",
+        input_dim=input_dim,
     )
     with open(os.path.join(model_dir, "MODEL_CARD.md"), "w") as f:
         f.write(_model_card_md(card))
     return card
 
 
+# ── Synthetic fixture (TEST / SANDBOX ONLY) ──────────────────────────────────
+# 2026-12-03 W31: _build_fixture_training_graph is REMOVED from the production
+# path. It is kept ONLY for unit tests that verify model structure without
+# requiring a database or lakehouse.
+
 def _build_fixture_training_graph(rows):
-    """Build a small deterministic training graph from Postgres rows."""
+    """Build a small deterministic training graph from Postgres rows.
+    TEST ONLY — never called from train_model() in production.
+    """
     if not TORCH_AVAILABLE:
         return []
-    # Simplified: create one Data object per batch of rows
-    # In production this would be a proper graph construction pipeline
     np.random.seed(42)
     num_nodes = max(10, len(rows))
     x = torch.randn(num_nodes, 16)
@@ -308,8 +513,9 @@ knowledge-graph subgraphs (claims, policies, members, devices, bank accounts,
 agents, garages).
 
 ## Training Data
-- Primary: lakehouse gold claim_graph_features (when present)
+- Primary: lakehouse gold claim_graph_features (OpenDAL-backed parquet)
 - Fallback: Postgres extract (claims JOIN members JOIN policies, 90-day window)
+  → feature-engineered → written to lakehouse gold via OpenDAL
 
 ## Validation
 See `{card.validation_ref}` for ART adversarial robustness report.
@@ -318,5 +524,5 @@ See `{card.validation_ref}` for ART adversarial robustness report.
 - GNN→FalkorDB: scores written back as node properties
 - FalkorDB→GNN: subgraphs exported directly from graph store
 
-## 2026-12-02 W17-B
+## 2026-12-03 W31
 """

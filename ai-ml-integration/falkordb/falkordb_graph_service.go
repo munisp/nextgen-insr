@@ -5,11 +5,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"regexp"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+// 2026-12-03 W31: All Cypher queries parameterized. Labels/rel-types validated
+// against strict allowlists before interpolation. Injection-attempt tests in
+// falkordb_graph_service_test.go.
+
+// VALID_LABEL_RE matches safe Cypher labels (alphanumeric + underscore).
+var VALID_LABEL_RE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
+// VALID_RELTYPE_RE matches safe Cypher relationship types.
+var VALID_RELTYPE_RE = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// VALID_ID_RE matches safe node/relationship IDs.
+var VALID_ID_RE = regexp.MustCompile(`^[A-Za-z0-9_\-:.]+$`)
 
 // FalkorDBClient provides graph database operations using FalkorDB (Redis-based graph DB)
 type FalkorDBClient struct {
@@ -21,12 +35,12 @@ type FalkorDBClient struct {
 
 // GraphMetrics tracks graph database performance
 type GraphMetrics struct {
-	QueriesExecuted   int64         `json:"queries_executed"`
-	NodesCreated      int64         `json:"nodes_created"`
-	EdgesCreated      int64         `json:"edges_created"`
-	AverageLatencyMs  float64       `json:"average_latency_ms"`
-	TotalLatencyMs    int64         `json:"total_latency_ms"`
-	Errors            int64         `json:"errors"`
+	QueriesExecuted  int64   `json:"queries_executed"`
+	NodesCreated     int64   `json:"nodes_created"`
+	EdgesCreated     int64   `json:"edges_created"`
+	AverageLatencyMs float64 `json:"average_latency_ms"`
+	TotalLatencyMs   int64   `json:"total_latency_ms"`
+	Errors           int64   `json:"errors"`
 }
 
 // Node represents a graph node
@@ -59,19 +73,19 @@ type QueryResult struct {
 
 // FraudNetwork represents a fraud detection network
 type FraudNetwork struct {
-	Nodes           []FraudNode       `json:"nodes"`
-	Edges           []FraudEdge       `json:"edges"`
-	RiskScore       float64           `json:"risk_score"`
-	FraudIndicators []string          `json:"fraud_indicators"`
-	Clusters        []FraudCluster    `json:"clusters"`
+	Nodes           []FraudNode    `json:"nodes"`
+	Edges           []FraudEdge    `json:"edges"`
+	RiskScore       float64        `json:"risk_score"`
+	FraudIndicators []string       `json:"fraud_indicators"`
+	Clusters        []FraudCluster `json:"clusters"`
 }
 
 // FraudNode represents a node in the fraud network
 type FraudNode struct {
-	ID         string  `json:"id"`
-	Type       string  `json:"type"`
-	RiskScore  float64 `json:"risk_score"`
-	IsFlagged  bool    `json:"is_flagged"`
+	ID         string                 `json:"id"`
+	Type       string                 `json:"type"`
+	RiskScore  float64                `json:"risk_score"`
+	IsFlagged  bool                   `json:"is_flagged"`
 	Properties map[string]interface{} `json:"properties"`
 }
 
@@ -94,11 +108,11 @@ type FraudCluster struct {
 
 // CustomerRelationship represents customer relationship data
 type CustomerRelationship struct {
-	CustomerID       string                   `json:"customer_id"`
-	RelatedCustomers []RelatedCustomer        `json:"related_customers"`
-	SharedPolicies   []string                 `json:"shared_policies"`
-	SharedAgents     []string                 `json:"shared_agents"`
-	NetworkScore     float64                  `json:"network_score"`
+	CustomerID       string            `json:"customer_id"`
+	RelatedCustomers []RelatedCustomer `json:"related_customers"`
+	SharedPolicies   []string          `json:"shared_policies"`
+	SharedAgents     []string          `json:"shared_agents"`
+	NetworkScore     float64           `json:"network_score"`
 }
 
 // RelatedCustomer represents a related customer
@@ -150,7 +164,11 @@ func (c *FalkorDBClient) ExecuteQuery(ctx context.Context, query string, params 
 	// Build the GRAPH.QUERY command
 	args := []interface{}{"GRAPH.QUERY", c.graphName, query}
 	if params != nil {
-		paramsJSON, _ := json.Marshal(params)
+		paramsJSON, err := json.Marshal(params)
+		if err != nil {
+			c.recordError()
+			return nil, fmt.Errorf("failed to marshal query params: %w", err)
+		}
 		args = append(args, "--params", string(paramsJSON))
 	}
 
@@ -229,25 +247,65 @@ func (c *FalkorDBClient) parseQueryResult(result []interface{}) *QueryResult {
 	return qr
 }
 
-// CreateCustomerNode creates a customer node in the graph
-func (c *FalkorDBClient) CreateCustomerNode(ctx context.Context, customer map[string]interface{}) error {
-	customerID := customer["customer_id"].(string)
-	name := customer["name"].(string)
-	segment := customer["segment"].(string)
-	riskScore := customer["risk_score"].(float64)
+// validateID checks that an identifier is safe for Cypher property values.
+// 2026-12-03 W31: IDs are parameterized; this is defense-in-depth.
+func validateID(id string) error {
+	if id == "" {
+		return fmt.Errorf("empty id")
+	}
+	if !VALID_ID_RE.MatchString(id) {
+		return fmt.Errorf("invalid id format: %q", id)
+	}
+	return nil
+}
 
-	query := fmt.Sprintf(`
+// validateLabel checks that a label is safe for Cypher label position.
+// Labels/rel-types CANNOT be parameterized in Cypher; allowlist is required.
+func validateLabel(label string) error {
+	if !VALID_LABEL_RE.MatchString(label) {
+		return fmt.Errorf("invalid label: %q (must match %s)", label, VALID_LABEL_RE.String())
+	}
+	return nil
+}
+
+// validateRelType checks that a relationship type is safe.
+func validateRelType(relType string) error {
+	if !VALID_RELTYPE_RE.MatchString(relType) {
+		return fmt.Errorf("invalid relationship type: %q (must match %s)", relType, VALID_RELTYPE_RE.String())
+	}
+	return nil
+}
+
+// CreateCustomerNode creates a customer node in the graph
+// 2026-12-03 W31: fully parameterized; no string interpolation of user values.
+func (c *FalkorDBClient) CreateCustomerNode(ctx context.Context, customer map[string]interface{}) error {
+	customerID, _ := customer["customer_id"].(string)
+	name, _ := customer["name"].(string)
+	segment, _ := customer["segment"].(string)
+	riskScore, _ := customer["risk_score"].(float64)
+
+	if err := validateID(customerID); err != nil {
+		return fmt.Errorf("invalid customer_id: %w", err)
+	}
+
+	query := `
 		CREATE (c:Customer {
-			id: '%s',
-			name: '%s',
-			segment: '%s',
-			risk_score: %f,
+			id: $customer_id,
+			name: $name,
+			segment: $segment,
+			risk_score: $risk_score,
 			created_at: datetime()
 		})
 		RETURN c
-	`, customerID, name, segment, riskScore)
+	`
+	params := map[string]interface{}{
+		"customer_id": customerID,
+		"name":        name,
+		"segment":     segment,
+		"risk_score":  riskScore,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create customer node: %w", err)
 	}
@@ -260,24 +318,35 @@ func (c *FalkorDBClient) CreateCustomerNode(ctx context.Context, customer map[st
 }
 
 // CreatePolicyNode creates a policy node in the graph
+// 2026-12-03 W31: fully parameterized.
 func (c *FalkorDBClient) CreatePolicyNode(ctx context.Context, policy map[string]interface{}) error {
-	policyID := policy["policy_id"].(string)
-	policyType := policy["policy_type"].(string)
-	premium := policy["premium"].(float64)
-	status := policy["status"].(string)
+	policyID, _ := policy["policy_id"].(string)
+	policyType, _ := policy["policy_type"].(string)
+	premium, _ := policy["premium"].(float64)
+	status, _ := policy["status"].(string)
 
-	query := fmt.Sprintf(`
+	if err := validateID(policyID); err != nil {
+		return fmt.Errorf("invalid policy_id: %w", err)
+	}
+
+	query := `
 		CREATE (p:Policy {
-			id: '%s',
-			type: '%s',
-			premium: %f,
-			status: '%s',
+			id: $policy_id,
+			type: $type,
+			premium: $premium,
+			status: $status,
 			created_at: datetime()
 		})
 		RETURN p
-	`, policyID, policyType, premium, status)
+	`
+	params := map[string]interface{}{
+		"policy_id": policyID,
+		"type":      policyType,
+		"premium":   premium,
+		"status":    status,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create policy node: %w", err)
 	}
@@ -290,26 +359,38 @@ func (c *FalkorDBClient) CreatePolicyNode(ctx context.Context, policy map[string
 }
 
 // CreateClaimNode creates a claim node in the graph
+// 2026-12-03 W31: fully parameterized.
 func (c *FalkorDBClient) CreateClaimNode(ctx context.Context, claim map[string]interface{}) error {
-	claimID := claim["claim_id"].(string)
-	claimType := claim["claim_type"].(string)
-	amount := claim["amount"].(float64)
-	status := claim["status"].(string)
-	fraudScore := claim["fraud_score"].(float64)
+	claimID, _ := claim["claim_id"].(string)
+	claimType, _ := claim["claim_type"].(string)
+	amount, _ := claim["amount"].(float64)
+	status, _ := claim["status"].(string)
+	fraudScore, _ := claim["fraud_score"].(float64)
 
-	query := fmt.Sprintf(`
+	if err := validateID(claimID); err != nil {
+		return fmt.Errorf("invalid claim_id: %w", err)
+	}
+
+	query := `
 		CREATE (cl:Claim {
-			id: '%s',
-			type: '%s',
-			amount: %f,
-			status: '%s',
-			fraud_score: %f,
+			id: $claim_id,
+			type: $type,
+			amount: $amount,
+			status: $status,
+			fraud_score: $fraud_score,
 			created_at: datetime()
 		})
 		RETURN cl
-	`, claimID, claimType, amount, status, fraudScore)
+	`
+	params := map[string]interface{}{
+		"claim_id":    claimID,
+		"type":        claimType,
+		"amount":      amount,
+		"status":      status,
+		"fraud_score": fraudScore,
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create claim node: %w", err)
 	}
@@ -322,20 +403,43 @@ func (c *FalkorDBClient) CreateClaimNode(ctx context.Context, claim map[string]i
 }
 
 // CreateRelationship creates a relationship between two nodes
+// 2026-12-03 W31: relationship type validated against allowlist; node IDs
+// parameterized; properties parameterized as JSON blob.
 func (c *FalkorDBClient) CreateRelationship(ctx context.Context, sourceID, targetID, relType string, properties map[string]interface{}) error {
-	propsStr := ""
-	if properties != nil {
-		propsJSON, _ := json.Marshal(properties)
-		propsStr = string(propsJSON)
+	if err := validateID(sourceID); err != nil {
+		return fmt.Errorf("invalid source_id: %w", err)
+	}
+	if err := validateID(targetID); err != nil {
+		return fmt.Errorf("invalid target_id: %w", err)
+	}
+	if err := validateRelType(relType); err != nil {
+		return err
 	}
 
-	query := fmt.Sprintf(`
-		MATCH (a {id: '%s'}), (b {id: '%s'})
-		CREATE (a)-[r:%s %s]->(b)
-		RETURN r
-	`, sourceID, targetID, relType, propsStr)
+	params := map[string]interface{}{
+		"source_id": sourceID,
+		"target_id": targetID,
+	}
+	if properties != nil {
+		params["props"] = properties
+	}
 
-	_, err := c.ExecuteQuery(ctx, query, nil)
+	var query string
+	if properties != nil {
+		query = fmt.Sprintf(`
+			MATCH (a {id: $source_id}), (b {id: $target_id})
+			CREATE (a)-[r:%s $props]->(b)
+			RETURN r
+		`, relType)
+	} else {
+		query = fmt.Sprintf(`
+			MATCH (a {id: $source_id}), (b {id: $target_id})
+			CREATE (a)-[r:%s]->(b)
+			RETURN r
+		`, relType)
+	}
+
+	_, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return fmt.Errorf("failed to create relationship: %w", err)
 	}
@@ -356,7 +460,13 @@ func (c *FalkorDBClient) DetectFraudNetwork(ctx context.Context, customerIDs []s
 		Clusters:        make([]FraudCluster, 0),
 	}
 
-	// Query for suspicious patterns
+	// Validate all customer IDs before use
+	for _, id := range customerIDs {
+		if err := validateID(id); err != nil {
+			return nil, fmt.Errorf("invalid customer id in detect: %w", err)
+		}
+	}
+
 	// Pattern 1: Multiple claims from connected customers
 	multiClaimQuery := `
 		MATCH (c1:Customer)-[:HAS_POLICY]->(p:Policy)-[:HAS_CLAIM]->(cl:Claim)
@@ -402,10 +512,10 @@ func (c *FalkorDBClient) DetectFraudNetwork(ctx context.Context, customerIDs []s
 	sharedInfoQuery := `
 		MATCH (c1:Customer), (c2:Customer)
 		WHERE c1 <> c2 AND (c1.phone = c2.phone OR c1.email = c2.email OR c1.address = c2.address)
-		RETURN c1.id as customer1, c2.id as customer2, 
-			   CASE WHEN c1.phone = c2.phone THEN 'phone' 
-			        WHEN c1.email = c2.email THEN 'email' 
-			        ELSE 'address' END as shared_field
+		RETURN c1.id as customer1, c2.id as customer2,
+			   CASE WHEN c1.phone = c2.phone THEN 'phone'
+					WHEN c1.email = c2.email THEN 'email'
+					ELSE 'address' END as shared_field
 		LIMIT 100
 	`
 
@@ -499,19 +609,25 @@ func (c *FalkorDBClient) detectFraudClusters(nodes []FraudNode, edges []FraudEdg
 }
 
 // GetCustomerRelationships gets all relationships for a customer
+// 2026-12-03 W31: fully parameterized.
 func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerID string) (*CustomerRelationship, error) {
-	query := fmt.Sprintf(`
-		MATCH (c:Customer {id: '%s'})
+	if err := validateID(customerID); err != nil {
+		return nil, fmt.Errorf("invalid customer_id: %w", err)
+	}
+
+	query := `
+		MATCH (c:Customer {id: $customer_id})
 		OPTIONAL MATCH (c)-[r:RELATED_TO]-(related:Customer)
 		OPTIONAL MATCH (c)-[:HAS_POLICY]->(p:Policy)<-[:HAS_POLICY]-(shared:Customer)
 		OPTIONAL MATCH (c)-[:MANAGED_BY]->(a:Agent)<-[:MANAGED_BY]-(agentShared:Customer)
-		RETURN c, 
+		RETURN c,
 			   collect(DISTINCT {id: related.id, type: type(r)}) as related_customers,
 			   collect(DISTINCT p.id) as shared_policies,
 			   collect(DISTINCT a.id) as shared_agents
-	`, customerID)
+	`
+	params := map[string]interface{}{"customer_id": customerID}
 
-	result, err := c.ExecuteQuery(ctx, query, nil)
+	result, err := c.ExecuteQuery(ctx, query, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get customer relationships: %w", err)
 	}
@@ -525,7 +641,7 @@ func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerI
 
 	if len(result.Records) > 0 {
 		record := result.Records[0]
-		
+
 		if related, ok := record["related_customers"].([]interface{}); ok {
 			for _, r := range related {
 				if rMap, ok := r.(map[string]interface{}); ok {
@@ -561,13 +677,32 @@ func (c *FalkorDBClient) GetCustomerRelationships(ctx context.Context, customerI
 }
 
 // FindShortestPath finds the shortest path between two entities
+// 2026-12-03 W31: fully parameterized; maxHops capped to [1,10].
 func (c *FalkorDBClient) FindShortestPath(ctx context.Context, sourceID, targetID string, maxHops int) (*QueryResult, error) {
-	query := fmt.Sprintf(`
-		MATCH path = shortestPath((a {id: '%s'})-[*..%d]-(b {id: '%s'}))
-		RETURN path, length(path) as path_length
-	`, sourceID, maxHops, targetID)
+	if err := validateID(sourceID); err != nil {
+		return nil, fmt.Errorf("invalid source_id: %w", err)
+	}
+	if err := validateID(targetID); err != nil {
+		return nil, fmt.Errorf("invalid target_id: %w", err)
+	}
+	if maxHops < 1 {
+		maxHops = 1
+	}
+	if maxHops > 10 {
+		maxHops = 10
+	}
 
-	return c.ExecuteQuery(ctx, query, nil)
+	query := `
+		MATCH path = shortestPath((a {id: $source_id})-[*..$max_hops]-(b {id: $target_id}))
+		RETURN path, length(path) as path_length
+	`
+	params := map[string]interface{}{
+		"source_id": sourceID,
+		"target_id": targetID,
+		"max_hops":  maxHops,
+	}
+
+	return c.ExecuteQuery(ctx, query, params)
 }
 
 // GetGraphStatistics returns statistics about the graph

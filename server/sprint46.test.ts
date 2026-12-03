@@ -475,7 +475,11 @@ describe("Sprint 46: Data Integrity", () => {
     // 2026-12-03 (W28): 374 + 4 = 378 — act_ifrs17_cohorts, rbc_factor_versions,
     // act_model_lifecycle_events, ri_claim_cessions (migration 0123).
     // Honest-count drift, not a weakening; measured via information_schema at runtime.
-    expect(stats.totalTables).toBe(378);
+    // 2026-12-06 (W31-rev1): 378 + 6 = 384 — lakehouse_dlq, lakehouse_metrics,
+    // lakehouse_query_log, customer_feedback, lakehouse_schema_registry,
+    // lakehouse_workflow_runs (migration 0124). Honest-count drift, not a weakening;
+    // measured via information_schema at runtime.
+    expect(stats.totalTables).toBe(384);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

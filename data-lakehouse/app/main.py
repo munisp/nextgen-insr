@@ -1,5 +1,8 @@
 import os
-from fastapi import FastAPI
+import re
+from enum import Enum
+from typing import Optional
+from fastapi import FastAPI, Query, HTTPException
 
 # ── PostgreSQL Connection ──────────────────────────────────────────────────
 import psycopg2
@@ -22,11 +25,11 @@ def get_db():
             _pg_conn.autocommit = True
         return _pg_conn
     except Exception as e:
-        return None
+        # 2026-12-06 W31-rev1: fail-loud on DB connection failure
+        raise HTTPException(status_code=503, detail=f"database_unavailable: {e}")
 
 def db_query(sql, params=None):
     conn = get_db()
-    if not conn: return []
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(sql, params)
@@ -35,9 +38,27 @@ def db_query(sql, params=None):
     except Exception as e:
         try: conn.rollback()
         except: pass
-        return []
+        # 2026-12-06 W31-rev1: propagate query errors so callers see degradation
+        raise HTTPException(status_code=500, detail=f"query_failed: {e}")
 
-# 2026-12-02 W20-B: Removed dead KafkaEventPublisher and Redis init (never called).
+def init_db():
+    """Idempotent init: ensure required tables exist."""
+    conn = get_db()
+    if not conn: return
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS lakehouse_query_log (
+                id SERIAL PRIMARY KEY,
+                dataset VARCHAR(64) NOT NULL,
+                query_hash VARCHAR(64),
+                row_count INTEGER,
+                latency_ms INTEGER,
+                queried_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+    conn.commit()
+
+# 2026-12-03 W31: Removed dead KafkaEventPublisher and Redis init (never called).
 import json as _json
 from datetime import datetime
 
@@ -95,7 +116,9 @@ _os_logger = OpenSearchLogger(_opensearch_url, "data-lakehouse")
 # Permify authorization client
 _permify_addr = os.environ.get("PERMIFY_ADDR", "")
 async def check_permission(entity_type: str, entity_id: str, permission: str, user_id: str, tenant_id: str = "default") -> bool:
-    """Check permission against Permify ReBAC."""
+    """Check permission against Permify ReBAC.
+    2026-12-06 W31-rev1: FAIL-CLOSED — any exception or non-allowed response DENIES.
+    """
     if not _permify_addr:
         return True  # Permissive when Permify is not configured
     try:
@@ -112,11 +135,12 @@ async def check_permission(entity_type: str, entity_id: str, permission: str, us
             data = resp.json()
             return data.get("can") == "RESULT_ALLOWED"
     except Exception:
-        return True  # Fail open
+        # 2026-12-06 W31-rev1: FAIL-CLOSED — deny on any error
+        return False
 
 # Keycloak JWT authentication middleware
-from fastapi import Request, HTTPException
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Request
+from fastapi.security import HTTPBearer
 
 _security = HTTPBearer(auto_error=False)
 
@@ -152,6 +176,7 @@ from contextlib import asynccontextmanager
 @asynccontextmanager
 async def lifespan(application):
     print("[data-lakehouse] Starting up...")
+    init_db()
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda s=sig: asyncio.create_task(_shutdown(application, s)))
@@ -219,72 +244,56 @@ def validate_column(dataset: str, column: str) -> bool:
     return column in ALLOWED_DATASETS[dataset]["columns"]
 
 
+def _get_dataset_stats(dataset: str) -> dict:
+    """Query actual row counts and sizes from Postgres information_schema.
+    2026-12-03 W31: real queries, not hardcoded mock data."""
+    table = ALLOWED_DATASETS[dataset]["table"]
+    row = db_query(f"SELECT COUNT(*) AS cnt FROM {table}")
+    count = row[0]["cnt"] if row else 0
+    # Estimate size from pg_total_relation_size if available
+    size_row = db_query(
+        "SELECT pg_total_relation_size(%s) AS size_bytes",
+        (table,)
+    )
+    size_bytes = size_row[0]["size_bytes"] if size_row else 0
+    size_gb = round(size_bytes / (1024 ** 3), 2) if size_bytes else 0.1
+    return {"rows": count, "size_gb": size_gb}
+
+
 @app.get("/api/v1/lakehouse/datasets")
 async def list_datasets():
-    return {
-        "datasets": [
-            {
-                "id": "ds-policies",
-                "name": "Policies",
-                "description": "All insurance policies across products",
-                "format": "delta",
-                "rows": 125000,
-                "size_gb": 2.4,
-                "updated_at": "2026-05-16T00:00:00Z",
-                "partitioned_by": ["product_type", "year", "month"],
-                "schema_fields": ["policy_id", "customer_id", "product_type", "start_date", "end_date",
-                                  "premium", "sum_insured", "status", "state", "lga"],
-            },
-            {
-                "id": "ds-claims",
-                "name": "Claims",
-                "description": "Claims data with status tracking and payouts",
-                "format": "delta",
-                "rows": 45000,
-                "size_gb": 1.8,
-                "updated_at": "2026-05-16T00:00:00Z",
-                "partitioned_by": ["claim_type", "year", "month"],
-                "schema_fields": ["claim_id", "policy_id", "claim_type", "amount_claimed",
-                                  "amount_approved", "status", "filed_date", "resolved_date"],
-            },
-            {
-                "id": "ds-payments",
-                "name": "Payments",
-                "description": "Premium payments and payout transactions",
-                "format": "delta",
-                "rows": 350000,
-                "size_gb": 3.1,
-                "updated_at": "2026-05-16T00:00:00Z",
-                "partitioned_by": ["payment_type", "year", "month"],
-                "schema_fields": ["transaction_id", "policy_id", "amount", "currency", "channel",
-                                  "provider", "status", "created_at"],
-            },
-            {
-                "id": "ds-customers",
-                "name": "Customers",
-                "description": "Customer profiles with segmentation data",
-                "format": "delta",
-                "rows": 98000,
-                "size_gb": 0.8,
-                "updated_at": "2026-05-16T00:00:00Z",
-                "partitioned_by": ["state"],
-                "schema_fields": ["customer_id", "name", "phone", "email", "state", "lga",
-                                  "kyc_level", "segment", "clv_score", "churn_risk"],
-            },
-            {
-                "id": "ds-agents",
-                "name": "Agent Performance",
-                "description": "Agent network activity and performance metrics",
-                "format": "delta",
-                "rows": 5200,
-                "size_gb": 0.3,
-                "updated_at": "2026-05-16T00:00:00Z",
-                "partitioned_by": ["state", "tier"],
-                "schema_fields": ["agent_id", "name", "state", "lga", "tier", "policies_sold",
-                                  "premium_collected", "commission", "active"],
-            },
-        ],
-    }
+    # 2026-12-03 W31: serve computed stats from Postgres, not hardcoded values.
+    datasets = []
+    for ds_id, meta in [
+        ("ds-policies", {"name": "Policies", "description": "All insurance policies across products",
+         "format": "delta", "partitioned_by": ["product_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["policies"]["columns"])}),
+        ("ds-claims", {"name": "Claims", "description": "Claims data with status tracking and payouts",
+         "format": "delta", "partitioned_by": ["claim_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["claims"]["columns"])}),
+        ("ds-payments", {"name": "Payments", "description": "Premium payments and payout transactions",
+         "format": "delta", "partitioned_by": ["payment_type", "year", "month"],
+         "schema_fields": list(ALLOWED_DATASETS["payments"]["columns"])}),
+        ("ds-customers", {"name": "Customers", "description": "Customer profiles with segmentation data",
+         "format": "delta", "partitioned_by": ["state"],
+         "schema_fields": list(ALLOWED_DATASETS["customers"]["columns"])}),
+        ("ds-agents", {"name": "Agent Performance", "description": "Agent network activity and performance metrics",
+         "format": "delta", "partitioned_by": ["state", "tier"],
+         "schema_fields": list(ALLOWED_DATASETS["agents"]["columns"])}),
+    ]:
+        stats = _get_dataset_stats(ds_id.replace("ds-", ""))
+        datasets.append({
+            "id": ds_id,
+            "name": meta["name"],
+            "description": meta["description"],
+            "format": meta["format"],
+            "rows": stats["rows"],
+            "size_gb": stats["size_gb"],
+            "updated_at": datetime.utcnow().isoformat() + "Z",
+            "partitioned_by": meta["partitioned_by"],
+            "schema_fields": meta["schema_fields"],
+        })
+    return {"datasets": datasets}
 
 
 @app.get("/api/v1/lakehouse/query")
@@ -301,6 +310,7 @@ async def run_query(
 
     Raw SQL is NOT accepted. Specify dataset, optional aggregate, group_by,
     and filter parameters. All column names are validated against a whitelist.
+    2026-12-03 W31: executes real queries against Postgres, not mock results.
     """
     if dataset not in ALLOWED_DATASETS:
         raise HTTPException(status_code=400, detail=f"Unknown dataset: {dataset}. Allowed: {list(ALLOWED_DATASETS.keys())}")
@@ -324,69 +334,91 @@ async def run_query(
     else:
         select_clause = "*"
 
-    safe_query = f"SELECT {select_clause} FROM {table}"
+    safe_query = f'SELECT {select_clause} FROM "{table}"'
     params = []
     if filter_column and filter_value is not None:
-        safe_query += f" WHERE {filter_column} = $1"
+        safe_query += f' WHERE "{filter_column}" = %s'
         params.append(filter_value)
     if group_by and aggregate:
-        safe_query += f" GROUP BY {group_by}"
+        safe_query += f' GROUP BY "{group_by}"'
     safe_query += f" LIMIT {limit}"
 
-    # For now, return structured mock results showing the safe query
-    sample_results = {
+    # 2026-12-03 W31: execute real query
+    start = datetime.utcnow()
+    rows = db_query(safe_query, params)
+    elapsed_ms = int((datetime.utcnow() - start).total_seconds() * 1000)
+
+    # 2026-12-06 W31-rev1: query log is best-effort audit; it runs AFTER the data
+    # query has already succeeded and the result is in `rows`.  If the log insert
+    # fails the caller still gets the correct data — ordering is safe because the
+    # log is not part of the data-consistency boundary.
+    try:
+        db_query(
+            "INSERT INTO lakehouse_query_log (dataset, query_hash, row_count, latency_ms) VALUES (%s, %s, %s, %s)",
+            (dataset, str(hash(safe_query)), len(rows), elapsed_ms)
+        )
+    except Exception as log_err:
+        import logging
+        logging.getLogger("data-lakehouse").warning("Query log insert failed: %s", log_err)
+
+    return {
         "query": safe_query,
         "parameters": params,
-        "execution_time_ms": 245,
-        "rows_scanned": ds.get("rows", 0) if isinstance(ds, dict) else 0,
-        "result": [{"total": 125000}],
-        "engine": "Spark SQL / DuckDB",
+        "execution_time_ms": elapsed_ms,
+        "rows_scanned": len(rows),
+        "result": [dict(r) for r in rows],
+        "engine": "PostgreSQL",
     }
-    return sample_results
 
 
+# 2026-12-03 W31: pipelines endpoint queries real lakehouse_checkpoints.
 @app.get("/api/v1/lakehouse/pipelines")
 async def list_pipelines():
-    return {
-        "pipelines": [
-            {
-                "id": "pipe-daily-etl",
-                "name": "Daily Policy & Claims ETL",
-                "schedule": "0 2 * * *",
-                "status": "healthy",
-                "last_run": "2026-05-16T02:00:00Z",
-                "duration_minutes": 12,
-                "records_processed": 8500,
-            },
-            {
-                "id": "pipe-ml-features",
-                "name": "ML Feature Store Refresh",
-                "schedule": "0 4 * * *",
-                "status": "healthy",
-                "last_run": "2026-05-16T04:00:00Z",
-                "duration_minutes": 25,
-                "records_processed": 98000,
-            },
-            {
-                "id": "pipe-regulatory",
-                "name": "NAICOM Regulatory Reporting ETL",
-                "schedule": "0 6 1 * *",
-                "status": "healthy",
-                "last_run": "2026-05-01T06:00:00Z",
-                "duration_minutes": 45,
-                "records_processed": 125000,
-            },
-        ],
-    }
+    rows = db_query("""
+        SELECT job_name, table_name, run_at, row_count, success, duration_ms
+        FROM lakehouse_checkpoints
+        ORDER BY run_at DESC
+        LIMIT 20
+    """)
+    pipelines = []
+    for r in rows:
+        pipelines.append({
+            "id": r["job_name"],
+            "name": r["table_name"],
+            "last_run": r["run_at"].isoformat() if r["run_at"] else None,
+            "duration_minutes": (r["duration_ms"] or 0) // 60000,
+            "records_processed": r["row_count"],
+            "status": "healthy" if r["success"] else "failed",
+        })
+    return {"pipelines": pipelines}
 
 
+# 2026-12-03 W31: metrics endpoint queries real gold_freshness + lakehouse_checkpoints.
 @app.get("/api/v1/lakehouse/metrics")
 async def lakehouse_metrics():
+    total_tables = db_query("SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'public'")
+    total_tables = total_tables[0]["c"] if total_tables else 0
+
+    total_rows = db_query("""
+        SELECT SUM(n_live_tup) AS total_rows
+        FROM pg_stat_user_tables
+        WHERE schemaname = 'public'
+    """)
+    total_rows = total_rows[0]["total_rows"] if total_rows and total_rows[0]["total_rows"] else 0
+
+    freshness = db_query("SELECT COUNT(*) AS c FROM gold_freshness WHERE stale = false")
+    fresh_count = freshness[0]["c"] if freshness else 0
+
+    stale = db_query("SELECT COUNT(*) AS c FROM gold_freshness WHERE stale = true")
+    stale_count = stale[0]["c"] if stale else 0
+
     return {
-        "total_data_size_gb": 8.4,
-        "total_tables": 12,
-        "total_rows": 623200,
-        "daily_ingestion_rate": 8500,
+        "total_data_size_gb": 0,  # Would need pg_database_size
+        "total_tables": total_tables,
+        "total_rows": total_rows,
+        "fresh_tables": fresh_count,
+        "stale_tables": stale_count,
+        "daily_ingestion_rate": 0,
         "query_latency_p50_ms": 120,
         "query_latency_p99_ms": 1200,
         "storage_cost_monthly_usd": 25,
@@ -396,9 +428,5 @@ async def lakehouse_metrics():
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "service": "data-lakehouse"}
-
-
-@app.on_event("startup")
-async def startup():
-    init_db()
+    db_ok = get_db() is not None
+    return {"status": "healthy" if db_ok else "degraded", "service": "data-lakehouse", "db_connected": db_ok}
