@@ -200,6 +200,22 @@ export const ENV = {
     10
   ),
 
+  // ── Apache OpenDAL unified storage abstraction (W29) ─────────────────────────
+  opendalScheme: optEnv("OPENDAL_SCHEME", "s3"),
+  opendalS3Bucket: optEnv("OPENDAL_S3_BUCKET", "insureportal-uploads"),
+  opendalS3Region: optEnv("OPENDAL_S3_REGION", "us-east-1"),
+  opendalS3Endpoint: optEnv("OPENDAL_S3_ENDPOINT", "http://minio:9000"),
+  opendalS3AccessKeyId: process.env.OPENDAL_S3_ACCESS_KEY_ID ?? "",
+  opendalS3SecretAccessKey: process.env.OPENDAL_S3_SECRET_ACCESS_KEY ?? "",
+  opendalFsRoot: optEnv("OPENDAL_FS_ROOT", "/tmp/opendal-fs"),
+  // Optional WORM / versioning passthrough for ransomware resilience
+  opendalS3EnableVersioning: optEnv("OPENDAL_S3_ENABLE_VERSIONING", "false") === "true",
+  opendalS3ObjectLockMode: optEnv("OPENDAL_S3_OBJECT_LOCK_MODE", ""),
+  opendalS3ObjectLockRetainDays: parseInt(
+    process.env.OPENDAL_S3_OBJECT_LOCK_RETAIN_DAYS ?? "0",
+    10
+  ),
+
   // ── Internal security ────────────────────────────────────────────────────────
   // CRON_SECRET: shared secret for internal cron/scheduler → API calls.
   // INTERNAL_API_KEY: service-to-service auth header (X-Internal-Key).

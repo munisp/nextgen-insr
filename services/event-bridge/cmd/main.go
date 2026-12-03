@@ -1,5 +1,7 @@
-// Package main implements the Event Bridge — Kafka consumer → bronze landing on MinIO.
+// Package main implements the Event Bridge — Kafka consumer → bronze landing on object storage.
 // 2026-12-02 W17-A: Writes raw JSON envelopes to MinIO bronze-landing prefix.
+// 2026-12-03 W29: Config wrapped behind operator-style interface (OPENDAL_* env vars
+// with fallback to legacy MINIO_*). MinIO client KEPT — see MATURITY_NOTE below.
 // Exactly-once-ish via offset+partition+topic dedupe manifest in Postgres.
 // Graceful Kafka-down retry with exponential backoff.
 // Prometheus-style /healthz endpoint.
@@ -27,6 +29,18 @@ import (
 	_ "github.com/lib/pq"
 )
 
+// MATURITY_NOTE (W29):
+// The Apache OpenDAL Go binding (github.com/apache/opendal/bindings/go) is
+// available but at v0.1.16 (May 2026). Each backend requires a separate
+// companion module (opendal-go-services/<scheme>) with strict ABI compatibility
+// between the binding and the C library. For a critical Kafka consumer that
+// must not drop messages, the risk of ABI mismatch or runtime instability
+// outweighs the abstraction benefit. The MinIO client is mature, well-tested,
+// and already in use. We therefore KEEP minio-go but wrap config behind the
+// same operator-style interface so the deployment manifest is uniform.
+// When opendal-go reaches >=v1.0 with stable S3/MinIO companion modules,
+// migrate by replacing NewBronzeLanding with opendal.NewOperator("s3", ...).
+
 type DedupeKey struct {
 	Topic     string `json:"topic"`
 	Partition int32  `json:"partition"`
@@ -43,15 +57,17 @@ func (k DedupeKey) Hash() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Config unified behind operator-style env vars (W29).
+// Reads OPENDAL_* first, falls back to legacy MINIO_* / KAFKA_*.
 type Config struct {
 	KafkaBrokers   string
 	KafkaGroupID   string
 	KafkaTopics    []string
-	MinIOEndpoint  string
-	MinIOAccessKey string
-	MinIOSecretKey string
-	MinIOBucket    string
-	MinIOPrefix    string
+	StorageEndpoint  string
+	StorageAccessKey string
+	StorageSecretKey string
+	StorageBucket    string
+	StoragePrefix    string
 	PostgresDSN    string
 	Port           string
 	MaxRetries     int
@@ -63,15 +79,16 @@ func loadConfig() Config {
 		KafkaBrokers:   getEnv("KAFKA_BROKERS", "kafka:9092"),
 		KafkaGroupID:   getEnv("KAFKA_GROUP_ID", "event-bridge-bronze"),
 		KafkaTopics:    strings.Split(getEnv("KAFKA_TOPICS", "policy.created,claim.notified,payment.processed"), ","),
-		MinIOEndpoint:  getEnv("MINIO_ENDPOINT", "http://minio:9000"),
-		MinIOAccessKey: getEnv("MINIO_ACCESS_KEY", "minioadmin"),
-		MinIOSecretKey: getEnv("MINIO_SECRET_KEY", "minioadmin"),
-		MinIOBucket:    getEnv("MINIO_BUCKET", "bronze-landing"),
-		MinIOPrefix:    getEnv("MINIO_PREFIX", "events"),
-		PostgresDSN:    getEnv("POSTGRES_DSN", "postgresql://postgres:postgres@localhost:5432/insuretech"),
-		Port:           getEnv("PORT", "8080"),
-		MaxRetries:     5,
-		InitialBackoff: 1 * time.Second,
+		// W29: unified operator-style config — OPENDAL_* takes precedence, legacy MINIO_* fallback
+		StorageEndpoint:  getEnv("OPENDAL_S3_ENDPOINT", getEnv("MINIO_ENDPOINT", "http://minio:9000")),
+		StorageAccessKey: getEnv("OPENDAL_S3_ACCESS_KEY_ID", getEnv("MINIO_ACCESS_KEY", "minioadmin")),
+		StorageSecretKey: getEnv("OPENDAL_S3_SECRET_ACCESS_KEY", getEnv("MINIO_SECRET_KEY", "minioadmin")),
+		StorageBucket:    getEnv("OPENDAL_S3_BUCKET", getEnv("MINIO_BUCKET", "bronze-landing")),
+		StoragePrefix:    getEnv("OPENDAL_STORAGE_PREFIX", getEnv("MINIO_PREFIX", "events")),
+		PostgresDSN:      getEnv("POSTGRES_DSN", "postgresql://postgres:postgres@localhost:5432/insuretech"),
+		Port:             getEnv("PORT", "8080"),
+		MaxRetries:       5,
+		InitialBackoff:   1 * time.Second,
 	}
 }
 
@@ -130,8 +147,8 @@ type BronzLanding struct {
 }
 
 func NewBronzeLanding(cfg Config, dedupe *DedupeStore) (*BronzLanding, error) {
-	minioClient, err := minio.New(strings.TrimPrefix(cfg.MinIOEndpoint, "http://"), &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.MinIOAccessKey, cfg.MinIOSecretKey, ""),
+	minioClient, err := minio.New(strings.TrimPrefix(cfg.StorageEndpoint, "http://"), &minio.Options{
+		Creds:  credentials.NewStaticV4(cfg.StorageAccessKey, cfg.StorageSecretKey, ""),
 		Secure: false,
 	})
 	if err != nil {
@@ -139,17 +156,17 @@ func NewBronzeLanding(cfg Config, dedupe *DedupeStore) (*BronzLanding, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	exists, err := minioClient.BucketExists(ctx, cfg.MinIOBucket)
+	exists, err := minioClient.BucketExists(ctx, cfg.StorageBucket)
 	if err != nil {
 		return nil, fmt.Errorf("minio bucket check failed: %w", err)
 	}
 	if !exists {
-		if err := minioClient.MakeBucket(ctx, cfg.MinIOBucket, minio.MakeBucketOptions{}); err != nil {
+		if err := minioClient.MakeBucket(ctx, cfg.StorageBucket, minio.MakeBucketOptions{}); err != nil {
 			return nil, fmt.Errorf("minio bucket create failed: %w", err)
 		}
 	}
 	return &BronzLanding{
-		minio: minioClient, bucket: cfg.MinIOBucket, prefix: cfg.MinIOPrefix,
+		minio: minioClient, bucket: cfg.StorageBucket, prefix: cfg.StoragePrefix,
 		dedupe: dedupe, maxRetries: cfg.MaxRetries, backoff: cfg.InitialBackoff,
 	}, nil
 }
