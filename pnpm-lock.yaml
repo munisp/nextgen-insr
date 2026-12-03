@@ -336,6 +336,9 @@ importers:
       nodemailer:
         specifier: '>=10.1.4'
         version: 10.6.3
+      opendal:
+        specifier: ^0.47.0
+        version: 0.47.11
       openid-client:
         specifier: ^6.8.2
         version: 6.9.1
@@ -1928,6 +1931,48 @@ packages:
   '@nolyfill/is-core-module@1.0.39':
     resolution: {integrity: sha512-nn5ozdjYQpUCZlWGuxcJY/KpxkWQs4DcbMCmKojjyrYDEAGy4Ce19NN4v5MduafTwJlbKc99UA8YhSVqq9yPZA==}
     engines: {node: '>=12.4.0'}
+
+  '@opendal/lib-darwin-arm64@0.47.11':
+    resolution: {integrity: sha512-REgIIYN4Ew6ZyDvWYwlCptIhrazq4oQba/crGL6spxuns9U39taJBSy5DYkU6xmry+mfMuuU1nA2X6YRwXSAZw==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@opendal/lib-darwin-x64@0.47.11':
+    resolution: {integrity: sha512-dzbhJk2X2IOSAL1juYTE7HpOWbTTcJFUsgqFneZ2Abs0FGP8Q574p7Dnm4w96Cnx7YFosul8HUdwoZ6hI0INNw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@opendal/lib-linux-arm64-gnu@0.47.11':
+    resolution: {integrity: sha512-7HTjdsfyysxA+qjRRAheAwX7mfk0sVhbHw72W7/eGCmq3zhQdugSCZSumbrLIIUrlZvxhCQH9WVlbZ3j1CVlNw==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@opendal/lib-linux-arm64-musl@0.47.11':
+    resolution: {integrity: sha512-kDStQUALghrvKsFkSColy5agi1WDl0vz827F5pq90DwEw+PopNnRSA5U0EEF4+Vxm+Z4kPQlMo3ucpszNUlWnQ==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+
+  '@opendal/lib-linux-x64-gnu@0.47.11':
+    resolution: {integrity: sha512-wKFjxj90UUGIkRod8FOHjIsTc2ZshetDkctLQrjWSruYdYk3ZNNfSIU/l1mOFCsSR0ZG4BflHRoTjJbSu+L20A==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+
+  '@opendal/lib-win32-arm64-msvc@0.47.11':
+    resolution: {integrity: sha512-IS2BxxzBoxv7W1cYJlr6z3VsrajvEAUYOpnvDEJKHtEKfCnhWg+fI00WO8UH9JJBBoN3AaH5isMWx6j0Q/Mzgg==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@opendal/lib-win32-x64-msvc@0.47.11':
+    resolution: {integrity: sha512-30ReI56qlkL80C/09iRuLAahJkGnRqacWrk0VyzCc7f0RYoHPl2/uSMweNi9zER1lIK1+X1IKTncc/OGnZcxKw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [win32]
 
   '@opentelemetry/api-logs@0.214.0':
     resolution: {integrity: sha512-40lSJeqYO8Uz2Yj7u94/SJWE/wONa7rmMKjI1ZcIjgf3MHNHv1OZUCrCETGuaRF62d5pQD1wKIW+L4lmSMTzZA==}
@@ -6901,6 +6946,10 @@ packages:
   oniguruma-to-es@4.3.6:
     resolution: {integrity: sha512-csuQ9x3Yr0cEIs/Zgx/OEt9iBw9vqIunAPQkx19R/fiMq2oGVTgcMqO/V3Ybqefr1TBvosI6jU539ksaBULJyA==}
 
+  opendal@0.47.11:
+    resolution: {integrity: sha512-w7sneGk/xvSEiDtSv3ZQH3NoT48XRB3YIgWvF4m9fS5Acs6RCpYd6Tjl2s6Hcb7kPy1Wp99dJr7o5VJDJAow/g==}
+    engines: {node: '>= 10'}
+
   openid-client@6.9.1:
     resolution: {integrity: sha512-wysSRjtNRRpu1S/HCVaQ7LRPSNc42lhS1szB1SihVTcA2kAarpzKyvAd+sjFX41ky7iDblGerORC8ASwpt3zqA==}
 
@@ -9842,6 +9891,27 @@ snapshots:
       fastq: 1.20.3
 
   '@nolyfill/is-core-module@1.0.39': {}
+
+  '@opendal/lib-darwin-arm64@0.47.11':
+    optional: true
+
+  '@opendal/lib-darwin-x64@0.47.11':
+    optional: true
+
+  '@opendal/lib-linux-arm64-gnu@0.47.11':
+    optional: true
+
+  '@opendal/lib-linux-arm64-musl@0.47.11':
+    optional: true
+
+  '@opendal/lib-linux-x64-gnu@0.47.11':
+    optional: true
+
+  '@opendal/lib-win32-arm64-msvc@0.47.11':
+    optional: true
+
+  '@opendal/lib-win32-x64-msvc@0.47.11':
+    optional: true
 
   '@opentelemetry/api-logs@0.214.0':
     dependencies:
@@ -15514,6 +15584,16 @@ snapshots:
       oniguruma-parser: 0.12.2
       regex: 6.1.0
       regex-recursion: 6.0.2
+
+  opendal@0.47.11:
+    optionalDependencies:
+      '@opendal/lib-darwin-arm64': 0.47.11
+      '@opendal/lib-darwin-x64': 0.47.11
+      '@opendal/lib-linux-arm64-gnu': 0.47.11
+      '@opendal/lib-linux-arm64-musl': 0.47.11
+      '@opendal/lib-linux-x64-gnu': 0.47.11
+      '@opendal/lib-win32-arm64-msvc': 0.47.11
+      '@opendal/lib-win32-x64-msvc': 0.47.11
 
   openid-client@6.9.1:
     dependencies:
