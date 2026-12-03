@@ -978,17 +978,13 @@ export const actuaryAdminRouter = router({
         .from(rbcFactorVersions)
         .where(eq(rbcFactorVersions.versionName, input.versionName))
         .limit(1);
-
-      const effFrom = new Date(input.effectiveFrom);
-      const effTo = input.effectiveTo ? new Date(input.effectiveTo) : null;
-
       if (existing) {
         const updated = await db.transaction(async (tx) => {
           const [row] = await tx
             .update(rbcFactorVersions)
             .set({
-              effectiveFrom: effFrom,
-              effectiveTo: effTo,
+              effectiveFrom: input.effectiveFrom,
+              effectiveTo: input.effectiveTo ?? null,
               underwritingFactor: String(input.underwritingFactor),
               reservingFactor: String(input.reservingFactor),
               creditFactor: String(input.creditFactor),
@@ -1030,8 +1026,8 @@ export const actuaryAdminRouter = router({
           .insert(rbcFactorVersions)
           .values({
             versionName: input.versionName,
-            effectiveFrom: effFrom,
-            effectiveTo: effTo,
+            effectiveFrom: input.effectiveFrom,
+            effectiveTo: input.effectiveTo ?? null,
             underwritingFactor: String(input.underwritingFactor),
             reservingFactor: String(input.reservingFactor),
             creditFactor: String(input.creditFactor),

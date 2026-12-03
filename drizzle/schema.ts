@@ -7587,9 +7587,9 @@ export const actModelRegistry = pgTable(
     status: actModelStatusEnum("status").default("candidate").notNull(),
     approvedBy: integer("approvedBy"),
     // W28: model governance — validation report + reviewer attestation
-    validationReportUri: varchar("validation_report_uri", { length: 512 }),
-    reviewedBy: integer("reviewed_by"),
-    reviewedAt: timestamp("reviewed_at"),
+    validationReportUri: varchar("validationReportUri", { length: 512 }),
+    reviewedBy: integer("reviewedBy"),
+    reviewedAt: timestamp("reviewedAt"),
     tenantId: integer("tenantId"),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
     updatedAt: timestamp("updatedAt").defaultNow().notNull(),
