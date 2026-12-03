@@ -90,7 +90,21 @@ jobs:
 
       - name: gosec (SAST)
         working-directory: ${{ matrix.module }}
+        # 2026-12-04 (W34, security P1 #24): emit SARIF so findings land in
+        # the GitHub Security tab instead of only job logs.
+        run: gosec -exclude-generated -severity=high -confidence=high -fmt=sarif -out=gosec.sarif ./... || true
+
+      - name: gosec (SAST, blocking)
+        working-directory: ${{ matrix.module }}
         run: gosec -exclude-generated -severity=high -confidence=high ./...
+
+      - name: Upload gosec SARIF
+        if: always()
+        # 2026-12-04 (W34): pinned SHA resolved via commits API = v3.28.0.
+        uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
+        with:
+          sarif_file: ${{ matrix.module }}/gosec.sarif
+          category: gosec-${{ matrix.module }}
 
   # ── Dependency Vulnerability Scanning ─────────────────────────────────
   dependency-audit:
@@ -142,6 +156,39 @@ jobs:
               safety check -r "$svc/requirements.txt" --json 2>&1 || echo "::warning::safety found issues in $svc"
             fi
           done
+
+      - name: pip-audit (ALL Python services)
+        # 2026-12-04 (W34, security P1 #11): modern dependency audit across
+        # every Python requirements file (safety above covers only two).
+        run: |
+          pip install pip-audit==2.9.0
+          FOUND=0
+          for req in $(find . -maxdepth 3 -name "requirements.txt" -not -path "*/node_modules/*"); do
+            echo "=== pip-audit: $req ==="
+            pip-audit -r "$req" --progress-spinner=off 2>&1 || FOUND=1
+          done
+          if [ "$FOUND" -eq 1 ]; then
+            echo "::warning::pip-audit found vulnerabilities (review above)"
+          fi
+
+      - name: bandit (Python SAST, ALL services)
+        # 2026-12-04 (W34, security P1 #11): Python services had no SAST.
+        # High-severity/high-confidence only to keep signal honest; full
+        # report archived as artifact for triage.
+        run: |
+          pip install bandit==1.8.3
+          bandit -r . -x "./node_modules,./.git,./client,./dist" \
+            --severity-level high --confidence-level high -f txt -o bandit-report.txt || true
+          cat bandit-report.txt
+
+      - name: Upload bandit report
+        if: always()
+        # 2026-12-04 (W34): pinned SHA resolved via commits API = v4.4.3.
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: bandit-report
+          path: bandit-report.txt
+          retention-days: 30
 
   # ── SAST: Semgrep ────────────────────────────────────────────────────
   sast:

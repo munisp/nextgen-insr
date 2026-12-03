@@ -1,0 +1,44 @@
+# 2026-12-04 (W34, security P1 #13): Falco runtime threat detection.
+# eBPF-driven syscall monitoring on every node; alerts route to the
+# platform alerting webhook. Falco chart version pinned for reproducibility.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: falco
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+---
+# Installed via: helm install falco falcosecurity/falco --version 4.21.3 -n falco -f k8s/security/falco-values.yaml
+# This manifest carries the custom rules + values so the install is
+# reproducible from the repo alone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: falco-custom-rules
+  namespace: falco
+data:
+  insurance-rules.yaml: |
+    # Runtime rules tuned for the insurance platform workloads.
+    - rule: Unexpected outbound to non-ledger host from tb-client
+      desc: TigerBeetle clients must only reach the TB cluster and Postgres
+      condition: >
+        outbound and k8s.ns.name = "insurance" and
+        container.image.repository endswith "insureportal" and
+        not fd.sip in (tigerbeetle_cluster_ips)
+      output: "Unexpected egress from insureportal (%proc.cmdline → %fd.sip)"
+      priority: WARNING
+    - rule: Shell spawned in payment container
+      desc: No interactive shell should ever run in payment/ledger pods
+      condition: >
+        spawned_process and k8s.ns.name = "insurance" and
+        proc.name in (bash, sh, zsh) and
+        container.image.repository contains "payment"
+      output: "Shell in payment pod (%user.name %proc.cmdline %k8s.pod.name)"
+      priority: CRITICAL
+    - rule: Sensitive file read outside config mount
+      desc: Reads of /etc/shadow, private keys, or mounted secrets by apps
+      condition: >
+        open_read and k8s.ns.name = "insurance" and
+        fd.name startswith /etc/secrets and not proc.name in (node, python3)
+      output: "Secret read by unexpected proc (%proc.name %fd.name %k8s.pod.name)"
+      priority: WARNING

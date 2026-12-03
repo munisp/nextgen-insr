@@ -30,7 +30,11 @@ data:
       type: RuntimeDefault
   container-security-context: |
     allowPrivilegeEscalation: false
-    readOnlyRootFilesystem: false
+    # 2026-12-04 (W34, security P1 #22): read-only rootfs is now the DEFAULT.
+    # Workloads needing scratch space mount an emptyDir at /tmp (see
+    # k8s/policies/opa-gatekeeper.yaml — the K8sReadOnlyRootFS constraint
+    # rejects any Deployment that opts out).
+    readOnlyRootFilesystem: true
     runAsNonRoot: true
     runAsUser: 1001
     capabilities:

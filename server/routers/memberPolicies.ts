@@ -304,6 +304,14 @@ export const memberPoliciesRouter = router({
         stampDuty,
         totalPayable,
         currency: "NGN",
+        // 2026-12-04 (W34, W25 ticket): pricing provenance in the response,
+        // same shape getQuote persists (engine + reference premium) — a
+        // client that saves this quote carries the governance metadata the
+        // bind path requires (W25 fail-closed pricing governance).
+        pricing: {
+          engine: "rating_tables" as const,
+          ratingEnginePremium: premiumNGN,
+        },
         validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
     }),

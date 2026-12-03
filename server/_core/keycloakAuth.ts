@@ -404,9 +404,13 @@ function sessionCookieOptions(req: Request) {
   return {
     httpOnly: true,
     path: "/",
-    // F6-2 hardening: Lax (not None) — the session cookie is never needed
-    // cross-site, and Lax blocks cross-site POST/websocket credentialed sends.
-    sameSite: "lax" as const,
+    // 2026-12-04 (W34, security P1 #20): Strict (was Lax) — the session
+    // cookie is only ever needed on same-site requests; Strict additionally
+    // blocks credentialed cross-site top-level navigations (CSRF class).
+    // NOTE: the OIDC state cookie below MUST remain Lax — it is read on the
+    // Keycloak→app callback, a cross-site top-level GET that Strict would
+    // strip, breaking login.
+    sameSite: "strict" as const,
     secure: isSecure(req),
     maxAge: SESSION_MAX_AGE_SECONDS * 1000,
   };

@@ -117,18 +117,52 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// 2026-12-04 (W34, security P1 #25): the limiter is now Redis-backed so the
+// window is SHARED across replicas (the old in-memory map let an attacker
+// multiply the limit by replica count). Degrade path: if Redis errors, the
+// local in-memory limiter takes over for that request and the degradation is
+// logged — availability is preserved, the window just goes per-pod again
+// until Redis recovers. The Redis path uses the service's existing redisPool
+// (RESP client with circuit breaker), no new dependencies.
 type rateLimiter struct {
 	mu       sync.Mutex
 	requests map[string][]time.Time
 	limit    int
 	window   time.Duration
+	redis    *redisPool
+	keyPfx   string
 }
 
 func newRateLimiter(limit int, window time.Duration) *rateLimiter {
-	return &rateLimiter{requests: make(map[string][]time.Time), limit: limit, window: window}
+	return &rateLimiter{requests: make(map[string][]time.Time), limit: limit, window: window, keyPfx: "rl:renewal:"}
 }
 
-func (rl *rateLimiter) allow(ip string) bool {
+// allowRedis increments the shared fixed-window counter for ip. The bool
+// return is (allowed, redisOK) — redisOK=false tells the caller to degrade.
+func (rl *rateLimiter) allowRedis(ip string) (bool, bool) {
+	if rl.redis == nil {
+		return false, false
+	}
+	key := rl.keyPfx + ip
+	resp, err := rl.redis.respCmd("INCR", key)
+	if err != nil {
+		return false, false
+	}
+	// Integer reply: ":N\r\n"
+	if len(resp) < 2 || resp[0] != ':' {
+		return false, false
+	}
+	var count int
+	if _, err := fmt.Sscanf(resp[1:], "%d", &count); err != nil {
+		return false, false
+	}
+	if count == 1 {
+		_, _ = rl.redis.respCmd("EXPIRE", key, fmt.Sprintf("%d", int(rl.window.Seconds())))
+	}
+	return count <= rl.limit, true
+}
+
+func (rl *rateLimiter) allowLocal(ip string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	now := time.Now()
@@ -144,6 +178,14 @@ func (rl *rateLimiter) allow(ip string) bool {
 	}
 	rl.requests[ip] = append(filtered, now)
 	return true
+}
+
+func (rl *rateLimiter) allow(ip string) bool {
+	if allowed, redisOK := rl.allowRedis(ip); redisOK {
+		return allowed
+	}
+	jsonLog("warn", "rate_limiter_degraded_local", "reason", "redis unavailable")
+	return rl.allowLocal(ip)
 }
 
 func rateLimitMiddleware(rl *rateLimiter) func(http.Handler) http.Handler {
@@ -1049,6 +1091,8 @@ func main() {
 	initMiddleware()
 
 	rl := newRateLimiter(100, time.Minute)
+	// 2026-12-04 (W34, security P1 #25): shared cross-replica window.
+	rl.redis = redisClient
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handleHealth)

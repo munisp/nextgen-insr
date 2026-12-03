@@ -233,6 +233,15 @@ export const memberQuotesRouter = router({
           coverageType: input.coverageType ?? null,
           status: "pending",
           validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          // 2026-12-04 (W34, W25 ticket): pricing provenance — governance
+          // blocks provenance-less quotes fail-closed at bind (same shape
+          // as getQuote: engine + reference premium).
+          metadata: {
+            pricing: {
+              engine: "rating_tables" as const,
+              ratingEnginePremium: premiumAmount,
+            },
+          },
         })
         .returning();
 

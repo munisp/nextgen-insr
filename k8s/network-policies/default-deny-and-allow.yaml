@@ -1,0 +1,86 @@
+# 2026-12-04 (W34, security P1 #15): NetworkPolicies — deny-by-default with
+# explicit allow rules. Apply per namespace; the flat cluster network was
+# the lateral-movement risk called out in the posture audit.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: insurance
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: insurance
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# Ingress: only the ingress controller may reach app pods, on app ports only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+  namespace: insurance
+spec:
+  podSelector:
+    matchLabels:
+      tier: app
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
+        - protocol: TCP
+          port: 8080
+---
+# Egress: app pods may reach ONLY their declared data services.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-data-services
+  namespace: insurance
+spec:
+  podSelector:
+    matchLabels:
+      tier: app
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: postgres
+      ports: [{ protocol: TCP, port: 5432 }]
+    - to:
+        - podSelector:
+            matchLabels:
+              app: redis
+      ports: [{ protocol: TCP, port: 6379 }]
+    - to:
+        - podSelector:
+            matchLabels:
+              app: tigerbeetle
+      ports: [{ protocol: TCP, port: 3000 }]
+    - to:
+        - podSelector:
+            matchLabels:
+              app: kafka
+      ports: [{ protocol: TCP, port: 9092 }]

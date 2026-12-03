@@ -64,9 +64,63 @@ const KEYCLOAK_REALM = process.env.KEYCLOAK_REALM ?? "insureportal";
 const KEYCLOAK_CLIENT_ID = process.env.KEYCLOAK_CLIENT_ID ?? "insureportal-api";
 const KEYCLOAK_CLIENT_SECRET = process.env.KEYCLOAK_CLIENT_SECRET ?? "";
 
+// 2026-12-04 (W34, security P1 #21): SSRF ALLOWLIST for safeFetch. Every
+// internal call site uses one of the env-configured service URLs above; a
+// URL whose origin is NOT one of those configured origins is refused
+// (fail-closed) — this kills the redirect/user-controlled-URL path to
+// internal services and cloud metadata endpoints (169.254.169.254 & co.).
+const SAFE_FETCH_ALLOWED_ORIGINS: ReadonlySet<string> = new Set(
+  [
+    FRAUD_GATE_URL,
+    FLOAT_RECONCILER_URL,
+    HEALTH_WORKER_URL,
+    ML_FRAUD_URL,
+    KYC_SERVICE_URL,
+    IFRS17_ENGINE_URL,
+    PERMIFY_URL,
+    APISIX_ADMIN_URL,
+    KEYCLOAK_URL,
+  ]
+    .map(u => {
+      try {
+        return new URL(u).origin;
+      } catch {
+        return null;
+      }
+    })
+    .filter((o): o is string => o != null),
+);
+
+const BLOCKED_FETCH_HOSTS = new Set([
+  "169.254.169.254", // cloud metadata
+  "metadata.google.internal",
+  "100.100.100.200", // Alibaba metadata
+]);
+
+export function assertSafeFetchUrlAllowed(url: string): void {
+  let origin: string;
+  let host: string;
+  try {
+    const parsed = new URL(url);
+    origin = parsed.origin;
+    host = parsed.hostname;
+  } catch {
+    throw new Error(`safe_fetch_url_rejected: unparseable URL refused (fail-closed)`);
+  }
+  if (BLOCKED_FETCH_HOSTS.has(host)) {
+    throw new Error(`safe_fetch_url_rejected: metadata endpoint ${host} is never fetchable`);
+  }
+  if (!SAFE_FETCH_ALLOWED_ORIGINS.has(origin)) {
+    throw new Error(
+      `safe_fetch_url_rejected: origin ${origin} is not one of the configured internal service origins — request refused (fail-closed)`,
+    );
+  }
+}
+
 // ── Helper: fail-open fetch with timeout ─────────────────────────────────────
 async function safeFetch(url: string, options: RequestInit, timeoutMs = 5000): Promise<Response | null> {
   try {
+    assertSafeFetchUrlAllowed(url);
     const res = await fetch(url, {
       ...options,
       signal: AbortSignal.timeout(timeoutMs),

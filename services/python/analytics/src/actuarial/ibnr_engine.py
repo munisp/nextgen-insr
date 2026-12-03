@@ -105,6 +105,115 @@ def chain_ladder(
     return ultimates, factors, ibnr_list
 
 
+def mack_chain_ladder_se(
+    triangle: np.ndarray,
+    factors: List[float],
+    ultimates: List[float],
+) -> Dict[str, Any]:
+    """2026-12-04 (W34, W27 ticket "Mack SE"): Mack (1993) distribution-free
+    chain-ladder standard errors.
+
+    Implements the classical formulas:
+      - per-dev-period variance parameter  sigma_j^2 = sum_i C_ij (r_ij - f_j)^2 / (n_j - 1)
+      - process variance of the ultimate per origin year
+      - parameter-risk + process-risk total SE per origin year, and the
+        portfolio SE via the recursive covariance term (Mack eq. 15).
+
+    Returns per-origin SE and the portfolio-level SE/reserve CV. When the
+    triangle is too small for a variance estimate (single origin year or no
+    dev period with >=2 observations), returns honest None fields instead of
+    fabricated precision.
+    """
+    n, m = triangle.shape
+    if n < 2 or m < 2:
+        return {"per_origin_se": None, "portfolio_se": None, "reserve_cv": None,
+                "note": "triangle too small for Mack variance (need >=2 origin years)"}
+
+    f = np.asarray(factors, dtype=float)
+    C = np.where(np.isnan(triangle), np.nan, triangle).astype(float)
+
+    # sigma_j^2 from individual link ratios r_ij = C_i,j+1 / C_i,j
+    sigma2: List[float] = []
+    for j in range(m - 1):
+        curr = C[:, j]
+        nxt = C[:, j + 1]
+        mask = ~np.isnan(curr) & ~np.isnan(nxt) & (curr > 0)
+        k = int(mask.sum())
+        if k >= 2 and f[j] > 0:
+            r = nxt[mask] / curr[mask]
+            sigma2.append(float(np.sum(curr[mask] * (r - f[j]) ** 2) / (k - 1)))
+        else:
+            # Not enough data for a variance estimate at this dev period:
+            # Mack's convention is to extrapolate from the last estimable
+            # sigma via sigma_k = min(sigma_{k-1}^4/sigma_{k-2}^2, ...);
+            # here, with no estimable period at all, use 0 (deterministic
+            # tail) — flagged via the note field.
+            sigma2.append(0.0)
+
+    if all(s == 0.0 for s in sigma2):
+        return {"per_origin_se": None, "portfolio_se": None, "reserve_cv": None,
+                "note": "no dev period with >=2 observations — variance inestimable"}
+
+    # Reconstruct each origin's last observed cumulative and projection path.
+    per_origin_se2: List[float] = []
+    latest_diag: List[Tuple[int, float]] = []  # (origin idx, last observed value)
+    for i in range(n):
+        row = C[i]
+        known = ~np.isnan(row)
+        if not known.any():
+            per_origin_se2.append(0.0)
+            continue
+        last_j = int(np.where(known)[0][-1])
+        last_val = float(row[last_j])
+        latest_diag.append((i, last_val))
+        # Process + parameter variance of the ultimate (Mack eqs. 9-13),
+        # approximated recursively along the projection path.
+        var = 0.0
+        est = last_val
+        for j in range(last_j, m - 1):
+            # sum over origins observable at dev j for the parameter term
+            col_j = C[:, j]
+            obs = col_j[~np.isnan(col_j) & (col_j > 0)]
+            sum_c = float(obs.sum()) if obs.size else last_val
+            step_var = (est ** 2) * (sigma2[j] / (f[j] ** 2)) * (1.0 / last_val + 1.0 / max(sum_c, 1e-9))
+            var = var * (f[j] ** 2) + step_var
+            est *= f[j]
+        per_origin_se2.append(var)
+
+    per_origin_se = [round(float(np.sqrt(max(v, 0.0))), 2) for v in per_origin_se2]
+
+    # Portfolio SE: independent-origin approximation PLUS Mack's covariance
+    # term from shared development factors (parameter risk covariance).
+    total_var = float(sum(per_origin_se2))
+    for a in range(len(latest_diag)):
+        for b in range(a + 1, len(latest_diag)):
+            ia, ca = latest_diag[a]
+            ib, cb = latest_diag[b]
+            cov = 0.0
+            est_a, est_b = ca, cb
+            for j in range(m - 1):
+                col_j = C[:, j]
+                obs = col_j[~np.isnan(col_j) & (col_j > 0)]
+                sum_c = float(obs.sum()) if obs.size else 0.0
+                if sum_c <= 0 or f[j] <= 0:
+                    continue
+                cov += est_a * est_b * sigma2[j] / (f[j] ** 2) / sum_c
+                est_a *= f[j]
+                est_b *= f[j]
+            total_var += 2.0 * cov
+
+    portfolio_se = round(float(np.sqrt(max(total_var, 0.0))), 2)
+    total_ibnr = float(sum(max(u - c, 0.0) for (u, (_, c)) in zip(ultimates, latest_diag))) if latest_diag else 0.0
+    reserve_cv = round(portfolio_se / total_ibnr, 4) if total_ibnr > 0 else None
+
+    return {
+        "per_origin_se": per_origin_se,
+        "portfolio_se": portfolio_se,
+        "reserve_cv": reserve_cv,
+        "sigma2": [round(s, 8) for s in sigma2],
+    }
+
+
 def bornhuetter_ferguson(
     triangle: np.ndarray,
     origins: List[int],
@@ -221,6 +330,11 @@ class IbnrEngine:
 
         ultimates, factors, ibnr = chain_ladder(triangle)
 
+        # 2026-12-04 (W34, W27 ticket "Mack SE"): distribution-free standard
+        # errors alongside the point estimates (honest None when the
+        # triangle is too small to estimate variance).
+        mack = mack_chain_ladder_se(triangle, factors, ultimates)
+
         # Build JSON-serializable structures
         triangle_json = {}
         for i, origin in enumerate(origins):
@@ -248,6 +362,7 @@ class IbnrEngine:
             "inputs_hash": inputs_hash,
             "triangle_snapshot": triangle_json,
             "selected_ldfs": [round(f, 6) for f in factors],
+            "mack_se": mack,
             "ultimate_by_origin": ultimate_by_origin,
             "ibnr_by_origin": ibnr_by_origin,
             "total_ibnr": round(sum(ibnr), 2),

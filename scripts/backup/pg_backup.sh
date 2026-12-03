@@ -29,6 +29,24 @@ LOG_FILE="${BACKUP_DIR}/backup_${TIMESTAMP}.log"
 
 mkdir -p "${BACKUP_DIR}"
 
+# ─── 2026-12-04 (W34, security P1 #19): WORM immutable backup tier ──────────
+# Ransomware resilience: after the standard upload, the same archive is
+# copied to a SECOND bucket/prefix that has S3 Object Lock enabled in
+# COMPLIANCE mode (retention ${WORM_RETENTION_DAYS:-365} days). Objects there
+# cannot be deleted or overwritten by ANY identity — including the backup
+# role and the root account — until retention expires, so a compromised
+# cluster cannot destroy the recovery path.
+#
+# One-time bucket setup (runbook):
+#   aws s3api create-bucket --bucket "$WORM_S3_BUCKET" --object-lock-enabled-for-bucket ...
+#   aws s3api put-object-lock-configuration --bucket "$WORM_S3_BUCKET" \
+#     --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":365}}}'
+#   aws s3api put-bucket-versioning --bucket "$WORM_S3_BUCKET" --versioning-configuration Status=Enabled
+# WORM tier is ACTIVE only when WORM_S3_BUCKET is set; otherwise the step is
+# skipped with a WARNING (honest absence, never silent).
+WORM_S3_BUCKET="${WORM_S3_BUCKET:-}"
+WORM_RETENTION_DAYS="${WORM_RETENTION_DAYS:-365}"
+
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "${LOG_FILE}"
 }
@@ -168,6 +186,20 @@ if [ -n "${BACKUP_S3_BUCKET:-}" ]; then
     aws s3 cp "${BACKUP_DIR}/${BACKUP_NAME}_schema.sql" "s3://${BACKUP_S3_BUCKET}/backups/${BACKUP_NAME}/" 2>>"${LOG_FILE}"
     aws s3 cp "${BACKUP_DIR}/${BACKUP_NAME}.sha256" "s3://${BACKUP_S3_BUCKET}/backups/${BACKUP_NAME}/" 2>>"${LOG_FILE}"
     log "Upload complete"
+
+    # 2026-12-04 (W34, security P1 #19): WORM immutable copy (see header).
+    if [ -n "${WORM_S3_BUCKET}" ]; then
+        log "Step 4b/5: WORM tier upload (Object Lock COMPLIANCE, ${WORM_RETENTION_DAYS}d)"
+        for f in "${UPLOAD_FILE}" "${BACKUP_DIR}/${BACKUP_NAME}_schema.sql" "${BACKUP_DIR}/${BACKUP_NAME}.sha256"; do
+            aws s3 cp "$f" "s3://${WORM_S3_BUCKET}/worm/${BACKUP_NAME}/" \
+                --object-lock-mode COMPLIANCE \
+                --object-lock-retain-until-date "$(date -u -d "+${WORM_RETENTION_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)" \
+                2>>"${LOG_FILE}"
+        done
+        log "WORM tier upload complete — immutable until retention expiry"
+    else
+        log "Step 4b/5: WORM tier skipped (WORM_S3_BUCKET not set) — backups remain MUTABLE; ransomware exposure stands"
+    fi
 else
     log "Step 4/5: Skipped (BACKUP_S3_BUCKET not set — local only)"
 fi

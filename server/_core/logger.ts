@@ -15,8 +15,57 @@ const isDev = process.env.NODE_ENV !== "production";
 const SERVICE_NAME = process.env.SERVICE_NAME ?? "insurance-portal";
 const SERVICE_VERSION = process.env.SERVICE_VERSION ?? "1.0.0";
 
+// 2026-12-04 (W34, security P1 #16): unified log-redaction contract.
+// Previously redaction existed only in the prod branch and covered 7 paths;
+// error traces could leak PINs, BVN/NIN, card data, API keys and session
+// material in BOTH environments. These paths are now redacted in dev AND
+// prod (pino redact runs before transport, so pretty-printing is safe too).
+const REDACT_PATHS = [
+  "password",
+  "passwordHash",
+  "secret",
+  "token",
+  "accessToken",
+  "refreshToken",
+  "idToken",
+  "apiKey",
+  "authorization",
+  "cookie",
+  "pin",
+  "ussdPin",
+  "cvv",
+  "cardNumber",
+  "pan",
+  "bvn",
+  "nin",
+  "*.password",
+  "*.passwordHash",
+  "*.secret",
+  "*.token",
+  "*.accessToken",
+  "*.refreshToken",
+  "*.idToken",
+  "*.apiKey",
+  "*.authorization",
+  "*.cookie",
+  "*.pin",
+  "*.ussdPin",
+  "*.cvv",
+  "*.cardNumber",
+  "*.pan",
+  "*.bvn",
+  "*.nin",
+  "req.headers.authorization",
+  "req.headers.cookie",
+  "res.headers['set-cookie']",
+];
+
 export const logger = pino({
   level: process.env.LOG_LEVEL ?? (isDev ? "debug" : "info"),
+  redact: {
+    paths: REDACT_PATHS,
+    censor: "[REDACTED]",
+  },
   ...(isDev
     ? {
         transport: {
@@ -42,19 +91,6 @@ export const logger = pino({
           service: SERVICE_NAME,
           env: process.env.NODE_ENV ?? "production",
           version: SERVICE_VERSION,
-        },
-        redact: {
-          paths: [
-            "password",
-            "secret",
-            "token",
-            "authorization",
-            "cookie",
-            "*.password",
-            "*.secret",
-            "*.token",
-          ],
-          censor: "[REDACTED]",
         },
       }),
 });

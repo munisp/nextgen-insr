@@ -234,7 +234,11 @@ def serve():
     pb_grpc.add_ActuarialMethodsServiceServicer_to_server(
         ActuarialMethodsServicer(), server
     )
-    server.add_insecure_port(f"[::]:{SERVICE_PORT}")
+    # 2026-12-04 (W34, W27 ticket): TLS (mTLS optional) via grpc_tls —
+    # production refuses to start without GRPC_TLS_SERVER_CERT/KEY.
+    from grpc_tls import add_service_port
+
+    add_service_port(server, f"[::]:{SERVICE_PORT}")
     server.start()
     logger.info("Actuarial gRPC server started on port %s", SERVICE_PORT)
     server.wait_for_termination()
