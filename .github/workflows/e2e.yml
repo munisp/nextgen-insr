@@ -63,7 +63,7 @@ jobs:
         # 2026-12-02 (W9-A lead CI fix): no explicit version here — the
         # packageManager field in package.json pins pnpm@10.4.1; specifying
         # both makes pnpm/action-setup fail with "Multiple versions of pnpm".
-        uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
         uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
