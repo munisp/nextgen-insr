@@ -8,4 +8,4 @@ pydantic==2.14.4
 psycopg2-binary==2.9.13
 # 2026-10-02 (C2-ci): httpx required by fastapi.testclient.TestClient used in
 # test_main.py fail-closed boot test; CI installs only this file.
-httpx==0.28.1
+httpx==0.29.0
