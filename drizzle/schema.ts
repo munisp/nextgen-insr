@@ -6161,6 +6161,10 @@ export const partnerProducts = pgTable(
       .notNull()
       .references(() => insuranceProducts.id),
     maxSumInsured: numeric("maxSumInsured", { precision: 18, scale: 2 }).notNull(),
+    // 2026-12-04 (W34, W25 ticket): per-partner-product delegated auto-bind
+    // authority (replaces the flat hardcoded ₦50M constant in
+    // embeddedPartnerFactory). NULL → legacy ₦50M default (see 0127).
+    delegatedBindAuthorityNgn: numeric("delegatedBindAuthorityNgn", { precision: 18, scale: 2 }),
     commissionRate: numeric("commissionRate", { precision: 5, scale: 2 })
       .notNull()
       .default("5.0"),

@@ -385,7 +385,11 @@ def serve():
     health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
 
     addr = f"[::]:{PORT}"
-    server.add_insecure_port(addr)
+    # 2026-12-04 (W34, W27 ticket): TLS (mTLS optional) via grpc_tls —
+    # production refuses to start without GRPC_TLS_SERVER_CERT/KEY.
+    from grpc_tls import add_service_port
+
+    add_service_port(server, addr)
     server.start()
     logger.info("KGQA gRPC server listening on %s", addr)
     server.wait_for_termination()

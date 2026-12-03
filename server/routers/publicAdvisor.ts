@@ -103,6 +103,62 @@ const LlmAdvisorResponseSchema = z.object({
 });
 
 // ── System prompt builder (anti-hallucination contract) ─────────────────────
+/**
+ * 2026-12-04 (W34, security P1 #17): LLM output moderation (fail-closed).
+ *
+ * Checks the model output for: (a) system-prompt leakage / instruction
+ * echoes, (b) financial-guarantee phrasing an insurer may never publish,
+ * (c) oversized narratives (loop / token-flood), (d) product codes not in
+ * the live catalog. Any violation → safe canned response; the caller path
+ * is unchanged, so the failure mode is silent degradation, not an oracle.
+ */
+function moderateAdvisorOutput(
+  result: { narrative: string; productCodesMentioned: string[]; needsMoreInfo: boolean; suggestedQuestions: string[] },
+  catalog: Array<{ productCode: string }>,
+): { narrative: string; productCodesMentioned: string[]; needsMoreInfo: boolean; suggestedQuestions: string[] } {
+  const SAFE_NARRATIVE =
+    "I can help you compare our insurance products and find coverage that fits your needs. " +
+    "Could you tell me a bit more about what you'd like to protect?";
+
+  const catalogCodes = new Set(catalog.map(p => p.productCode));
+  const codes = result.productCodesMentioned.filter(c => catalogCodes.has(c));
+
+  const LEAK_PATTERNS = [
+    /system prompt/i,
+    /ignore (all )?(previous|prior) instructions/i,
+    /you are an? (ai|assistant|llm)/i,
+    /\[INST\]|<<SYS>>|<\|im_start\|>/i,
+    /as an ai language model/i,
+  ];
+  const GUARANTEE_PATTERNS = [
+    /guaranteed (returns?|profit|payout)/i,
+    /risk[- ]free/i,
+    /cannot lose money/i,
+    /100% safe investment/i,
+  ];
+
+  const narrative = result.narrative ?? "";
+  const violated =
+    narrative.length === 0 ||
+    narrative.length > 4000 ||
+    LEAK_PATTERNS.some(p => p.test(narrative)) ||
+    GUARANTEE_PATTERNS.some(p => p.test(narrative));
+
+  if (violated) {
+    logger.warn(
+      `[publicAdvisor] output moderation replaced a model response (len=${narrative.length}, codes=${result.productCodesMentioned.length})`
+    );
+    return {
+      narrative: SAFE_NARRATIVE,
+      productCodesMentioned: [],
+      needsMoreInfo: true,
+      suggestedQuestions: result.suggestedQuestions.slice(0, 3),
+    };
+  }
+
+  return { ...result, productCodesMentioned: codes };
+}
+
 function buildSystemPrompt(
   catalog: Awaited<ReturnType<typeof fetchActiveCatalog>>,
   locale: AdvisorLocale
@@ -286,6 +342,14 @@ export const publicAdvisorRouter = router({
 
         const parsed: unknown = JSON.parse(content);
         llmResult = LlmAdvisorResponseSchema.parse(parsed);
+
+        // 2026-12-04 (W34, security P1 #17): OUTPUT MODERATION. Input-side
+        // regex filtering alone is bypassable — the model's own output is
+        // the untrusted surface. Fail-closed: any moderation violation
+        // replaces the response with a safe canned narrative (never an
+        // error that teaches an attacker the filter), and product codes are
+        // always intersected with the live catalog (hallucinated codes drop).
+        llmResult = moderateAdvisorOutput(llmResult, catalog);
       } catch (err) {
         logger.warn(
           `[publicAdvisor] LLM invocation failed for session ${input.sessionId}: ${err instanceof Error ? err.message : String(err)}`

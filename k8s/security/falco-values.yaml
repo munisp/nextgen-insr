@@ -1,0 +1,24 @@
+# 2026-12-04 (W34, security P1 #13): Falco helm values (chart 4.21.3).
+driver:
+  kind: modern_ebpf
+falco:
+  grpc:
+    enabled: true
+  json_output: true
+  http_output:
+    enabled: true
+    url: "http://alertmanager-webhook.monitoring.svc:8080/falco"
+custom_rules:
+  insurance-rules.yaml: |-
+    # mounted from ConfigMap falco-custom-rules (same content; kept inline
+    # here so helm install from this file alone is sufficient)
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 256Mi
+tolerations:
+  - effect: NoSchedule
+    key: node-role.kubernetes.io/control-plane

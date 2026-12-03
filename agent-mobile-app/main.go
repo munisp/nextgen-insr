@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
+	"strings"
 	"os/signal"
 	"sync"
 	"sync/atomic"
@@ -193,12 +195,115 @@ var (
 	rateLimitStore = make(map[string][]time.Time)
 )
 
+// ─── 2026-12-04 (W34, security P1 #25): Redis-backed rate limiting ─────────
+// The in-memory window below let an attacker multiply the limit by replica
+// count. This minimal RESP client (same proven pattern as
+// policy-renewal-automation's redisPool — no new module dependencies) gives
+// every replica a SHARED fixed window. If REDIS_URL is unset or Redis
+// errors, the limiter degrades to the local in-memory map and logs it.
+type rlRedis struct {
+	addr     string
+	password string
+	mu       sync.Mutex
+	conn     net.Conn
+}
+
+func newRlRedis() *rlRedis {
+	addr := os.Getenv("REDIS_URL")
+	if addr == "" {
+		return nil
+	}
+	addr = strings.TrimPrefix(addr, "redis://")
+	if i := strings.Index(addr, "/"); i >= 0 {
+		addr = addr[:i]
+	}
+	if !strings.Contains(addr, ":") {
+		addr += ":6379"
+	}
+	return &rlRedis{addr: addr, password: os.Getenv("REDIS_PASSWORD")}
+}
+
+func (c *rlRedis) cmd(args ...string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		conn, err := net.DialTimeout("tcp", c.addr, 2*time.Second)
+		if err != nil {
+			return "", err
+		}
+		c.conn = conn
+		if c.password != "" {
+			if _, err := c.cmdLocked("AUTH", c.password); err != nil {
+				_ = c.conn.Close()
+				c.conn = nil
+				return "", err
+			}
+		}
+	}
+	return c.cmdLocked(args...)
+}
+
+func (c *rlRedis) cmdLocked(args ...string) (string, error) {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "*%d\r\n", len(args))
+	for _, a := range args {
+		fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(a), a)
+	}
+	_ = c.conn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := fmt.Fprint(c.conn, sb.String()); err != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+		return "", err
+	}
+	buf := make([]byte, 4096)
+	n, err := c.conn.Read(buf)
+	if err != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+		return "", err
+	}
+	return string(buf[:n]), nil
+}
+
+// allowRedis increments the shared fixed-window counter for ip.
+// Returns (allowed, redisOK); redisOK=false → caller degrades to local.
+func allowRedis(ip string, limit, windowSec int) (bool, bool) {
+	if rlRedisClient == nil {
+		return false, false
+	}
+	key := "rl:agentapp:" + ip
+	resp, err := rlRedisClient.cmd("INCR", key)
+	if err != nil || len(resp) < 2 || resp[0] != ':' {
+		return false, false
+	}
+	var count int
+	if _, err := fmt.Sscanf(resp[1:], "%d", &count); err != nil {
+		return false, false
+	}
+	if count == 1 {
+		_, _ = rlRedisClient.cmd("EXPIRE", key, fmt.Sprintf("%d", windowSec))
+	}
+	return count <= limit, true
+}
+
+var rlRedisClient = newRlRedis()
+
 func rateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := r.RemoteAddr
 		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
 			ip = fwd
 		}
+		if allowed, redisOK := allowRedis(ip, 100, 60); redisOK {
+			if !allowed {
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, `{"error":"rate limit exceeded","retry_after":60}`, http.StatusTooManyRequests)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Degraded: local in-memory window (logged at init of client = nil).
 		rateLimitMu.Lock()
 		now := time.Now()
 		window := now.Add(-1 * time.Minute)

@@ -43,9 +43,18 @@ class GlmPricingEngine:
     def _build_features(self, df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
         """Build modeling features from raw policy/claim data.
 
-        Features: log_sum_insured, log_annual_premium (exposure proxy).
-        In production these would be expanded with territory, vehicle age,
-        construction type, etc. as available in the DB.
+        2026-12-04 (W34, W27 ticket "GLM features"): expanded beyond the two
+        log-money proxies with REAL columns the data source already returns:
+
+          - exposure_years: policy duration (end_date - start_date) — the
+            honest Poisson exposure term (replaces the log(annual_premium)
+            exposure proxy at fit time; premium stays as a covariate).
+          - log_report_delay_days: FNOL reporting delay (claims only) — a
+            classic severity driver in Nigerian motor/health portfolios.
+
+        Every feature degrades honestly: missing dates → exposure 1.0y
+        (annual contract convention); missing delay → column dropped from
+        the formula (feature list returned reflects what was USED).
         """
         df = df.copy()
         df["sum_insured"] = pd.to_numeric(df.get("sum_insured", 0), errors="coerce").fillna(0)
@@ -53,6 +62,24 @@ class GlmPricingEngine:
         df["log_sum_insured"] = np.log1p(df["sum_insured"])
         df["log_annual_premium"] = np.log1p(df["annual_premium"])
         feature_cols = ["log_sum_insured", "log_annual_premium"]
+
+        # Real exposure: policy duration in years (clipped to a sane band).
+        if "start_date" in df.columns and "end_date" in df.columns:
+            start = pd.to_datetime(df["start_date"], errors="coerce")
+            end = pd.to_datetime(df["end_date"], errors="coerce")
+            df["exposure_years"] = ((end - start).dt.days / 365.25).clip(lower=0.05, upper=5.0).fillna(1.0)
+        else:
+            df["exposure_years"] = 1.0
+
+        # Reporting delay (claims frames only).
+        if "incident_date" in df.columns and "reported_date" in df.columns:
+            inc = pd.to_datetime(df["incident_date"], errors="coerce")
+            rep = pd.to_datetime(df["reported_date"], errors="coerce")
+            delay = (rep - inc).dt.days.clip(lower=0, upper=3650)
+            if delay.notna().sum() >= self.MIN_CLAIMS_FOR_SEVERITY:
+                df["log_report_delay_days"] = np.log1p(delay.fillna(delay.median()))
+                feature_cols.append("log_report_delay_days")
+
         return df, feature_cols
 
     def train_frequency_glm(
@@ -106,11 +133,14 @@ class GlmPricingEngine:
         # Use the feature columns in a formula
         formula = "claim_count ~ " + " + ".join(feature_cols)
         try:
+            # 2026-12-04 (W34): exposure offset = REAL policy duration in
+            # years (was log(annual_premium) — a premium proxy is not an
+            # exposure measure and biases frequency relativity).
             model = smf.glm(
                 formula=formula,
                 data=df,
                 family=sm.families.Poisson(link=sm.families.links.Log()),
-                offset=np.log(df["annual_premium"].clip(lower=1.0)),
+                offset=np.log(df["exposure_years"]),
             ).fit()
         except Exception as e:
             logger.error("Poisson GLM fit failed: %s", e)
@@ -124,7 +154,8 @@ class GlmPricingEngine:
             else:
                 relativity[name] = round(float(np.exp(val)), 6)
 
-        portfolio_freq = float(df["claim_count"].sum() / exposure_count)
+        # 2026-12-04 (W34): per exposure-year (was per policy-count).
+        portfolio_freq = float(df["claim_count"].sum() / df["exposure_years"].sum())
 
         return {
             "model_type": "freq_glm_poisson",

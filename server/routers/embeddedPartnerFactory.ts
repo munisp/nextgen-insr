@@ -226,6 +226,11 @@ export const embeddedPartnerFactoryRouter = router({
         partnerName: z.string().min(1).max(128),
         productId: z.number().int().positive(),
         maxSumInsured: z.number().positive(),
+        // 2026-12-04 (W34, W25 ticket): per-product delegated auto-bind
+        // authority (sum-insured cap below which the partner may bind
+        // without platform UW review). Default preserves the historical
+        // flat ₦50M (migration 0127 backfills the same for existing rows).
+        delegatedBindAuthorityNgn: z.number().positive().optional(),
         commissionRate: z.number().min(0).max(30).default(5),
         branding: z.record(z.string(), z.unknown()).optional(),
         whitelabel: z.boolean().default(false),
@@ -253,6 +258,10 @@ export const embeddedPartnerFactoryRouter = router({
           partnerName: input.partnerName,
           productId: input.productId,
           maxSumInsured: String(input.maxSumInsured),
+          delegatedBindAuthorityNgn:
+            input.delegatedBindAuthorityNgn != null
+              ? String(input.delegatedBindAuthorityNgn)
+              : null,
           commissionRate: String(input.commissionRate),
           branding: input.branding ?? {},
           whitelabel: input.whitelabel,
@@ -609,7 +618,14 @@ export const embeddedPartnerFactoryRouter = router({
       // embeddedQuote above) — but above the platform's high-SI threshold
       // that delegation ends: the bind REFERS to an underwriter instead of
       // binding. Fail-closed, durable referral row, no silent cap bypass.
-      const EMBEDDED_BIND_AUTHORITY_CAP_NGN = 50_000_000;
+      // 2026-12-04 (W34, W25 ticket): the flat ₦50M constant is GONE — the
+      // delegated authority cap is product-as-data
+      // (partner_products.delegatedBindAuthorityNgn, migration 0127).
+      // NULL (pre-0127 rows) → the historical ₦50,000,000 default, so
+      // behavior is unchanged until an operator tunes a product.
+      const EMBEDDED_BIND_AUTHORITY_CAP_NGN = Number(
+        partnerProduct.delegatedBindAuthorityNgn ?? 50_000_000,
+      );
       if (quoteSumInsured > EMBEDDED_BIND_AUTHORITY_CAP_NGN) {
         await db.insert(underwritingApplications).values({
           applicationRef: `UW-REF-EMBED-${input.quoteRef}`,

@@ -221,6 +221,17 @@ export const insurancePolicyQuoteCartRouter = router({
         coverageType: input.coverageType ?? null,
         status: "pending",
         validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        // 2026-12-04 (W34, W25 ticket): pricing provenance — W25 pricing
+        // governance (server/lib/pricingGovernance.ts) blocks provenance-
+        // less quotes fail-closed at bind. Record the engine + reference
+        // premium exactly as getQuote writes them (engine "rating_tables",
+        // reference = the duration-adjusted premium stored above).
+        metadata: {
+          pricing: {
+            engine: "rating_tables" as const,
+            ratingEnginePremium: premiumAmount,
+          },
+        },
       }).returning();
 
       return { quote, premiumAmount, stampDuty, totalPayable: premiumAmount + stampDuty };

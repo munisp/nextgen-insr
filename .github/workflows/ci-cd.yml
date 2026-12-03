@@ -149,6 +149,11 @@ jobs:
     runs-on: ubuntu-24.04  # 2026-11-26 (W22): pinned from ubuntu-latest (rolling to ubuntu-26.04 — W15 failure class); no apt-installed packages in this job, safe on noble
     timeout-minutes: 30
     needs: test
+    permissions:
+      contents: read
+      # 2026-12-04 (W34, security P1 #23): OIDC token for keyless cosign
+      # signing — only the operator-gated push+sign steps use it.
+      id-token: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
@@ -184,6 +189,26 @@ jobs:
             ${{ env.IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Install cosign
+        if: vars.DEPLOY_ENABLED == 'true'
+        # 2026-12-04 (W34, security P1 #23): pinned SHA resolved via commits
+        # API = v3.7.0 (verified upstream).
+        uses: sigstore/cosign-installer@dc72c7d5c4d10cd6bcb8cf6e3fd625a9e5e537da # v3.7.0
+
+      - name: Sign image (keyless, Sigstore)
+        if: vars.DEPLOY_ENABLED == 'true'
+        # 2026-12-04 (W34, security P1 #23): keyless signing via GitHub OIDC
+        # — every pushed image gets a verifiable provenance signature.
+        # Consumers verify with:
+        #   cosign verify --certificate-identity-regexp \
+        #     "https://github.com/munisp/nextgen-insr/.github/workflows/ci-cd.yml@refs/heads/main" \
+        #     --certificate-oidc-issuer https://token.actions.githubusercontent.com $IMAGE
+        env:
+          COSIGN_YES: "true"
+        run: |
+          DIGEST=$(docker buildx imagetools inspect "${{ env.IMAGE }}:${{ github.sha }}" --format '{{ .Manifest.Digest }}')
+          cosign sign --yes "${{ env.IMAGE }}@${DIGEST}"
 
       - name: NOTICE — image push disabled
         if: vars.DEPLOY_ENABLED != 'true'
