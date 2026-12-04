@@ -75,10 +75,11 @@ export function dailyLoadingFromFactors(
   if (row.value < DAILY_LOADING_MIN || row.value > DAILY_LOADING_MAX) {
     // Out-of-band row = data error; ignore it loudly rather than pricing off
     // a corrupt factor (same fail-closed pattern as telematics 0.70–1.30).
-    logger.warn("[usageCoverPricing] daily_loading out of band, ignored", {
-      value: row.value,
-      band: [DAILY_LOADING_MIN, DAILY_LOADING_MAX],
-    });
+    // pino signature is (obj, msg) — message-first trips TS2769 (W37 CI cycle 1).
+    logger.warn(
+      { value: row.value, band: [DAILY_LOADING_MIN, DAILY_LOADING_MAX] },
+      "[usageCoverPricing] daily_loading out of band, ignored"
+    );
     return 1.0;
   }
   return row.value;
