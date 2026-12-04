@@ -156,7 +156,9 @@ export const publicDashboardRouter = router({
       const t0 = Date.now();
       try {
         const { getRedisClient } = await import("../lib/redisClient");
-        const r = await getRedisClient();
+        // getRedisClient() is SYNCHRONOUS (returns the shared lazy ioredis
+        // client); awaiting it trips @typescript-eslint/await-thenable.
+        const r = getRedisClient();
         await r.ping();
         components.push({ name: "redis", status: "operational", latencyMs: Date.now() - t0 });
       } catch {
