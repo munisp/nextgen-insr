@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/dapr/go-sdk v1.14.2
-	github.com/lib/pq v1.10.9
+	github.com/lib/pq v1.12.3
 )
 
 require (
