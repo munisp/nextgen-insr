@@ -147,6 +147,16 @@ def harden_file(path):
     if changed:
         with open(path, "w") as f:
             yaml.safe_dump_all(out, f, default_flow_style=False, sort_keys=False)
+        # 2026-12-04 (W38, sprint80 lesson, 2nd occurrence): safe_dump
+        # re-quotes dapr.io/enabled to single quotes; server/sprint80.test.ts
+        # pins the DOUBLE-quoted form by regex. Restore it post-dump so the
+        # script can never re-break the pin. (Test is the contract; the
+        # manifest must match it.)
+        txt = open(path).read()
+        fixed = txt.replace("dapr.io/enabled: 'true'", 'dapr.io/enabled: "true"')
+        if fixed != txt:
+            with open(path, "w") as f:
+                f.write(fixed)
     return changed
 
 if __name__ == "__main__":
