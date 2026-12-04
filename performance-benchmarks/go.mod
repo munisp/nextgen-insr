@@ -6,7 +6,7 @@ require github.com/google/uuid v1.6.0
 
 require (
 	github.com/munisp/nextgen-insr/bidirectional-integrations v0.0.0
-	github.com/tigerbeetle/tigerbeetle-go v0.17.9
+	github.com/tigerbeetle/tigerbeetle-go v0.18.0
 )
 
 require (
