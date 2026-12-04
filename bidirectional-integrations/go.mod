@@ -6,7 +6,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/lib/pq v1.10.9
 	github.com/prometheus/client_golang v1.24.1
-	github.com/tigerbeetle/tigerbeetle-go v0.17.9
+	github.com/tigerbeetle/tigerbeetle-go v0.18.0
 	go.temporal.io/sdk v1.47.0
 )
 
