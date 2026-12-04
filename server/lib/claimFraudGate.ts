@@ -47,6 +47,7 @@ import { emitFraudDecisionLogged } from "./feedbackEvents";
 // and logged but NEVER alters the gate decision (fail-closed preserved).
 import { FeatureFlag, isEnabled } from "../../shared/feature-flags/featureFlags";
 import { getFraudRingSignals } from "./fraudGraph";
+import { assessProviderBilling, type BillingSignal } from "./providerBillingFraud";
 
 /**
  * Best-effort challenger shadow signal (FalkorDB ring score). Returns null on
@@ -365,20 +366,74 @@ export async function assessClaimForSettlement(
     }
   }
 
-  // ── W40 (2026-12-04): cyber claims require measured posture, not a
+  // ── Vertical-specific settlement screens (W40 cyber, W41 health). One
+  // policy lookup feeds both branches.
+  //
+  // W40 (2026-12-04): cyber claims require measured posture, not a
   // self-reported questionnaire. A cyber policy whose insured never had a
   // successful surface scan — or whose latest scan contradicted the
   // questionnaire at high severity — cannot settle automatically; the
   // claim is blocked for human review. Fail-closed: scan lookup errors
   // block rather than pass.
-  const [cyberPolicy] = await db
+  const [gatePolicy] = await db
     .select({ coverageType: policies.coverageType, tenantId: policies.tenantId })
     .from(policies)
     .where(eq(policies.id, claim.policyId))
     .limit(1);
-  if (cyberPolicy?.coverageType === "cyber") {
-    const cyberBlock = await assessCyberClaimPosture(db, claim, cyberPolicy.tenantId);
+  if (gatePolicy?.coverageType === "cyber") {
+    const cyberBlock = await assessCyberClaimPosture(db, claim, gatePolicy.tenantId);
     if (cyberBlock != null) return cyberBlock;
+  }
+
+  // ── W41 (2026-12-04): health claims are screened for provider billing
+  // fraud (duplicate billing, unbundling, over-tariff, preauth mismatch).
+  // Any HIGH-severity signal blocks the settlement for human review;
+  // medium signals are persisted as open alerts but do not block. Lookup
+  // failures throw (fail-closed — provider_billing_lookup_failed).
+  if (gatePolicy?.coverageType === "health") {
+    let billingSignals: BillingSignal[];
+    try {
+      billingSignals = await assessProviderBilling(db, claim, gatePolicy.tenantId ?? 0);
+    } catch (err) {
+      // Fail-closed on money path: we do not settle what we could not screen.
+      return {
+        decision: "blocked",
+        reason: `provider_billing_screen_failed: ${(err as Error).message} — settlement blocked for human review (fail-closed)`,
+        score: 1,
+        riskBand: "high",
+        threshold: null,
+        modelType: "provider-billing-v1",
+      };
+    }
+    const highs = billingSignals.filter((s) => s.severity === "high");
+    if (highs.length > 0) {
+      await db.insert(fraudAssessments).values({
+        claimId: claim.id,
+        policyId: claim.policyId,
+        score: "1.00000",
+        riskBand: "high",
+        modelVersion: "provider-billing-v1",
+        features: { billingSignals: highs.map((h) => h.alertType) },
+      });
+      await emitFraudDecisionLogged(db, {
+        claimId: claim.id,
+        score: 1,
+        threshold: null,
+        decision: "blocked",
+        modelVersion: "provider-billing-v1",
+        features: { billingSignals: highs.map((h) => ({ type: h.alertType, detail: h.detail })) },
+      });
+      return {
+        decision: "blocked",
+        reason:
+          `provider billing fraud: ${highs.length} high-severity signal(s): ` +
+          highs.map((h) => h.alertType).join(", "),
+        score: 1,
+        riskBand: "high",
+        threshold: null,
+        modelType: "provider-billing-v1",
+      };
+    }
   }
 
   // Real ledger write (migration 0098) — one row per gate evaluation.

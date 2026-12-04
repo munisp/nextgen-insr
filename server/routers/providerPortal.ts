@@ -30,6 +30,7 @@ import {
   claims,
   providerTariffs,
 } from "../../drizzle/schema";
+import { providerPreauths } from "../../drizzle/schema.w10a";
 import { adminProcedure, publicProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import type { TrpcContext } from "../_core/context";
@@ -288,6 +289,21 @@ export const providerPortalRouter = router({
       const preAuthRef = `preauth-${Date.now()}-${crypto
         .randomBytes(6)
         .toString("hex")}`;
+      // 2026-12-04 (W41): pre-auths are now FIRST-CLASS rows, not just audit
+      // text — claim-time billing-fraud checks verify billed vs quoted price
+      // against this snapshot. Insert BEFORE the audit log so the durable row
+      // is never the missing half of the trail.
+      await db.insert(providerPreauths).values({
+        preAuthRef,
+        providerCode: identity.providerCode,
+        serviceCode: input.serviceCode,
+        memberRef: input.memberRef ?? null,
+        quotedPrice: tariff.negotiatedPrice,
+        currency: tariff.currency,
+        tariffId: tariff.id,
+        notes: input.notes ?? null,
+        status: "submitted",
+      });
       // Durable, auditable pre-auth record (append-only audit trail): the
       // priced quote is persisted with the negotiated tariff snapshot so the
       // adjudication team can approve/deny against the exact quoted price.
