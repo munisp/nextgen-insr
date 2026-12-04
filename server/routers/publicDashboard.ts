@@ -215,4 +215,60 @@ export const publicDashboardRouter = router({
       methodology: "live probes only; no cached or manual values",
     };
   }),
+
+  // ── W37 (2026-12-04): beachhead funnel ───────────────────────────────────
+  // Trust Dividend / Premiere Position beachhead metrics, computed live from
+  // the real tables. Every stage is an honest COUNT; when the DB is
+  // unavailable the proc returns nulls with available:false instead of
+  // zeros (zeros would fabricate an empty funnel). No PII is exposed.
+  beachheadFunnel: publicProcedure.query(async () => {
+    const { sql } = await import("drizzle-orm");
+    const unavailable = {
+      available: false as const,
+      trialCoversIssued: null, trialCoversConverted: null, trialCoversExpired: null,
+      trialConversionPct: null,
+      usageCoverTrip: null, usageCoverDay: null, usageCoverActive: null,
+      diasporaEvents: null, diasporaBoundPolicies: null,
+      methodology: "live counts from trial_covers / usage_cover_activations / diaspora_remittance_events",
+    };
+    try {
+      const db = await getDb();
+      if (!db) return unavailable;
+      const [t] = (await db.execute(sql`
+        SELECT
+          count(*)::int AS issued,
+          count(*) FILTER (WHERE converted_policy_id IS NOT NULL)::int AS converted,
+          count(*) FILTER (WHERE status = 'expired' OR (status <> 'converted' AND ends_at < now()))::int AS expired
+        FROM trial_covers
+      `)).rows as Array<{ issued: number; converted: number; expired: number }>;
+      const [u] = (await db.execute(sql`
+        SELECT
+          count(*) FILTER (WHERE cover_type = 'trip')::int AS trip,
+          count(*) FILTER (WHERE cover_type = 'day')::int AS day,
+          count(*) FILTER (WHERE status = 'active' AND expires_at > now())::int AS active
+        FROM usage_cover_activations
+      `)).rows as Array<{ trip: number; day: number; active: number }>;
+      const [d] = (await db.execute(sql`
+        SELECT
+          count(*)::int AS events,
+          count(*) FILTER (WHERE status IN ('bound','completed'))::int AS bound
+        FROM diaspora_remittance_events
+      `)).rows as Array<{ events: number; bound: number }>;
+      return {
+        available: true as const,
+        trialCoversIssued: t.issued,
+        trialCoversConverted: t.converted,
+        trialCoversExpired: t.expired,
+        trialConversionPct: t.issued > 0 ? Math.round((t.converted / t.issued) * 1000) / 10 : null,
+        usageCoverTrip: u.trip,
+        usageCoverDay: u.day,
+        usageCoverActive: u.active,
+        diasporaEvents: d.events,
+        diasporaBoundPolicies: d.bound,
+        methodology: "live counts from trial_covers / usage_cover_activations / diaspora_remittance_events",
+      };
+    } catch {
+      return unavailable;
+    }
+  }),
 });

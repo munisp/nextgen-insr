@@ -88,12 +88,16 @@ func TestMainMenuIncludesKycStatus(t *testing.T) {
 	if !strings.Contains(out, "7. KYC Status") {
 		t.Fatalf("main menu missing KYC Status option: %q", out)
 	}
+	// 2026-12-03 (W37): pay-per-trip cover menu entry.
+	if !strings.Contains(out, "8. Pay-Per-Trip Cover") {
+		t.Fatalf("main menu missing Pay-Per-Trip Cover option: %q", out)
+	}
 }
 
 func TestPlatformFlowsFailLoudWhenUnconfigured(t *testing.T) {
 	os.Unsetenv("PLATFORM_API_URL")
 	os.Unsetenv("MONOLITH_SERVICE_TOKEN")
-	for _, text := range []string{"1*POL-1", "3*POL-1", "7", "2*1*POL-1*desc*1000"} {
+	for _, text := range []string{"1*POL-1", "3*POL-1", "7", "2*1*POL-1*desc*1000", "8*POL-1*3"} {
 		out := processUSSD("s1", "+2348012345678", "*123#", text)
 		if !strings.Contains(out, "temporarily unavailable") || !strings.Contains(out, "No action was performed") {
 			t.Fatalf("text %q: expected fail-loud unavailable, got %q", text, out)

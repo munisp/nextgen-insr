@@ -118,6 +118,8 @@ func (r *sessionRegistry) record(sessionID, phoneNumber, serviceCode, text strin
 			r.flows["contact_support"]++
 		case "7":
 			r.flows["kyc_status"]++
+		case "8":
+			r.flows["usage_cover"]++
 		}
 	}
 	// opportunistic session cleanup: expire stale sessions under memory pressure
@@ -255,7 +257,8 @@ func processUSSD(sessionID, phoneNumber, serviceCode, text string) string {
 4. Get a Quote
 5. Check Wallet Balance
 6. Contact Support
-7. KYC Status`
+7. KYC Status
+8. Pay-Per-Trip Cover`
 
 	case text == "1":
 		return `CON Enter your policy number:
@@ -279,6 +282,21 @@ Enter your policy number:`
 	// completes in the member portal/app.
 	case len(text) > 2 && text[:2] == "3*" && countFields(text) == 2:
 		return ussdPayPremium(sessionID, phoneNumber, lastField(text))
+
+	// 2026-12-03 (W37): USSD pay-per-trip / day-cover activation. The gateway
+	// never prices the cover — it forwards to ussdChannel.activateUsageCover
+	// which delegates to usageCover.activateCover (engine-priced server-side,
+	// ownership proof, idempotent via "ussd-"+sessionID). Fail-loud END on
+	// any platform error; no balances or premiums are invented here.
+	case text == "8":
+		return `CON Pay-Per-Trip Cover
+Enter your policy number:`
+	case len(text) > 2 && text[:2] == "8*" && countFields(text) == 2:
+		return `CON Pay-Per-Trip Cover
+Enter number of days (1-30):`
+	case len(text) > 2 && text[:2] == "8*" && countFields(text) == 3:
+		parts := splitFields(text)
+		return ussdActivateUsageCover(sessionID, phoneNumber, parts[1], parts[2])
 
 	case text == "4":
 		return `CON Select insurance type:
@@ -500,6 +518,27 @@ func ussdPayPremium(sessionID, phoneNumber, policyNumber string) string {
 	}
 	msg := fmt.Sprintf("END Premium payment initiated.\nAmount: %v %v\nRef: %v\nComplete checkout in the InsurePortal app (link on your dashboard).",
 		res["amount"], res["currency"], res["reference"])
+	return msg
+}
+
+// 2026-12-03 (W37): day-cover activation via the platform monolith. Premium
+// is computed server-side by the rating engine (usageCoverPricing) — the
+// gateway only displays what the platform returns. days is validated
+// (integer 1-30) before the call so malformed input fails fast at CON level.
+func ussdActivateUsageCover(sessionID, phoneNumber, policyNumber, daysRaw string) string {
+	days, err := strconv.Atoi(daysRaw)
+	if err != nil || days < 1 || days > 30 {
+		return "END Days must be a number between 1 and 30. Dial again to retry."
+	}
+	res, err := platformTrpc("ussdChannel.activateUsageCover", map[string]any{
+		"phoneNumber": phoneNumber, "policyNumber": policyNumber,
+		"days": days, "idempotencyKey": "ussd-" + sessionID,
+	}, true)
+	if err != nil {
+		return ussdFail("Pay-per-trip cover", err)
+	}
+	msg := fmt.Sprintf("END Cover activated.\nPolicy: %s\nPremium: NGN %v\nStatus: %v\nRef: %v",
+		policyNumber, res["premiumNGN"], res["status"], res["activationId"])
 	return msg
 }
 
