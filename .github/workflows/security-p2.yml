@@ -48,14 +48,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Checkov IaC scan (legacy tree, report-only baseline)
+      # 2026-12-04 (W38): FLIPPED TO BLOCKING. W38 remediation (namespace
+      # pinning on all namespaced kinds, named SAs + generated SA manifests,
+      # tcpSocket probes, container-level seccomp, honest skip annotations
+      # for partial kustomize patches and port-less batch containers) cut the
+      # legacy residual 361 -> 258, and the remaining 258 are exactly three
+      # judgment classes, skipped here and tracked in the report job below:
+      #   CKV_K8S_14/CKV_K8S_43 image tag+digest (182 — no fabricated
+      #   digests are ever injected), CKV_K8S_35 secrets-as-env (76 — needs
+      #   per-service volume redesign). Anything NEW outside those classes
+      #   now breaks the build.
+      - name: Checkov IaC scan (legacy tree, BLOCKING)
         uses: bridgecrewio/checkov-action@master
         with:
           directory: k8s
           framework: kubernetes
           output_format: sarif
           output_file_path: checkov-legacy.sarif
-          soft_fail: true
+          soft_fail: false
+          skip_check: CKV_K8S_14,CKV_K8S_35,CKV_K8S_43 # W38: judgment classes only — see comment above
       - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
         if: always()
         with: { sarif_file: checkov-legacy.sarif }

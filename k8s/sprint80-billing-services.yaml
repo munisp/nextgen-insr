@@ -131,6 +131,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -245,6 +247,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -359,6 +363,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -473,6 +479,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -587,6 +595,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -701,6 +711,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -815,6 +827,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -929,6 +943,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -1043,6 +1059,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -1157,6 +1175,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false

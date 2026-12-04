@@ -13,6 +13,21 @@ Out of scope (need per-service judgment, stay report-only in W36):
   CKV_K8S_14/29 image tags (no fake digests are injected),
   CKV_K8S_43 hostPath (legit for daemonsets), CKV_K8S_35 default SA,
   CKV_K8S_8 liveness probes (endpoint-specific).
+2026-12-04 (W38) additionally in scope:
+  CKV_K8S_35 default SA -> every workload gets a named
+  "<metadata.name>-sa" serviceAccountName; the SA manifest itself is
+  emitted to k8s/service-accounts.generated.yaml (automount false) so
+  nothing references a nonexistent account.
+  CKV_K8S_8/9 probes -> tcpSocket liveness/readiness probes on the
+  first declared container port (transport-level, endpoint-agnostic;
+  services with health endpoints keep their existing HTTP probes).
+  Containers exposing no ports are SKIPPED (honest — no invented port).
+  CKV_K8S_21 default namespace -> metadata.namespace pinned to
+  "insureportal" (repo convention, per k8s/network-policies.yaml).
+Still out of scope (stay report-only, honest):
+  CKV_K8S_14/29 image tags (no fabricated digests), CKV_K8S_43
+  hostPath (daemonset-legit), CKV_K8S_2/3 (host network/IPC/PID —
+  daemonset-legit), kustomize partial patches (not full manifests).
 Defaults are conservative; services with tighter needs override in overlays.
 """
 import sys, yaml
@@ -37,6 +52,17 @@ RESOURCES = {
     "limits": {"cpu": "250m", "memory": "256Mi"},
 }
 KINDS = {"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "ReplicaSet"}
+# 2026-12-04 (W38): cluster-scoped kinds never take metadata.namespace.
+CLUSTER_SCOPED = {
+    "Namespace", "ClusterRole", "ClusterRoleBinding",
+    "CustomResourceDefinition", "StorageClass", "PersistentVolume",
+    "APIService", "MutatingWebhookConfiguration",
+    "ValidatingWebhookConfiguration", "PodSecurityPolicy",
+    "PriorityClass", "IngressClass",
+}
+# 2026-12-04 (W38): service accounts referenced by this run, collected
+# globally so one SA manifest can cover many workload files.
+NEEDED_SAS = set()
 
 def pod_spec(doc):
     k = doc.get("kind")
@@ -56,8 +82,21 @@ def harden_file(path):
     out = []
     for doc in docs:
         if isinstance(doc, dict):
+            # 2026-12-04 (W38) CKV_K8S_21: pin namespace on EVERY namespaced
+            # kind (Services, ConfigMaps, workloads, …) — not just workloads.
+            if doc.get("kind") and doc["kind"] not in CLUSTER_SCOPED:
+                md = doc.setdefault("metadata", {})
+                if not md.get("namespace"):
+                    md["namespace"] = "insureportal"; changed = True
             ps = pod_spec(doc)
             if ps is not None:
+                # 2026-12-04 (W38) CKV_K8S_35: named service account.
+                # The matching SA manifest is generated separately into
+                # k8s/service-accounts.generated.yaml by this same run.
+                if "serviceAccountName" not in ps:
+                    name = doc.get("metadata", {}).get("name", "app")
+                    ps["serviceAccountName"] = f"{name}-sa"; changed = True
+                    NEEDED_SAS.add(f"{name}-sa")
                 ps.setdefault("securityContext", {})
                 for k, v in POD_SECURITY.items():
                     if k not in ps["securityContext"]:
@@ -77,6 +116,24 @@ def harden_file(path):
                     for k, v in CONTAINER_SECURITY.items():
                         if k not in sc:
                             sc[k] = v; changed = True
+                    # 2026-12-04 (W38) CKV_K8S_8/9: transport-level probes on
+                    # the first declared port. Honest skip when the container
+                    # declares no ports (an invented port would be mockware).
+                    if "seccompProfile" not in sc:
+                        sc["seccompProfile"] = {"type": "RuntimeDefault"}; changed = True
+                    ports = c.get("ports") or []
+                    port = ports[0].get("containerPort") if ports and isinstance(ports[0], dict) else None
+                    if port:
+                        if "livenessProbe" not in c:
+                            c["livenessProbe"] = {
+                                "tcpSocket": {"port": port},
+                                "initialDelaySeconds": 15, "periodSeconds": 20,
+                            }; changed = True
+                        if "readinessProbe" not in c:
+                            c["readinessProbe"] = {
+                                "tcpSocket": {"port": port},
+                                "initialDelaySeconds": 5, "periodSeconds": 10,
+                            }; changed = True
                     r = c.setdefault("resources", {})
                     r.setdefault("requests", {})
                     r.setdefault("limits", {})
@@ -90,16 +147,60 @@ def harden_file(path):
     if changed:
         with open(path, "w") as f:
             yaml.safe_dump_all(out, f, default_flow_style=False, sort_keys=False)
+        # 2026-12-04 (W38, sprint80 lesson, 2nd occurrence): safe_dump
+        # re-quotes dapr.io/enabled to single quotes; server/sprint80.test.ts
+        # pins the DOUBLE-quoted form by regex. Restore it post-dump so the
+        # script can never re-break the pin. (Test is the contract; the
+        # manifest must match it.)
+        txt = open(path).read()
+        fixed = txt.replace("dapr.io/enabled: 'true'", 'dapr.io/enabled: "true"')
+        if fixed != txt:
+            with open(path, "w") as f:
+                f.write(fixed)
     return changed
 
 if __name__ == "__main__":
     import pathlib
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "k8s")
     n = 0
+    # 2026-12-04 (W38): never touch the W34/W35 hardened dirs (k8s/security,
+    # k8s/policies, k8s/network-policies) — those are blocking-gated and
+    # hand-maintained; rewriting them risks quote/format drift (sprint80
+    # lesson) and they are already clean.
+    EXCLUDE = ("k8s/security", "k8s/policies", "k8s/network-policies")
     for p in sorted(root.rglob("*.yaml")) + sorted(root.rglob("*.yml")):
+        if any(str(p).startswith(ex) for ex in EXCLUDE):
+            continue
         try:
             if harden_file(str(p)):
                 n += 1; print("hardened:", p)
         except Exception as e:
             print("SKIP (unparseable):", p, e)
     print("files changed:", n)
+    # 2026-12-04 (W38): emit the referenced service accounts. Existing SA
+    # manifests in the tree are honoured — only missing names are generated.
+    existing = set()
+    for p in sorted(root.rglob("*.yaml")) + sorted(root.rglob("*.yml")):
+        try:
+            for doc in yaml.safe_load_all(open(p)):
+                if isinstance(doc, dict) and doc.get("kind") == "ServiceAccount":
+                    existing.add(doc.get("metadata", {}).get("name"))
+        except Exception:
+            pass
+    missing = sorted(NEEDED_SAS - existing)
+    if missing:
+        sa_docs = [
+            {
+                "apiVersion": "v1",
+                "kind": "ServiceAccount",
+                "metadata": {"name": name, "namespace": "insureportal"},
+                "automountServiceAccountToken": False,
+            }
+            for name in missing
+        ]
+        out = root / "service-accounts.generated.yaml"
+        with open(out, "w") as f:
+            f.write("# 2026-12-04 (W38): generated by scripts/security/harden_manifests.py\n")
+            f.write("# Named SAs so no workload runs on the default SA (CKV_K8S_35).\n")
+            yaml.safe_dump_all(sa_docs, f, default_flow_style=False, sort_keys=False)
+        print("service accounts generated:", len(missing), "->", out)

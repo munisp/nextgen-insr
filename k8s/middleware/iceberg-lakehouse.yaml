@@ -68,6 +68,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -76,6 +78,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: iceberg-rest-sa
 ---
 apiVersion: v1
 kind: Service
@@ -161,6 +164,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: config
@@ -176,6 +181,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: trino-sa
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -225,7 +231,19 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 8080
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          tcpSocket:
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 10
       volumes:
       - name: config
         configMap:
@@ -240,6 +258,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: trino-worker-sa
 ---
 apiVersion: v1
 kind: Service

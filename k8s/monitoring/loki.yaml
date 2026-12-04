@@ -57,6 +57,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: config
@@ -69,6 +71,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: loki-sa
   volumeClaimTemplates:
   - metadata:
       name: data
@@ -165,7 +168,19 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 3101
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          tcpSocket:
+            port: 3101
+          initialDelaySeconds: 5
+          periodSeconds: 10
       volumes:
       - name: config
         configMap:

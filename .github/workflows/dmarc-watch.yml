@@ -1,0 +1,21 @@
+# 2026-12-04 (W38): weekly DMARC assertion for aginsuranceplc.com.
+# W35-P2 #33 shipped scripts/security/dmarc_check.sh + docs/security/
+# dmarc-monitoring.md but never wired the cron — this workflow closes that.
+# The check FAILS LOUD while no _dmarc TXT record exists: as of 2026-12-04
+# there is no DMARC record on aginsuranceplc.com (verified NXDOMAIN), so
+# this job is expected to stay red until DNS publishes p=reject. That red
+# is the intended signal, not noise — do not silence it.
+name: dmarc-watch
+on:
+  schedule: [cron: "0 5 * * 1"] # weekly, Monday 05:00 UTC
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  dmarc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install dig
+        run: sudo apt-get update && sudo apt-get install -y dnsutils
+      - name: Assert DMARC p=reject
+        run: bash scripts/security/dmarc_check.sh aginsuranceplc.com

@@ -66,6 +66,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
@@ -150,6 +152,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
@@ -232,6 +236,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
@@ -316,6 +322,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials

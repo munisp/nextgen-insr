@@ -61,6 +61,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -69,6 +71,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: fluvio-sc-sa
   volumeClaimTemplates:
   - metadata:
       name: data
@@ -145,6 +148,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -153,6 +158,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: fluvio-spu-sa
   volumeClaimTemplates:
   - metadata:
       name: data
