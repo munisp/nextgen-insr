@@ -166,3 +166,51 @@ export const cyberSurfaceScans = pgTable(
 );
 export type CyberSurfaceScanRow = typeof cyberSurfaceScans.$inferSelect;
 export type InsertCyberSurfaceScanRow = typeof cyberSurfaceScans.$inferInsert;
+
+// ─── 2026-12-04 (W41): health provider billing fraud ─────────────────────────
+// Mirrors drizzle/0130_w41_provider_billing_fraud.sql exactly.
+
+export const providerPreauths = pgTable(
+  "provider_preauths",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id").notNull().default(0),
+    preAuthRef: varchar("pre_auth_ref", { length: 64 }).notNull().unique(),
+    providerCode: varchar("provider_code", { length: 64 }).notNull(),
+    serviceCode: varchar("service_code", { length: 64 }).notNull(),
+    memberRef: varchar("member_ref", { length: 128 }),
+    quotedPrice: numeric("quoted_price", { precision: 18, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("NGN"),
+    tariffId: integer("tariff_id"),
+    notes: text("notes"),
+    status: varchar("status", { length: 16 }).notNull().default("submitted"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    providerIdx: index("pp_provider_idx").on(t.providerCode, t.createdAt),
+    memberIdx: index("pp_member_idx").on(t.memberRef, t.createdAt),
+  })
+);
+export type ProviderPreauthRow = typeof providerPreauths.$inferSelect;
+export type InsertProviderPreauthRow = typeof providerPreauths.$inferInsert;
+
+export const providerBillingAlerts = pgTable(
+  "provider_billing_alerts",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id").notNull().default(0),
+    providerCode: varchar("provider_code", { length: 64 }).notNull(),
+    claimId: integer("claim_id").notNull(),
+    alertType: varchar("alert_type", { length: 32 }).notNull(),
+    severity: varchar("severity", { length: 8 }).notNull(), // high | medium
+    detail: jsonb("detail").notNull().default({}),
+    status: varchar("status", { length: 16 }).notNull().default("open"), // open | reviewed | dismissed
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    // Partial unique index dedupes repeat assessments (see migration 0130).
+    providerIdx: index("pba_provider_idx").on(t.providerCode, t.createdAt),
+  })
+);
+export type ProviderBillingAlertRow = typeof providerBillingAlerts.$inferSelect;
+export type InsertProviderBillingAlertRow = typeof providerBillingAlerts.$inferInsert;

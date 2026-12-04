@@ -499,7 +499,10 @@ describe("Sprint 46: Data Integrity", () => {
     // Honest-count drift, not a weakening; measured via information_schema at runtime.
     // 2026-12-04 (W40): 402 + 1 = 403 — cyber_surface_scans (migration 0129).
     // Honest-count drift, not a weakening; measured via information_schema at runtime.
-    expect(stats.totalTables).toBe(403);
+    // 2026-12-04 (W41): 403 + 2 = 405 — provider_preauths,
+    // provider_billing_alerts (migration 0130). Honest-count drift, not a
+    // weakening; measured via information_schema at runtime.
+    expect(stats.totalTables).toBe(405);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();
