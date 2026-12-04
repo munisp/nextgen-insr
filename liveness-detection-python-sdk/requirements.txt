@@ -5,4 +5,4 @@ numpy==1.26.4
 pillow==13.0.0
 
 psycopg2-binary>=2.9.9
-redis>=5.0.0
+redis>=8.2.0
