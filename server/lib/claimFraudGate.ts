@@ -28,10 +28,11 @@
  * claim to 'investigation' with a workflow event + audit row.
  */
 import { TRPCError } from "@trpc/server";
-import { and, count, eq } from "drizzle-orm";
+import { and, count, desc, eq } from "drizzle-orm";
 import { nairaToKobo } from "./moneyKobo";
 
 import { claims, fraudAssessments, policies, systemConfig } from "../../drizzle/schema";
+import { cyberRiskAssessments, cyberSurfaceScans } from "../../drizzle/schema.w10a";
 import type { getDb } from "../db";
 import {
   computeClaimRiskScore,
@@ -181,6 +182,104 @@ async function extractSettlementFraudFeatures(
 }
 
 /**
+ * 2026-12-04 (W40): cyber settlement posture check. Cyber underwriting is
+ * questionnaire-based and self-reported; W40 added measured surface scans
+ * (cyberSurfaceScan.ts) to make it verifiable. A cyber claim is BLOCKED for
+ * human review when:
+ *   - no scored assessment exists for the policy's tenant, or
+ *   - no successful (completed/partial) surface scan exists for the latest
+ *     assessment, or
+ *   - the latest scan carries a high-severity contradiction (applicant
+ *     claimed a control we measured absent), or
+ *   - the scan lookup itself fails (fail-closed — never pay what we cannot
+ *     verify).
+ * Returns a blocked ClaimFraudAssessment, or null when posture is verified
+ * (the normal heuristic gate then proceeds).
+ *
+ * Linkage note: cyber_risk_assessments is keyed by (tenant_id,
+ * application_ref) and has no policy FK; cyber is B2B so the tenant's
+ * latest assessment is the underwriting record for its cyber policies.
+ */
+async function assessCyberClaimPosture(
+  db: GateDb,
+  claim: typeof claims.$inferSelect,
+  tenantId: number | null,
+): Promise<ClaimFraudAssessment | null> {
+  const block = async (reason: string): Promise<ClaimFraudAssessment> => {
+    await db.insert(fraudAssessments).values({
+      claimId: claim.id,
+      policyId: claim.policyId,
+      score: "1.00000",
+      riskBand: "high",
+      modelVersion: "cyber-posture-v1",
+      features: { cyberPostureBlock: true, reason },
+    });
+    await emitFraudDecisionLogged(db, {
+      claimId: claim.id,
+      score: 1,
+      threshold: null,
+      decision: "blocked",
+      modelVersion: "cyber-posture-v1",
+      features: { cyberPostureBlock: true, reason },
+    });
+    return {
+      decision: "blocked",
+      reason,
+      score: 1,
+      riskBand: "high",
+      threshold: null,
+      modelType: "cyber-posture-v1",
+    };
+  };
+
+  if (tenantId == null) {
+    return block("cyber_posture_unverifiable: policy has no tenantId — cannot locate the underwriting assessment");
+  }
+
+  let assessment: typeof cyberRiskAssessments.$inferSelect | undefined;
+  let scan: typeof cyberSurfaceScans.$inferSelect | undefined;
+  try {
+    [assessment] = await db
+      .select()
+      .from(cyberRiskAssessments)
+      .where(eq(cyberRiskAssessments.tenantId, tenantId))
+      .orderBy(desc(cyberRiskAssessments.assessedAt))
+      .limit(1);
+    if (assessment != null) {
+      [scan] = await db
+        .select()
+        .from(cyberSurfaceScans)
+        .where(eq(cyberSurfaceScans.assessmentId, assessment.id))
+        .orderBy(desc(cyberSurfaceScans.scannedAt))
+        .limit(1);
+    }
+  } catch (err) {
+    return block(
+      `cyber_posture_lookup_failed: ${(err as Error).message} — settlement refuses to proceed (fail-closed)`
+    );
+  }
+
+  if (assessment == null || assessment.overallScore == null) {
+    return block("cyber_posture_missing: no scored cyber risk assessment exists for this tenant");
+  }
+  if (scan == null || (scan.status !== "completed" && scan.status !== "partial")) {
+    return block(
+      `cyber_posture_unmeasured: latest surface scan ${scan ? `status=${scan.status}` : "missing"} — ` +
+        "applicant's security posture was never objectively verified"
+    );
+  }
+  const contradictions = (scan.contradictions ?? []) as Array<{ severity?: string; questionId?: string }>;
+  const high = contradictions.filter((c) => c.severity === "high");
+  if (high.length > 0) {
+    return block(
+      `cyber_posture_contradicted: ${high.length} high-severity contradiction(s) between questionnaire and ` +
+        `measured surface scan (${high.map((c) => c.questionId).join(", ")})`
+    );
+  }
+  return null;
+}
+
+/**
  * Score a claim for settlement. Persists a REAL fraud_assessments row and
  * stamps claims."fraudScore" for allowed claims (blocked claims are stamped
  * by the caller's hold path). Any scoring failure throws (fail-closed).
@@ -264,6 +363,22 @@ export async function assessClaimForSettlement(
         modelType: "fraud-ring-v1",
       };
     }
+  }
+
+  // ── W40 (2026-12-04): cyber claims require measured posture, not a
+  // self-reported questionnaire. A cyber policy whose insured never had a
+  // successful surface scan — or whose latest scan contradicted the
+  // questionnaire at high severity — cannot settle automatically; the
+  // claim is blocked for human review. Fail-closed: scan lookup errors
+  // block rather than pass.
+  const [cyberPolicy] = await db
+    .select({ coverageType: policies.coverageType, tenantId: policies.tenantId })
+    .from(policies)
+    .where(eq(policies.id, claim.policyId))
+    .limit(1);
+  if (cyberPolicy?.coverageType === "cyber") {
+    const cyberBlock = await assessCyberClaimPosture(db, claim, cyberPolicy.tenantId);
+    if (cyberBlock != null) return cyberBlock;
   }
 
   // Real ledger write (migration 0098) — one row per gate evaluation.
