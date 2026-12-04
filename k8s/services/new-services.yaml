@@ -5,6 +5,7 @@ metadata:
     app: claims-adjudication-engine
     tier: core
   name: claims-adjudication-engine
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -44,6 +45,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -52,11 +55,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: claims-adjudication-engine-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: claims-adjudication-engine
+  namespace: insureportal
 spec:
   ports:
   - port: 8091
@@ -71,6 +76,7 @@ metadata:
     app: batch-processing-engine
     tier: core
   name: batch-processing-engine
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -112,6 +118,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -120,11 +128,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: batch-processing-engine-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: batch-processing-engine
+  namespace: insureportal
 spec:
   ports:
   - port: 8092
@@ -139,6 +149,7 @@ metadata:
     app: underwriting-engine
     tier: core
   name: underwriting-engine
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -180,6 +191,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -188,11 +201,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: underwriting-engine-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: underwriting-engine
+  namespace: insureportal
 spec:
   ports:
   - port: 8096
@@ -207,6 +222,7 @@ metadata:
     app: policy-lifecycle-service
     tier: core
   name: policy-lifecycle-service
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -248,6 +264,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -256,11 +274,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: policy-lifecycle-service-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: policy-lifecycle-service
+  namespace: insureportal
 spec:
   ports:
   - port: 8097
@@ -275,6 +295,7 @@ metadata:
     app: actuarial-module
     tier: analytics
   name: actuarial-module
+  namespace: insureportal
 spec:
   replicas: 1
   selector:
@@ -316,6 +337,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -324,11 +347,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: actuarial-module-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: actuarial-module
+  namespace: insureportal
 spec:
   ports:
   - port: 8100
@@ -343,6 +368,7 @@ metadata:
     app: communication-service
     tier: platform
   name: communication-service
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -384,6 +410,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -392,11 +420,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: communication-service-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: communication-service
+  namespace: insureportal
 spec:
   ports:
   - port: 8093
@@ -411,6 +441,7 @@ metadata:
     app: reinsurance-service
     tier: core
   name: reinsurance-service
+  namespace: insureportal
 spec:
   replicas: 1
   selector:
@@ -452,6 +483,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -460,11 +493,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: reinsurance-service-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: reinsurance-service
+  namespace: insureportal
 spec:
   ports:
   - port: 8095
@@ -479,6 +514,7 @@ metadata:
     app: premium-collection-service
     tier: payments
   name: premium-collection-service
+  namespace: insureportal
 spec:
   replicas: 2
   selector:
@@ -520,6 +556,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -528,11 +566,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: premium-collection-service-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: premium-collection-service
+  namespace: insureportal
 spec:
   ports:
   - port: 8098
@@ -547,6 +587,7 @@ metadata:
     app: agent-commission-management
     tier: agent
   name: agent-commission-management
+  namespace: insureportal
 spec:
   replicas: 1
   selector:
@@ -588,6 +629,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -596,11 +639,13 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: agent-commission-management-sa
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: agent-commission-management
+  namespace: insureportal
 spec:
   ports:
   - port: 8099

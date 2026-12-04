@@ -71,6 +71,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: ml-models

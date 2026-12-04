@@ -1,61 +1,39 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-
 namespace: insurance-platform-dev
-
 resources:
-  - ../../base
-
+- ../../base
 namePrefix: dev-
-
 commonLabels:
   environment: development
-
 patches:
-  - patch: |-
-      - op: replace
-        path: /spec/replicas
-        value: 1
-    target:
-      kind: Deployment
-  - patch: |-
-      - op: replace
-        path: /spec/minReplicas
-        value: 1
-      - op: replace
-        path: /spec/maxReplicas
-        value: 3
-    target:
-      kind: HorizontalPodAutoscaler
-
+- patch: "- op: replace\n  path: /spec/replicas\n  value: 1"
+  target:
+    kind: Deployment
+- patch: "- op: replace\n  path: /spec/minReplicas\n  value: 1\n- op: replace\n  path:\
+    \ /spec/maxReplicas\n  value: 3"
+  target:
+    kind: HorizontalPodAutoscaler
 configMapGenerator:
-  - name: platform-config
-    behavior: merge
-    literals:
-      - NODE_ENV=development
-      - GO_ENV=development
-      - PYTHON_ENV=development
-      - LOG_LEVEL=debug
-      # 2026-11-26 (W22, audit F6): EXPLICIT fail-open for the shared dev
-      # cluster. The dev overlay intentionally runs WITHOUT the
-      # DDoS-shield/PBAC/fraud-ML sidecars, so fail-open is the deliberate
-      # posture here (NODE_ENV=development would already default fail-open
-      # via the documented local-dev escape in
-      # server/middleware/securityOrchestrator.ts; this literal makes the
-      # intent auditable rather than implicit). Never copy this value to the
-      # staging or production overlays.
-      - SECURITY_FAIL_OPEN=true
-
+- name: platform-config
+  behavior: merge
+  literals:
+  - NODE_ENV=development
+  - GO_ENV=development
+  - PYTHON_ENV=development
+  - LOG_LEVEL=debug
+  - SECURITY_FAIL_OPEN=true
 secretGenerator:
-  - name: db-credentials
-    behavior: merge
-    literals:
-      - POSTGRES_USER=dev_user
-      - POSTGRES_PASSWORD=dev_password
-      - DATABASE_URL=postgresql://dev_user:dev_password@postgresql-dev:5432/insurance_dev
-
+- name: db-credentials
+  behavior: merge
+  literals:
+  - POSTGRES_USER=dev_user
+  - POSTGRES_PASSWORD=dev_password
+  - DATABASE_URL=postgresql://dev_user:dev_password@postgresql-dev:5432/insurance_dev
 images:
-  - name: registry.yourdomain.com/insurance/customer-portal
-    newTag: dev
-  - name: registry.yourdomain.com/insurance/claims-adjudication
-    newTag: dev
+- name: registry.yourdomain.com/insurance/customer-portal
+  newTag: dev
+- name: registry.yourdomain.com/insurance/claims-adjudication
+  newTag: dev
+metadata:
+  namespace: insureportal

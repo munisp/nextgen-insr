@@ -73,6 +73,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: underwriting-models

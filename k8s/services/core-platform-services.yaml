@@ -95,6 +95,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       volumes:
       - name: tb-data
         emptyDir: {}
@@ -239,6 +241,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -336,6 +340,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         resources:
           requests:
             cpu: 25m
@@ -391,6 +397,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       volumes:
       - name: model-storage
         persistentVolumeClaim:
@@ -507,6 +515,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -592,6 +602,13 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          tcpSocket:
+            port: 8100
+          initialDelaySeconds: 15
+          periodSeconds: 20
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -673,6 +690,13 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          tcpSocket:
+            port: 8101
+          initialDelaySeconds: 15
+          periodSeconds: 20
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -749,6 +773,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       containers:
       - name: ollama
         image: ollama/ollama:latest
@@ -794,6 +820,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       volumes:
       - name: ollama-data
         persistentVolumeClaim:
@@ -889,6 +917,13 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          tcpSocket:
+            port: 7777
+          initialDelaySeconds: 15
+          periodSeconds: 20
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -979,6 +1014,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       volumes:
       - name: apisix-config
         configMap:
@@ -1090,6 +1127,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -1235,6 +1274,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -1381,6 +1422,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -1553,9 +1596,17 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 3101
+          initialDelaySeconds: 15
+          periodSeconds: 20
       terminationGracePeriodSeconds: 45
       automountServiceAccountToken: false
+      serviceAccountName: ledger-gateway-sa
 ---
 apiVersion: v1
 kind: Service

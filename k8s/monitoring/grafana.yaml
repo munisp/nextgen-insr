@@ -91,6 +91,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: datasources
@@ -109,6 +111,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: grafana-sa
 ---
 apiVersion: v1
 kind: Service

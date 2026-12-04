@@ -123,11 +123,19 @@ spec:
             cpu: 2000m
         securityContext:
           allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: false
+          readOnlyRootFilesystem: true
           capabilities:
             drop:
             - ALL
           privileged: false
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - name: tmp-scratch
+          mountPath: /tmp
+      volumes:
+      - name: tmp-scratch
+        emptyDir: {}
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false

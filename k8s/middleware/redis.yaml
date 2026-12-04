@@ -88,6 +88,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: conf
@@ -100,6 +102,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: redis-cluster-sa
   volumeClaimTemplates:
   - metadata:
       name: data
@@ -221,6 +224,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         resources:
           requests:
             cpu: 25m
@@ -237,3 +242,4 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: redis-cluster-init-sa

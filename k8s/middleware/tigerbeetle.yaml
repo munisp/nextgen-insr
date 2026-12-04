@@ -57,6 +57,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -65,6 +67,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: tigerbeetle-sa
   volumeClaimTemplates:
   - metadata:
       name: data

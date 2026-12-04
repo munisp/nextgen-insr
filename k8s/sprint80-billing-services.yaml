@@ -66,7 +66,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: billing-aggregator
         dapr.io/app-port: '8086'
         prometheus.io/scrape: 'true'
@@ -131,6 +131,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -180,7 +182,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: billing-reconciliation-engine
         dapr.io/app-port: '8310'
         prometheus.io/scrape: 'true'
@@ -245,6 +247,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -294,7 +298,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: sla-billing-reporter
         dapr.io/app-port: '8311'
         prometheus.io/scrape: 'true'
@@ -359,6 +363,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -408,7 +414,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: billing-stream-processor
         dapr.io/app-port: '8312'
         prometheus.io/scrape: 'true'
@@ -473,6 +479,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -522,7 +530,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: ledger-integrity-validator
         dapr.io/app-port: '8313'
         prometheus.io/scrape: 'true'
@@ -587,6 +595,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -636,7 +646,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: fee-split-calculator
         dapr.io/app-port: '8314'
         prometheus.io/scrape: 'true'
@@ -701,6 +711,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -750,7 +762,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: billing-event-processor
         dapr.io/app-port: '8315'
         prometheus.io/scrape: 'true'
@@ -815,6 +827,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -864,7 +878,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: billing-anomaly-detector
         dapr.io/app-port: '8316'
         prometheus.io/scrape: 'true'
@@ -929,6 +943,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -978,7 +994,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: carrier-billing
         dapr.io/app-port: '8317'
         prometheus.io/scrape: 'true'
@@ -1043,6 +1059,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false
@@ -1092,7 +1110,7 @@ spec:
         app.kubernetes.io/part-of: unified-insurance-platform
         app.kubernetes.io/component: billing
       annotations:
-        dapr.io/enabled: "true"
+        dapr.io/enabled: 'true'
         dapr.io/app-id: revenue-forecaster
         dapr.io/app-port: '8318'
         prometheus.io/scrape: 'true'
@@ -1157,6 +1175,8 @@ spec:
             - ALL
           privileged: false
           readOnlyRootFilesystem: true
+          seccompProfile:
+            type: RuntimeDefault
       imagePullSecrets:
       - name: registry-credentials
       automountServiceAccountToken: false

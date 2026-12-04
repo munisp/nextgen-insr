@@ -84,6 +84,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: data
@@ -96,6 +98,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: jaeger-sa
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

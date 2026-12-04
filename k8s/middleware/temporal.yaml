@@ -83,6 +83,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       volumes:
       - name: dynamic-config
@@ -95,6 +97,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: temporal-frontend-sa
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -162,7 +165,19 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 7234
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          tcpSocket:
+            port: 7234
+          initialDelaySeconds: 5
+          periodSeconds: 10
       volumes:
       - name: dynamic-config
         configMap:
@@ -174,6 +189,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: temporal-history-sa
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -241,7 +257,19 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 7235
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          tcpSocket:
+            port: 7235
+          initialDelaySeconds: 5
+          periodSeconds: 10
       volumes:
       - name: dynamic-config
         configMap:
@@ -253,6 +281,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: temporal-matching-sa
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -320,7 +349,19 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        livenessProbe:
+          tcpSocket:
+            port: 7239
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        readinessProbe:
+          tcpSocket:
+            port: 7239
+          initialDelaySeconds: 5
+          periodSeconds: 10
       volumes:
       - name: dynamic-config
         configMap:
@@ -332,6 +373,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: temporal-worker-sa
 ---
 apiVersion: v1
 kind: Service
@@ -444,6 +486,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -452,6 +496,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: temporal-ui-sa
 ---
 apiVersion: v1
 kind: Service

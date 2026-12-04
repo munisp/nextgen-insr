@@ -59,6 +59,8 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
       securityContext:
         runAsNonRoot: true
@@ -67,6 +69,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: actuarial-module-sa
 ---
 apiVersion: v1
 kind: Service
@@ -133,7 +136,14 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        readinessProbe:
+          tcpSocket:
+            port: 8092
+          initialDelaySeconds: 5
+          periodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -141,6 +151,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: bancassurance-integration-sa
 ---
 apiVersion: v1
 kind: Service
@@ -207,7 +218,14 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        readinessProbe:
+          tcpSocket:
+            port: 8093
+          initialDelaySeconds: 5
+          periodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -215,6 +233,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: group-life-admin-sa
 ---
 apiVersion: v1
 kind: Service
@@ -283,7 +302,14 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        readinessProbe:
+          tcpSocket:
+            port: 8094
+          initialDelaySeconds: 5
+          periodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -291,6 +317,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: nmid-integration-sa
 ---
 apiVersion: v1
 kind: Service
@@ -357,7 +384,14 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        readinessProbe:
+          tcpSocket:
+            port: 8095
+          initialDelaySeconds: 5
+          periodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -365,6 +399,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: pfa-integration-sa
 ---
 apiVersion: v1
 kind: Service
@@ -431,7 +466,14 @@ spec:
           capabilities:
             drop:
             - ALL
+          seccompProfile:
+            type: RuntimeDefault
         imagePullPolicy: Always
+        readinessProbe:
+          tcpSocket:
+            port: 8096
+          initialDelaySeconds: 5
+          periodSeconds: 10
       securityContext:
         runAsNonRoot: true
         runAsUser: 10000
@@ -439,6 +481,7 @@ spec:
           type: RuntimeDefault
         automountServiceAccountToken: false
       automountServiceAccountToken: false
+      serviceAccountName: reinsurance-management-sa
 ---
 apiVersion: v1
 kind: Service
