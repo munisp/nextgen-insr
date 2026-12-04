@@ -137,3 +137,32 @@ export const cyberRiskAssessments = pgTable(
 );
 export type CyberRiskAssessmentRow = typeof cyberRiskAssessments.$inferSelect;
 export type InsertCyberRiskAssessmentRow = typeof cyberRiskAssessments.$inferInsert;
+
+// ─── W40 (2026-12-04): cyber surface scans ──────────────────────────────────
+// Measured external posture per assessment domain. See migration
+// 0129_w40_cyber_verification.sql. The questionnaire is self-reported; this
+// table is the objective counter-evidence.
+export const cyberSurfaceScans = pgTable(
+  "cyber_surface_scans",
+  {
+    id: serial("id").primaryKey(),
+    tenantId: integer("tenant_id").notNull(),
+    assessmentId: integer("assessment_id")
+      .notNull()
+      .references(() => cyberRiskAssessments.id),
+    domain: varchar("domain", { length: 253 }).notNull(),
+    status: varchar("status", { length: 16 }).notNull(), // completed | partial | failed
+    measuredScore: numeric("measured_score", { precision: 6, scale: 2 }),
+    checks: jsonb("checks").notNull(),
+    contradictions: jsonb("contradictions").notNull().default([]),
+    scannerVersion: varchar("scanner_version", { length: 32 }).notNull(),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }).defaultNow().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    assessmentIdx: index("css_assessment_idx").on(t.assessmentId, t.scannedAt),
+    tenantDomainIdx: index("css_tenant_domain_idx").on(t.tenantId, t.domain),
+  })
+);
+export type CyberSurfaceScanRow = typeof cyberSurfaceScans.$inferSelect;
+export type InsertCyberSurfaceScanRow = typeof cyberSurfaceScans.$inferInsert;

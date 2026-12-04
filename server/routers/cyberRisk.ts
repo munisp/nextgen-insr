@@ -19,7 +19,7 @@ import { z } from "zod";
 
 import { auditLog, insuranceProducts } from "../../drizzle/schema";
 import { underwritingApplications } from "../../drizzle/schema.additions";
-import { cyberRiskAssessments } from "../../drizzle/schema.w10a";
+import { cyberRiskAssessments, cyberSurfaceScans } from "../../drizzle/schema.w10a";
 import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { resolveRating } from "../lib/ratingEngine";
@@ -401,6 +401,137 @@ export const cyberRiskRouter = router({
         referralRequired: score.tier === "high" || score.tier === "critical",
         declineRecommended: score.hasUnremediatedCritical && score.tier === "critical",
         coverageCapKobo: capKobo,
+      };
+    }),
+
+  /**
+   * 2026-12-04 (W40): run an objective passive surface scan against the
+   * applicant's domain and reconcile it against self-reported questionnaire
+   * answers. The questionnaire alone is unverifiable — an applicant can
+   * claim "Full TLS" with no TLS endpoint at all. High-severity
+   * contradictions or an unmeasurable domain force an underwriting
+   * referral (B3 rule: direct insert into underwriting_applications,
+   * never via financialProcedure). Admin-only.
+   */
+  runSurfaceScan: adminProcedure
+    .input(
+      z.object({
+        assessmentId: z.number().int().positive(),
+        domain: z
+          .string()
+          .min(4)
+          .max(253)
+          // No IPs, no userinfo, no ports — passive scan of a hostname only.
+          .regex(/^(?:https?:\/\/)?[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:\/.*)?$/i, "must be a valid domain name, not an IP or URL with port"),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const db = requireDb(await getDb());
+      const userId = ctx.user?.id;
+      const tenantId = ctx.user?.tenantId ?? 0;
+      if (tenantId === 0) throw new TRPCError({ code: "FORBIDDEN", message: "Tenant scoping required" });
+      const [assessment] = await db
+        .select()
+        .from(cyberRiskAssessments)
+        .where(and(eq(cyberRiskAssessments.id, input.assessmentId), eq(cyberRiskAssessments.tenantId, tenantId)))
+        .limit(1);
+      if (!assessment) throw new TRPCError({ code: "NOT_FOUND", message: `Assessment ${input.assessmentId} not found` });
+
+      const { scanDomain, detectContradictions } = await import("../lib/cyberSurfaceScan");
+      const scan = await scanDomain(input.domain);
+      const answers = (assessment.answers ?? {}) as Record<string, number>;
+      const contradictions = detectContradictions(answers, scan.checks);
+      const highContradictions = contradictions.filter((c) => c.severity === "high");
+
+      const [scanRow] = await db
+        .insert(cyberSurfaceScans)
+        .values({
+          tenantId,
+          assessmentId: assessment.id,
+          domain: scan.domain,
+          status: scan.status,
+          measuredScore: scan.measuredScore != null ? String(scan.measuredScore) : null,
+          checks: scan.checks,
+          contradictions,
+          scannerVersion: scan.scannerVersion,
+          scannedAt: new Date(),
+        })
+        .returning();
+
+      // Contradicted self-report or unmeasurable domain → mandatory UW
+      // referral; the platform does not bind what it cannot verify.
+      let referralApplicationId: number | null = assessment.referralApplicationId ?? null;
+      let referralCreated = false;
+      if ((highContradictions.length > 0 || scan.status === "failed") && referralApplicationId == null) {
+        const [referral] = await db
+          .insert(underwritingApplications)
+          .values({
+            applicationRef: `UW-REF-CYBER-SCAN-${assessment.applicationRef}`,
+            customerId: null,
+            // 2026-12-04 (W40): productId 0 sentinel, same convention as the
+            // score-procedure referral above (product chosen at bind time).
+            productId: 0,
+            status: "referred",
+            riskCategory: "high",
+            sumInsured: null,
+            underwriterNotes:
+              `Cyber surface scan ${scanRow.id} (${scan.domain}): status=${scan.status}, ` +
+              `measuredScore=${scan.measuredScore ?? "n/a"}, ` +
+              `high-severity contradictions=${highContradictions.length}`,
+            conditions: [
+              `scan_status: ${scan.status}`,
+              ...(scan.status === "failed"
+                ? ["UNVERIFIABLE DOMAIN: applicant's declared domain could not be measured — require manual verification before bind"]
+                : []),
+              ...highContradictions.map(
+                (c) => `CONTRADICTION ${c.questionId}: claimed "${c.claimed}" but measured "${c.measured}"`
+              ),
+            ],
+            decisionAt: new Date(),
+          })
+          .returning();
+        referralApplicationId = referral.id;
+        referralCreated = true;
+      }
+      if (referralApplicationId != null && referralCreated) {
+        await db
+          .update(cyberRiskAssessments)
+          .set({ referralApplicationId, updatedAt: new Date() })
+          .where(eq(cyberRiskAssessments.id, assessment.id));
+      }
+
+      try {
+        await db.insert(auditLog).values({
+          action: "cyber_risk.surface_scanned",
+          resource: "cyber_surface_scans",
+          resourceId: String(scanRow.id),
+          agentId: userId ?? null,
+          metadata: {
+            assessmentId: assessment.id,
+            domain: scan.domain,
+            status: scan.status,
+            measuredScore: scan.measuredScore,
+            contradictionCount: contradictions.length,
+            highContradictions: highContradictions.length,
+            referralApplicationId,
+          },
+          createdAt: new Date(),
+        });
+      } catch (e) {
+        console.error(
+          `[cyber-scan-audit-LOUD] audit_log insert FAILED for scan ${scanRow.id}: ` +
+            `${e instanceof Error ? e.message : String(e)}`
+        );
+      }
+
+      return {
+        scanId: scanRow.id,
+        domain: scan.domain,
+        status: scan.status,
+        measuredScore: scan.measuredScore,
+        contradictions,
+        referralRequired: highContradictions.length > 0 || scan.status === "failed",
+        referralApplicationId,
       };
     }),
 
