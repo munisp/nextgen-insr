@@ -89,7 +89,7 @@ jobs:
           go-version: '1.26.x'  # go.mod (go 1.22) and the Dockerfile's golang:1.22-bookworm builder
 
       - name: Download cdylib built by the cargo job
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@87c55149d96e628cc2ef7e6fc2aab372015aec85 # v4.1.3 (W39: GHSA High fix; SHA resolved from tag 2026-12-04)
         with:
           name: actuary-kernels-cdylib
           path: actuary-engine/kernels/target/release

@@ -5,7 +5,7 @@ httpx==0.28.1
 sqlalchemy==2.0.36
 psycopg2-binary==2.9.10
 redis==5.2.1
-pyarrow==18.1.0
+pyarrow==23.0.1
 deltalake==0.22.3
 pandas==2.2.3
 numpy==2.2.1
