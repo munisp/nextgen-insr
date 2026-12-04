@@ -98,3 +98,49 @@ logs/
 # and W8-B3 negations — later generic rules would re-ignore it (validated via
 # git check-ignore).
 !ai-chatbot/vendor/channel-core/dist/
+
+# 2026-12-04 (W36): build artifacts must never be committed — Go service binaries
+# are built in Docker builder stages. Prevents stale-binary CVE noise (grype W36).
+*/multi_language_service
+*/fido2-service
+*/ota-service
+*/goaml-integration
+*/policy_workflow_go
+*/broker_api_service
+*/fluvio-integration
+*/takaful_module
+*/policy-lifecycle-service
+*/underwriting-engine
+*/mojaloop-integration
+*/notification_service
+*/api_marketplace
+*/premium_finance_service
+*/disaster_recovery_module
+*/communication-service
+*/scripts
+*/document_management_system
+*/multi_currency_support
+*/lakehouse_integration
+*/insurance_mobile_app
+*/enterprise_mdm
+*/insurance_radar
+*/agentic_underwriting
+*/openimis_insurance_ops_integrated
+*/premium-collection-service
+*/devops_platform
+*/multi_tenant_platform
+*/fraud_detection_go
+*/customer_feedback_loop
+*/reconciliation_engine
+*/pan_african_ekyc
+*/multi_currency_service
+kyc-kyb-system/kyc-orchestrator-service/server
+*/claims-engine
+*/claims-adjudication-engine
+*/openappsec-apisix-integration
+*/nigerian_bank_integrations
+*/etherisc_gif_enhanced
+*/usage_based_insurance
+*/etherisc_gif_integration
+*/reinsurance-service
+*/analytics-service

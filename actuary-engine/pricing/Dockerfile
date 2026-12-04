@@ -14,7 +14,7 @@ COPY actuary-engine/kernels/ ./
 RUN cargo build --release
 
 # ── Stage 2: Go service with cgo ───────────────────────────────────────────
-FROM golang:1.22-bookworm AS gobuild
+FROM golang:1.26-bookworm AS gobuild
 WORKDIR /app
 
 # Stage the kernels where the package's #cgo directives expect them:

@@ -1,5 +1,5 @@
 # Q-wave Q5 (2026-09-25) — parametric-evaluator (Go 1.22, repo Go-service convention).
-FROM golang:1.22-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

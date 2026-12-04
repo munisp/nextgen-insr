@@ -129,4 +129,90 @@ export const publicDashboardRouter = router({
         expiryDate: endDate ? endDate.toISOString().slice(0, 10) : null,
       };
     }),
+
+  // ── W36 (2026-12-04): public status page data ────────────────────────────
+  // Real component health, honest degradation, no PII, no manual overrides.
+  // Each check runs a live probe; failures are reported, never swallowed.
+  publicStatus: publicProcedure.query(async () => {
+    const { sql } = await import("drizzle-orm");
+    type Component = { name: string; status: "operational" | "degraded" | "outage"; latencyMs: number | null };
+    const components: Component[] = [];
+
+    // Postgres — primary data store
+    {
+      const t0 = Date.now();
+      try {
+        const db = await getDb();
+        if (!db) throw new Error("no pool");
+        await db.execute(sql`SELECT 1`);
+        components.push({ name: "postgres", status: "operational", latencyMs: Date.now() - t0 });
+      } catch {
+        components.push({ name: "postgres", status: "outage", latencyMs: null });
+      }
+    }
+
+    // Redis — cache/queues (optional; absence is degraded, not outage)
+    {
+      const t0 = Date.now();
+      try {
+        const { getRedisClient } = await import("../lib/redisClient");
+        // getRedisClient() is SYNCHRONOUS (returns the shared lazy ioredis
+        // client); awaiting it trips @typescript-eslint/await-thenable.
+        const r = getRedisClient();
+        await r.ping();
+        components.push({ name: "redis", status: "operational", latencyMs: Date.now() - t0 });
+      } catch {
+        components.push({ name: "redis", status: "degraded", latencyMs: null });
+      }
+    }
+
+    // Outbox pipeline lag — freshest pending outbox event age as the proxy
+    {
+      try {
+        const db = await getDb();
+        if (!db) throw new Error("no pool");
+        const rows = await db.execute(sql`
+          SELECT EXTRACT(EPOCH FROM (now() - MIN(created_at)))::int AS lag_seconds
+            FROM outbox_messages WHERE status = 'pending'
+        `);
+        const lag = (rows.rows[0] as Record<string, unknown> | undefined)?.lag_seconds;
+        const lagSeconds = lag == null ? 0 : Number(lag);
+        components.push({
+          name: "event-pipeline",
+          status: lagSeconds <= 300 ? "operational" : lagSeconds <= 1800 ? "degraded" : "outage",
+          latencyMs: lagSeconds * 1000,
+        });
+      } catch {
+        components.push({ name: "event-pipeline", status: "degraded", latencyMs: null });
+      }
+    }
+
+    // Quote engine — rating tables reachable (the quote-to-bind path)
+    {
+      const t0 = Date.now();
+      try {
+        const db = await getDb();
+        if (!db) throw new Error("no pool");
+        await db.execute(sql`SELECT 1 FROM rating_tables LIMIT 1`);
+        components.push({ name: "quote-engine", status: "operational", latencyMs: Date.now() - t0 });
+      } catch {
+        components.push({ name: "quote-engine", status: "outage", latencyMs: null });
+      }
+    }
+
+    const overall: "operational" | "degraded" | "outage" = components.some(c => c.status === "outage")
+      ? "outage"
+      : components.some(c => c.status === "degraded")
+        ? "degraded"
+        : "operational";
+
+    return {
+      overall,
+      checkedAt: new Date().toISOString(),
+      components,
+      // No uptime percentages are fabricated — only live probes. Historical
+      // uptime comes from the monitoring stack, not this endpoint.
+      methodology: "live probes only; no cached or manual values",
+    };
+  }),
 });

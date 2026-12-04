@@ -31,11 +31,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -48,8 +48,23 @@ spec:
             port: 8031
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -98,11 +113,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -115,8 +130,23 @@ spec:
             port: 8032
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -165,11 +195,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -182,8 +212,23 @@ spec:
             port: 8033
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -232,11 +277,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -249,8 +294,23 @@ spec:
             port: 8034
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -299,11 +359,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -316,8 +376,23 @@ spec:
             port: 8035
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -366,11 +441,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -383,8 +458,23 @@ spec:
             port: 8036
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -433,11 +523,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -450,8 +540,23 @@ spec:
             port: 8037
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -500,11 +605,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -517,8 +622,23 @@ spec:
             port: 8038
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -565,11 +685,11 @@ spec:
             name: platform-config
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -582,8 +702,23 @@ spec:
             port: 8039
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -632,11 +767,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -649,8 +784,23 @@ spec:
             port: 8040
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

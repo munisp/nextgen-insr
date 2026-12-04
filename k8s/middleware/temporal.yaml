@@ -39,7 +39,7 @@ spec:
         - name: DB
           value: postgresql
         - name: DB_PORT
-          value: "5432"
+          value: '5432'
         - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
@@ -55,14 +55,14 @@ spec:
         - name: DYNAMIC_CONFIG_FILE_PATH
           value: /etc/temporal/config/dynamicconfig/development-sql.yaml
         - name: ENABLE_ES
-          value: "false"
+          value: 'false'
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
         volumeMounts:
         - name: dynamic-config
           mountPath: /etc/temporal/config/dynamicconfig
@@ -76,10 +76,25 @@ spec:
             port: 7233
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: dynamic-config
         configMap:
           name: temporal-dynamic-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -115,7 +130,7 @@ spec:
         - name: DB
           value: postgresql
         - name: DB_PORT
-          value: "5432"
+          value: '5432'
         - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
@@ -132,18 +147,33 @@ spec:
           value: /etc/temporal/config/dynamicconfig/development-sql.yaml
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
         volumeMounts:
         - name: dynamic-config
           mountPath: /etc/temporal/config/dynamicconfig
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: dynamic-config
         configMap:
           name: temporal-dynamic-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -179,7 +209,7 @@ spec:
         - name: DB
           value: postgresql
         - name: DB_PORT
-          value: "5432"
+          value: '5432'
         - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
@@ -196,18 +226,33 @@ spec:
           value: /etc/temporal/config/dynamicconfig/development-sql.yaml
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
         volumeMounts:
         - name: dynamic-config
           mountPath: /etc/temporal/config/dynamicconfig
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: dynamic-config
         configMap:
           name: temporal-dynamic-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -243,7 +288,7 @@ spec:
         - name: DB
           value: postgresql
         - name: DB_PORT
-          value: "5432"
+          value: '5432'
         - name: POSTGRES_USER
           valueFrom:
             secretKeyRef:
@@ -260,18 +305,33 @@ spec:
           value: /etc/temporal/config/dynamicconfig/development-sql.yaml
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
         volumeMounts:
         - name: dynamic-config
           mountPath: /etc/temporal/config/dynamicconfig
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: dynamic-config
         configMap:
           name: temporal-dynamic-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -313,23 +373,12 @@ metadata:
   name: temporal-dynamic-config
   namespace: middleware
 data:
-  development-sql.yaml: |
-    system.forceSearchAttributesCacheRefreshOnRead:
-      - value: true
-    limit.maxIDLength:
-      - value: 255
-    history.defaultActivityRetryPolicy:
-      - value:
-          InitialIntervalInSeconds: 1
-          MaximumIntervalCoefficient: 100.0
-          BackoffCoefficient: 2.0
-          MaximumAttempts: 0
-    history.defaultWorkflowRetryPolicy:
-      - value:
-          InitialIntervalInSeconds: 1
-          MaximumIntervalCoefficient: 100.0
-          BackoffCoefficient: 2.0
-          MaximumAttempts: 0
+  development-sql.yaml: "system.forceSearchAttributesCacheRefreshOnRead:\n  - value:\
+    \ true\nlimit.maxIDLength:\n  - value: 255\nhistory.defaultActivityRetryPolicy:\n\
+    \  - value:\n      InitialIntervalInSeconds: 1\n      MaximumIntervalCoefficient:\
+    \ 100.0\n      BackoffCoefficient: 2.0\n      MaximumAttempts: 0\nhistory.defaultWorkflowRetryPolicy:\n\
+    \  - value:\n      InitialIntervalInSeconds: 1\n      MaximumIntervalCoefficient:\
+    \ 100.0\n      BackoffCoefficient: 2.0\n      MaximumAttempts: 0\n"
 ---
 apiVersion: v1
 kind: Secret
@@ -338,8 +387,8 @@ metadata:
   namespace: middleware
 type: Opaque
 stringData:
-  username: "temporal"
-  password: "CHANGE_ME_IN_PRODUCTION"
+  username: temporal
+  password: CHANGE_ME_IN_PRODUCTION
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -368,14 +417,14 @@ spec:
         - name: TEMPORAL_ADDRESS
           value: temporal-frontend:7233
         - name: TEMPORAL_CORS_ORIGINS
-          value: "*"
+          value: '*'
         resources:
           requests:
-            memory: "128Mi"
-            cpu: "50m"
+            memory: 128Mi
+            cpu: 50m
           limits:
-            memory: "256Mi"
-            cpu: "200m"
+            memory: 256Mi
+            cpu: 200m
         livenessProbe:
           httpGet:
             path: /
@@ -388,6 +437,21 @@ spec:
             port: 8080
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

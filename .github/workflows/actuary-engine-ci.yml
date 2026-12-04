@@ -86,7 +86,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'  # go.mod (go 1.22) and the Dockerfile's golang:1.22-bookworm builder
+          go-version: '1.26.x'  # go.mod (go 1.22) and the Dockerfile's golang:1.22-bookworm builder
 
       - name: Download cdylib built by the cargo job
         uses: actions/download-artifact@v4

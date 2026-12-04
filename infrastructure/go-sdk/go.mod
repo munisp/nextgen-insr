@@ -1,6 +1,6 @@
 module github.com/munisp/insuretech/infrastructure/go-sdk
 
-go 1.22.4
+go 1.26.0
 
 require (
 	github.com/IBM/sarama v1.43.0
@@ -31,6 +31,6 @@ require (
 	github.com/rcrowley/go-metrics v0.0.0-20201227073835-cf1acfcdf475 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
-	golang.org/x/crypto v0.21.0 // indirect
-	golang.org/x/net v0.22.0 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
+	golang.org/x/net v0.60.0 // indirect
 )

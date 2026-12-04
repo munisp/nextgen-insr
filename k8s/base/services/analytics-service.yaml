@@ -17,9 +17,9 @@ spec:
         app: analytics-service
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "analytics-service"
-        dapr.io/app-port: "8029"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: analytics-service
+        dapr.io/app-port: '8029'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -37,18 +37,18 @@ spec:
             name: db-credentials
         env:
         - name: SERVICE_PORT
-          value: "8029"
+          value: '8029'
         - name: LAKEHOUSE_ENABLED
-          value: "true"
+          value: 'true'
         - name: ICEBERG_CATALOG_URL
-          value: "http://iceberg-rest.middleware.svc.cluster.local:8181"
+          value: http://iceberg-rest.middleware.svc.cluster.local:8181
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1000m"
+            memory: 2Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -61,8 +61,23 @@ spec:
             port: 8029
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -114,11 +129,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -131,8 +146,23 @@ spec:
             port: 8030
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

@@ -17,9 +17,9 @@ spec:
         app: claims-adjudication
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "claims-adjudication"
-        dapr.io/app-port: "8001"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: claims-adjudication
+        dapr.io/app-port: '8001'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -39,16 +39,16 @@ spec:
             name: jwt-secret
         env:
         - name: SERVICE_PORT
-          value: "8001"
+          value: '8001'
         - name: TEMPORAL_TASK_QUEUE
-          value: "claims-adjudication"
+          value: claims-adjudication
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -64,12 +64,27 @@ spec:
         volumeMounts:
         - name: ml-models
           mountPath: /app/models
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: ml-models
         persistentVolumeClaim:
           claimName: claims-ml-models
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -126,7 +141,7 @@ spec:
         name: claims_processing_queue_length
       target:
         type: AverageValue
-        averageValue: "100"
+        averageValue: '100'
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

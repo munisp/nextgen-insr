@@ -44,24 +44,24 @@ spec:
           name: otlp-http
         env:
         - name: COLLECTOR_ZIPKIN_HOST_PORT
-          value: ":9411"
+          value: :9411
         - name: COLLECTOR_OTLP_ENABLED
-          value: "true"
+          value: 'true'
         - name: SPAN_STORAGE_TYPE
-          value: "badger"
+          value: badger
         - name: BADGER_EPHEMERAL
-          value: "false"
+          value: 'false'
         - name: BADGER_DIRECTORY_VALUE
-          value: "/badger/data"
+          value: /badger/data
         - name: BADGER_DIRECTORY_KEY
-          value: "/badger/key"
+          value: /badger/key
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
         volumeMounts:
         - name: data
           mountPath: /badger
@@ -77,10 +77,25 @@ spec:
             port: 14269
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: data
         persistentVolumeClaim:
           claimName: jaeger-data
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

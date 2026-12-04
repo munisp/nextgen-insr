@@ -17,9 +17,9 @@ spec:
         app: document-service
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "document-service"
-        dapr.io/app-port: "8027"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: document-service
+        dapr.io/app-port: '8027'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -39,18 +39,18 @@ spec:
             name: swift-credentials
         env:
         - name: SERVICE_PORT
-          value: "8027"
+          value: '8027'
         - name: SWIFT_CONTAINER
-          value: "insurance-documents"
+          value: insurance-documents
         - name: OCR_ENABLED
-          value: "true"
+          value: 'true'
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -63,8 +63,23 @@ spec:
             port: 8027
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

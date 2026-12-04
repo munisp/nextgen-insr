@@ -1,0 +1,30 @@
+name: Nightly Load Test (quote-to-bind)
+
+# 2026-12-04 (W36): Premiere Position non-functional floor gate.
+# Runs k6/quote-to-bind.js nightly against staging. k6 itself exits non-zero
+# when any threshold breaches (estimate p95<800ms, bind p95<2000ms, error
+# rate <1% — thresholds live in the scenario file), so the run fails honestly.
+# Action SHAs verified against upstream tags 2026-12-04.
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # nightly 02:00 UTC
+  workflow_dispatch:
+
+permissions: { contents: read }
+
+jobs:
+  k6-quote-to-bind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+      - name: Run k6 quote-to-bind (thresholds = exit code gate)
+        uses: grafana/run-k6-action@54385d2a25c222a08b4a3aec6b653b8fb370a1ed # v1.6.0
+        env:
+          BASE_URL: ${{ vars.STAGING_BASE_URL }}
+          TEST_PRODUCT: ${{ vars.LOAD_TEST_PRODUCT }}
+          TEST_EMAIL: ${{ secrets.LOAD_TEST_EMAIL }}
+          TEST_PASSWORD: ${{ secrets.LOAD_TEST_PASSWORD }}
+        with:
+          path: k6/quote-to-bind.js

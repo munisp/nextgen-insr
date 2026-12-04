@@ -1,7 +1,7 @@
 # ledger-gateway — multi-stage build (W4-B item 1, 2026-11-30).
 # tigerbeetle-go links a precompiled C client library (cgo), so the runtime
 # image needs glibc — distroless cc (not static).
-FROM golang:1.22-bookworm AS build
+FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

@@ -58,31 +58,33 @@ spec:
               fieldPath: metadata.name
         resources:
           requests:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
           limits:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
         volumeMounts:
         - name: data
           mountPath: /bitnami/postgresql
-        # 2026-11-30 (W4-A item 4, PITR): shared WAL archive — the
-        # archive_command copies here; the wal-g sidecar pushes from it.
         - name: wal-archive
           mountPath: /wal-archive
         lifecycle:
           postStart:
             exec:
-              # Enable WAL archiving (ALTER SYSTEM survives restarts;
-              # archive_mode takes effect on the next pod restart — the
-              # one-time rollout after first deploy is documented in
-              # docs/pitr-wal-g-runbook.md §Activation).
               command:
               - /bin/sh
               - -c
-              - |
-                until pg_isready -U insurance_admin -d insurance -h 127.0.0.1 -q; do sleep 2; done
-                PGPASSWORD="$POSTGRESQL_PASSWORD" psql -U "$POSTGRESQL_USERNAME" -d "$POSTGRESQL_DATABASE" -h 127.0.0.1 -v ON_ERROR_STOP=1                   -c "ALTER SYSTEM SET archive_mode = 'on'"                   -c "ALTER SYSTEM SET archive_command = 'test ! -f /wal-archive/%f && cp %p /wal-archive/%f'"                   -c "ALTER SYSTEM SET archive_timeout = '60s'"
+              - 'until pg_isready -U insurance_admin -d insurance -h 127.0.0.1 -q;
+                do sleep 2; done
+
+                PGPASSWORD="$POSTGRESQL_PASSWORD" psql -U "$POSTGRESQL_USERNAME" -d
+                "$POSTGRESQL_DATABASE" -h 127.0.0.1 -v ON_ERROR_STOP=1                   -c
+                "ALTER SYSTEM SET archive_mode = ''on''"                   -c "ALTER
+                SYSTEM SET archive_command = ''test ! -f /wal-archive/%f && cp %p
+                /wal-archive/%f''"                   -c "ALTER SYSTEM SET archive_timeout
+                = ''60s''"
+
+                '
         livenessProbe:
           exec:
             command:
@@ -99,11 +101,14 @@ spec:
             - pg_isready -U insurance_admin -d insurance
           initialDelaySeconds: 5
           periodSeconds: 5
-      # 2026-11-30 (W4-A item 4, infra-audit PITR): wal-g sidecar — ships WAL
-      # from the shared archive volume + scheduled base backups
-      # (wal-g backup-push). WAL-G chosen over pgBackRest: the stack runs
-      # MinIO (S3-compatible) and wal-g's single-binary S3 model fits; no
-      # repo host needed. Image built per docs/pitr-wal-g-runbook.md §Build.
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities: &id001
+            drop:
+            - ALL
+        imagePullPolicy: Always
       - name: wal-g
         image: wal-g:3.0.5-local
         envFrom:
@@ -125,7 +130,22 @@ spec:
         - name: walg-scripts
           mountPath: /usr/local/bin/walg-runner.sh
           subPath: walg-runner.sh
-        command: ["/bin/bash", "/usr/local/bin/walg-runner.sh"]
+        command:
+        - /bin/bash
+        - /usr/local/bin/walg-runner.sh
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities: *id001
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        imagePullPolicy: Always
       volumes:
       - name: wal-archive
         emptyDir: {}
@@ -133,11 +153,19 @@ spec:
         configMap:
           name: walg-scripts
           defaultMode: 0o755
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:
@@ -168,7 +196,7 @@ spec:
           name: postgresql
         env:
         - name: PGPOOL_BACKEND_NODES
-          value: "0:postgresql-ha-0.postgresql-ha:5432,1:postgresql-ha-1.postgresql-ha:5432,2:postgresql-ha-2.postgresql-ha:5432"
+          value: 0:postgresql-ha-0.postgresql-ha:5432,1:postgresql-ha-1.postgresql-ha:5432,2:postgresql-ha-2.postgresql-ha:5432
         - name: PGPOOL_SR_CHECK_USER
           value: repmgr
         - name: PGPOOL_SR_CHECK_PASSWORD
@@ -177,7 +205,7 @@ spec:
               name: postgresql-credentials
               key: repmgr-password
         - name: PGPOOL_ENABLE_LDAP
-          value: "no"
+          value: 'no'
         - name: PGPOOL_POSTGRES_USERNAME
           value: insurance_admin
         - name: PGPOOL_POSTGRES_PASSWORD
@@ -193,24 +221,25 @@ spec:
               name: postgresql-credentials
               key: admin-password
         - name: PGPOOL_ENABLE_LOAD_BALANCING
-          value: "yes"
+          value: 'yes'
         - name: PGPOOL_NUM_INIT_CHILDREN
-          value: "32"
+          value: '32'
         - name: PGPOOL_MAX_POOL
-          value: "4"
+          value: '4'
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           exec:
             command:
             - /bin/sh
             - -c
-            - PGPASSWORD=$PGPOOL_POSTGRES_PASSWORD psql -U insurance_admin -d insurance -c "SELECT 1"
+            - PGPASSWORD=$PGPOOL_POSTGRES_PASSWORD psql -U insurance_admin -d insurance
+              -c "SELECT 1"
           initialDelaySeconds: 30
           periodSeconds: 10
         readinessProbe:
@@ -218,9 +247,25 @@ spec:
             command:
             - /bin/sh
             - -c
-            - PGPASSWORD=$PGPOOL_POSTGRES_PASSWORD psql -U insurance_admin -d insurance -c "SELECT 1"
+            - PGPASSWORD=$PGPOOL_POSTGRES_PASSWORD psql -U insurance_admin -d insurance
+              -c "SELECT 1"
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -258,10 +303,10 @@ metadata:
   namespace: insurance-platform
 type: Opaque
 stringData:
-  postgres-password: "CHANGE_ME_IN_PRODUCTION"
-  password: "CHANGE_ME_IN_PRODUCTION"
-  repmgr-password: "CHANGE_ME_IN_PRODUCTION"
-  admin-password: "CHANGE_ME_IN_PRODUCTION"
+  postgres-password: CHANGE_ME_IN_PRODUCTION
+  password: CHANGE_ME_IN_PRODUCTION
+  repmgr-password: CHANGE_ME_IN_PRODUCTION
+  admin-password: CHANGE_ME_IN_PRODUCTION
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -280,7 +325,7 @@ metadata:
   name: postgresql-backup
   namespace: insurance-platform
 spec:
-  schedule: "0 2 * * *"
+  schedule: 0 2 * * *
   jobTemplate:
     spec:
       template:
@@ -291,13 +336,20 @@ spec:
             command:
             - /bin/sh
             - -c
-            - |
-              TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-              pg_dump -h postgresql-ha-pgpool -U insurance_admin -d insurance | gzip > /backup/insurance_${TIMESTAMP}.sql.gz
+            - 'TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+
+              pg_dump -h postgresql-ha-pgpool -U insurance_admin -d insurance | gzip
+              > /backup/insurance_${TIMESTAMP}.sql.gz
+
               # Upload to Swift
+
               swift upload insurance-backups /backup/insurance_${TIMESTAMP}.sql.gz
+
               # Keep only last 7 days locally
+
               find /backup -name "*.sql.gz" -mtime +7 -delete
+
+              '
             env:
             - name: PGPASSWORD
               valueFrom:
@@ -324,11 +376,33 @@ spec:
             volumeMounts:
             - name: backup
               mountPath: /backup
+            securityContext:
+              allowPrivilegeEscalation: false
+              privileged: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop:
+                - ALL
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                cpu: 250m
+                memory: 256Mi
+            imagePullPolicy: Always
           volumes:
           - name: backup
             persistentVolumeClaim:
               claimName: postgresql-backup
           restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10000
+            seccompProfile:
+              type: RuntimeDefault
+            automountServiceAccountToken: false
+          automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -342,11 +416,7 @@ spec:
   resources:
     requests:
       storage: 50Gi
-
 ---
-# 2026-11-30 (W4-A item 4): wal-g credentials — REPLACE_ME_* sentinels per
-# the gitleaks convention; real values live in the deploy secret store
-# (sealed-secrets / external-secrets in production).
 apiVersion: v1
 kind: Secret
 metadata:
@@ -358,53 +428,32 @@ stringData:
   AWS_SECRET_ACCESS_KEY: REPLACE_ME_WALG_SECRET_KEY
   AWS_ENDPOINT: http://minio:9000
   AWS_REGION: us-east-1
-  AWS_S3_FORCE_PATH_STYLE: "true"
+  AWS_S3_FORCE_PATH_STYLE: 'true'
   WALG_LIBSODIUM_KEY: REPLACE_ME_WALG_LIBSODIUM_KEY
   PGHOST: 127.0.0.1
-  PGPORT: "5432"
+  PGPORT: '5432'
   PGUSER: postgres
   PGPASSWORD: REPLACE_ME_WALG_PGPASSWORD
-  BACKUP_INTERVAL_SECONDS: "86400"
-  WALG_RETAIN_FULL: "7"
+  BACKUP_INTERVAL_SECONDS: '86400'
+  WALG_RETAIN_FULL: '7'
 ---
-# 2026-11-30 (W4-A item 4): the sidecar runner (identical logic to
-# infra/postgres/walg/walg-runner.sh — fail-closed WAL shipping + scheduled
-# base backups + retention).
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: walg-scripts
   namespace: insurance-platform
 data:
-  walg-runner.sh: |
-    #!/bin/bash
-    set -uo pipefail
-    : "${WALG_S3_PREFIX:?WALG_S3_PREFIX must be set}"
-    : "${PGPASSWORD:?PGPASSWORD must be set for backup-push}"
-    ARCHIVE_DIR="${ARCHIVE_DIR:-/wal-archive}"
-    PGDATA_DIR="${PGDATA_DIR:-/bitnami/postgresql/data}"
-    BACKUP_INTERVAL_SECONDS="${BACKUP_INTERVAL_SECONDS:-86400}"
-    WALG_RETAIN_FULL="${WALG_RETAIN_FULL:-7}"
-    echo "[wal-g] runner starting: backups every ${BACKUP_INTERVAL_SECONDS}s retain=${WALG_RETAIN_FULL}"
-    last_backup=0
-    while true; do
-      for wal in "${ARCHIVE_DIR}"/*; do
-        [ -e "$wal" ] || continue
-        case "$wal" in *.backup|*.tmp) continue;; esac
-        if wal-g wal-push "$wal"; then
-          rm -f "$wal"
-        else
-          echo "[wal-g] ERROR: wal-push failed for $wal — retained for retry" >&2
-        fi
-      done
-      now=$(date +%s)
-      if [ $((now - last_backup)) -ge "${BACKUP_INTERVAL_SECONDS}" ]; then
-        if wal-g backup-push "${PGDATA_DIR}"; then
-          last_backup=$now
-          wal-g delete retain FULL "${WALG_RETAIN_FULL}" --confirm
-        else
-          echo "[wal-g] ERROR: backup-push failed — retry next cycle" >&2
-        fi
-      fi
-      sleep 15
-    done
+  walg-runner.sh: "#!/bin/bash\nset -uo pipefail\n: \"${WALG_S3_PREFIX:?WALG_S3_PREFIX\
+    \ must be set}\"\n: \"${PGPASSWORD:?PGPASSWORD must be set for backup-push}\"\n\
+    ARCHIVE_DIR=\"${ARCHIVE_DIR:-/wal-archive}\"\nPGDATA_DIR=\"${PGDATA_DIR:-/bitnami/postgresql/data}\"\
+    \nBACKUP_INTERVAL_SECONDS=\"${BACKUP_INTERVAL_SECONDS:-86400}\"\nWALG_RETAIN_FULL=\"\
+    ${WALG_RETAIN_FULL:-7}\"\necho \"[wal-g] runner starting: backups every ${BACKUP_INTERVAL_SECONDS}s\
+    \ retain=${WALG_RETAIN_FULL}\"\nlast_backup=0\nwhile true; do\n  for wal in \"\
+    ${ARCHIVE_DIR}\"/*; do\n    [ -e \"$wal\" ] || continue\n    case \"$wal\" in\
+    \ *.backup|*.tmp) continue;; esac\n    if wal-g wal-push \"$wal\"; then\n    \
+    \  rm -f \"$wal\"\n    else\n      echo \"[wal-g] ERROR: wal-push failed for $wal\
+    \ \u2014 retained for retry\" >&2\n    fi\n  done\n  now=$(date +%s)\n  if [ $((now\
+    \ - last_backup)) -ge \"${BACKUP_INTERVAL_SECONDS}\" ]; then\n    if wal-g backup-push\
+    \ \"${PGDATA_DIR}\"; then\n      last_backup=$now\n      wal-g delete retain FULL\
+    \ \"${WALG_RETAIN_FULL}\" --confirm\n    else\n      echo \"[wal-g] ERROR: backup-push\
+    \ failed \u2014 retry next cycle\" >&2\n    fi\n  fi\n  sleep 15\ndone\n"

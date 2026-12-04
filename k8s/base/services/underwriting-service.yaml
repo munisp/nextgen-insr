@@ -17,9 +17,9 @@ spec:
         app: underwriting-service
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "underwriting-service"
-        dapr.io/app-port: "8026"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: underwriting-service
+        dapr.io/app-port: '8026'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -37,20 +37,20 @@ spec:
             name: db-credentials
         env:
         - name: SERVICE_PORT
-          value: "8026"
+          value: '8026'
         - name: TEMPORAL_TASK_QUEUE
-          value: "underwriting"
+          value: underwriting
         - name: MCMC_ENABLED
-          value: "true"
+          value: 'true'
         - name: SMART_RATING_ENABLED
-          value: "true"
+          value: 'true'
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1000m"
+            memory: 2Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -66,12 +66,27 @@ spec:
         volumeMounts:
         - name: underwriting-models
           mountPath: /app/models
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: underwriting-models
         persistentVolumeClaim:
           claimName: underwriting-ml-models
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
