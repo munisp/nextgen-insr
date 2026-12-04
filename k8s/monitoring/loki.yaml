@@ -20,7 +20,7 @@ spec:
       - name: loki
         image: grafana/loki:2.9.2
         args:
-        - "-config.file=/etc/loki/loki.yaml"
+        - -config.file=/etc/loki/loki.yaml
         ports:
         - containerPort: 3100
           name: http
@@ -28,11 +28,11 @@ spec:
           name: grpc
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
         volumeMounts:
         - name: config
           mountPath: /etc/loki
@@ -50,15 +50,31 @@ spec:
             port: 3100
           initialDelaySeconds: 30
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: config
         configMap:
           name: loki-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:
@@ -87,51 +103,17 @@ metadata:
   name: loki-config
   namespace: monitoring
 data:
-  loki.yaml: |
-    auth_enabled: false
-
-    server:
-      http_listen_port: 3100
-      grpc_listen_port: 9095
-
-    common:
-      path_prefix: /loki
-      storage:
-        filesystem:
-          chunks_directory: /loki/chunks
-          rules_directory: /loki/rules
-      replication_factor: 1
-      ring:
-        instance_addr: 127.0.0.1
-        kvstore:
-          store: inmemory
-
-    schema_config:
-      configs:
-      - from: 2020-10-24
-        store: boltdb-shipper
-        object_store: filesystem
-        schema: v11
-        index:
-          prefix: index_
-          period: 24h
-
-    ruler:
-      alertmanager_url: http://alertmanager:9093
-
-    limits_config:
-      retention_period: 720h
-      enforce_metric_name: false
-      reject_old_samples: true
-      reject_old_samples_max_age: 168h
-      max_entries_limit_per_query: 5000
-
-    chunk_store_config:
-      max_look_back_period: 0s
-
-    table_manager:
-      retention_deletes_enabled: true
-      retention_period: 720h
+  loki.yaml: "auth_enabled: false\n\nserver:\n  http_listen_port: 3100\n  grpc_listen_port:\
+    \ 9095\n\ncommon:\n  path_prefix: /loki\n  storage:\n    filesystem:\n      chunks_directory:\
+    \ /loki/chunks\n      rules_directory: /loki/rules\n  replication_factor: 1\n\
+    \  ring:\n    instance_addr: 127.0.0.1\n    kvstore:\n      store: inmemory\n\n\
+    schema_config:\n  configs:\n  - from: 2020-10-24\n    store: boltdb-shipper\n\
+    \    object_store: filesystem\n    schema: v11\n    index:\n      prefix: index_\n\
+    \      period: 24h\n\nruler:\n  alertmanager_url: http://alertmanager:9093\n\n\
+    limits_config:\n  retention_period: 720h\n  enforce_metric_name: false\n  reject_old_samples:\
+    \ true\n  reject_old_samples_max_age: 168h\n  max_entries_limit_per_query: 5000\n\
+    \nchunk_store_config:\n  max_look_back_period: 0s\n\ntable_manager:\n  retention_deletes_enabled:\
+    \ true\n  retention_period: 720h\n"
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -154,17 +136,17 @@ spec:
       - name: promtail
         image: grafana/promtail:2.9.2
         args:
-        - "-config.file=/etc/promtail/promtail.yaml"
+        - -config.file=/etc/promtail/promtail.yaml
         ports:
         - containerPort: 3101
           name: http
         resources:
           requests:
-            memory: "128Mi"
-            cpu: "50m"
+            memory: 128Mi
+            cpu: 50m
           limits:
-            memory: "256Mi"
-            cpu: "200m"
+            memory: 256Mi
+            cpu: 200m
         volumeMounts:
         - name: config
           mountPath: /etc/promtail
@@ -176,6 +158,14 @@ spec:
           readOnly: true
         - name: run
           mountPath: /run/promtail
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: config
         configMap:
@@ -189,6 +179,13 @@ spec:
       - name: run
         hostPath:
           path: /run/promtail
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -201,14 +198,18 @@ kind: ClusterRole
 metadata:
   name: promtail
 rules:
-- apiGroups: [""]
+- apiGroups:
+  - ''
   resources:
   - nodes
   - nodes/proxy
   - services
   - endpoints
   - pods
-  verbs: ["get", "watch", "list"]
+  verbs:
+  - get
+  - watch
+  - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -229,85 +230,28 @@ metadata:
   name: promtail-config
   namespace: monitoring
 data:
-  promtail.yaml: |
-    server:
-      http_listen_port: 3101
-      grpc_listen_port: 0
-
-    positions:
-      filename: /run/promtail/positions.yaml
-
-    clients:
-    - url: http://loki:3100/loki/api/v1/push
-
-    scrape_configs:
-    - job_name: kubernetes-pods
-      pipeline_stages:
-      - cri: {}
-      kubernetes_sd_configs:
-      - role: pod
-      relabel_configs:
-      - source_labels:
-        - __meta_kubernetes_pod_controller_name
-        regex: ([0-9a-z-.]+?)(-[0-9a-f]{8,10})?
-        action: replace
-        target_label: __tmp_controller_name
-      - source_labels:
-        - __meta_kubernetes_pod_label_app_kubernetes_io_name
-        - __meta_kubernetes_pod_label_app
-        - __tmp_controller_name
-        - __meta_kubernetes_pod_name
-        regex: ^;*([^;]+)(;.*)?$
-        action: replace
-        target_label: app
-      - source_labels:
-        - __meta_kubernetes_pod_label_app_kubernetes_io_instance
-        - __meta_kubernetes_pod_label_release
-        regex: ^;*([^;]+)(;.*)?$
-        action: replace
-        target_label: instance
-      - source_labels:
-        - __meta_kubernetes_pod_label_app_kubernetes_io_component
-        - __meta_kubernetes_pod_label_component
-        regex: ^;*([^;]+)(;.*)?$
-        action: replace
-        target_label: component
-      - action: replace
-        source_labels:
-        - __meta_kubernetes_pod_node_name
-        target_label: node_name
-      - action: replace
-        source_labels:
-        - __meta_kubernetes_namespace
-        target_label: namespace
-      - action: replace
-        replacement: $1
-        separator: /
-        source_labels:
-        - namespace
-        - app
-        target_label: job
-      - action: replace
-        source_labels:
-        - __meta_kubernetes_pod_name
-        target_label: pod
-      - action: replace
-        source_labels:
-        - __meta_kubernetes_pod_container_name
-        target_label: container
-      - action: replace
-        replacement: /var/log/pods/*$1/*.log
-        separator: /
-        source_labels:
-        - __meta_kubernetes_pod_uid
-        - __meta_kubernetes_pod_container_name
-        target_label: __path__
-      - action: replace
-        regex: true/(.*)
-        replacement: /var/log/pods/*$1/*.log
-        separator: /
-        source_labels:
-        - __meta_kubernetes_pod_annotationpresent_kubernetes_io_config_hash
-        - __meta_kubernetes_pod_annotation_kubernetes_io_config_hash
-        - __meta_kubernetes_pod_container_name
-        target_label: __path__
+  promtail.yaml: "server:\n  http_listen_port: 3101\n  grpc_listen_port: 0\n\npositions:\n\
+    \  filename: /run/promtail/positions.yaml\n\nclients:\n- url: http://loki:3100/loki/api/v1/push\n\
+    \nscrape_configs:\n- job_name: kubernetes-pods\n  pipeline_stages:\n  - cri: {}\n\
+    \  kubernetes_sd_configs:\n  - role: pod\n  relabel_configs:\n  - source_labels:\n\
+    \    - __meta_kubernetes_pod_controller_name\n    regex: ([0-9a-z-.]+?)(-[0-9a-f]{8,10})?\n\
+    \    action: replace\n    target_label: __tmp_controller_name\n  - source_labels:\n\
+    \    - __meta_kubernetes_pod_label_app_kubernetes_io_name\n    - __meta_kubernetes_pod_label_app\n\
+    \    - __tmp_controller_name\n    - __meta_kubernetes_pod_name\n    regex: ^;*([^;]+)(;.*)?$\n\
+    \    action: replace\n    target_label: app\n  - source_labels:\n    - __meta_kubernetes_pod_label_app_kubernetes_io_instance\n\
+    \    - __meta_kubernetes_pod_label_release\n    regex: ^;*([^;]+)(;.*)?$\n   \
+    \ action: replace\n    target_label: instance\n  - source_labels:\n    - __meta_kubernetes_pod_label_app_kubernetes_io_component\n\
+    \    - __meta_kubernetes_pod_label_component\n    regex: ^;*([^;]+)(;.*)?$\n \
+    \   action: replace\n    target_label: component\n  - action: replace\n    source_labels:\n\
+    \    - __meta_kubernetes_pod_node_name\n    target_label: node_name\n  - action:\
+    \ replace\n    source_labels:\n    - __meta_kubernetes_namespace\n    target_label:\
+    \ namespace\n  - action: replace\n    replacement: $1\n    separator: /\n    source_labels:\n\
+    \    - namespace\n    - app\n    target_label: job\n  - action: replace\n    source_labels:\n\
+    \    - __meta_kubernetes_pod_name\n    target_label: pod\n  - action: replace\n\
+    \    source_labels:\n    - __meta_kubernetes_pod_container_name\n    target_label:\
+    \ container\n  - action: replace\n    replacement: /var/log/pods/*$1/*.log\n \
+    \   separator: /\n    source_labels:\n    - __meta_kubernetes_pod_uid\n    - __meta_kubernetes_pod_container_name\n\
+    \    target_label: __path__\n  - action: replace\n    regex: true/(.*)\n    replacement:\
+    \ /var/log/pods/*$1/*.log\n    separator: /\n    source_labels:\n    - __meta_kubernetes_pod_annotationpresent_kubernetes_io_config_hash\n\
+    \    - __meta_kubernetes_pod_annotation_kubernetes_io_config_hash\n    - __meta_kubernetes_pod_container_name\n\
+    \    target_label: __path__\n"

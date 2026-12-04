@@ -17,9 +17,9 @@ spec:
         app: geospatial-service
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "geospatial-service"
-        dapr.io/app-port: "8009"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: geospatial-service
+        dapr.io/app-port: '8009'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -37,18 +37,18 @@ spec:
             name: db-credentials
         env:
         - name: SERVICE_PORT
-          value: "8009"
+          value: '8009'
         - name: POSTGIS_ENABLED
-          value: "true"
+          value: 'true'
         - name: TILE_CACHE_SIZE
-          value: "1000"
+          value: '1000'
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -64,12 +64,27 @@ spec:
         volumeMounts:
         - name: tile-cache
           mountPath: /app/cache
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: tile-cache
         emptyDir:
           sizeLimit: 5Gi
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

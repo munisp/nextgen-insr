@@ -23,11 +23,11 @@ spec:
           name: http
         env:
         - name: CATALOG_WAREHOUSE
-          value: "swift://insurance-lakehouse/warehouse"
+          value: swift://insurance-lakehouse/warehouse
         - name: CATALOG_IO__IMPL
-          value: "org.apache.iceberg.hadoop.HadoopFileIO"
+          value: org.apache.iceberg.hadoop.HadoopFileIO
         - name: CATALOG_S3_ENDPOINT
-          value: "http://swift-s3-proxy.middleware.svc.cluster.local:8080"
+          value: http://swift-s3-proxy.middleware.svc.cluster.local:8080
         - name: AWS_ACCESS_KEY_ID
           valueFrom:
             secretKeyRef:
@@ -39,16 +39,16 @@ spec:
               name: swift-s3-credentials
               key: secret-key
         - name: AWS_REGION
-          value: "us-east-1"
+          value: us-east-1
         - name: CATALOG_S3_PATH__STYLE__ACCESS
-          value: "true"
+          value: 'true'
         resources:
           requests:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
           limits:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
         livenessProbe:
           httpGet:
             path: /v1/config
@@ -61,6 +61,21 @@ spec:
             port: 8181
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -83,8 +98,8 @@ metadata:
   namespace: middleware
 type: Opaque
 stringData:
-  access-key: "CHANGE_ME_IN_PRODUCTION"
-  secret-key: "CHANGE_ME_IN_PRODUCTION"
+  access-key: CHANGE_ME_IN_PRODUCTION
+  secret-key: CHANGE_ME_IN_PRODUCTION
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -117,11 +132,11 @@ spec:
           value: production
         resources:
           requests:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
           limits:
-            memory: "8Gi"
-            cpu: "4"
+            memory: 8Gi
+            cpu: '4'
         volumeMounts:
         - name: config
           mountPath: /etc/trino
@@ -139,6 +154,14 @@ spec:
             port: 8080
           initialDelaySeconds: 30
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: config
         configMap:
@@ -146,6 +169,13 @@ spec:
       - name: catalog
         configMap:
           name: trino-catalog
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -178,16 +208,24 @@ spec:
           value: production
         resources:
           requests:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
           limits:
-            memory: "8Gi"
-            cpu: "4"
+            memory: 8Gi
+            cpu: '4'
         volumeMounts:
         - name: config
           mountPath: /etc/trino
         - name: catalog
           mountPath: /etc/trino/catalog
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: config
         configMap:
@@ -195,6 +233,13 @@ spec:
       - name: catalog
         configMap:
           name: trino-catalog
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -217,26 +262,43 @@ metadata:
   name: trino-config
   namespace: middleware
 data:
-  config.properties: |
-    coordinator=true
+  config.properties: 'coordinator=true
+
     node-scheduler.include-coordinator=false
+
     http-server.http.port=8080
+
     query.max-memory=5GB
+
     query.max-memory-per-node=1GB
+
     discovery.uri=http://trino:8080
-  jvm.config: |
-    -server
+
+    '
+  jvm.config: '-server
+
     -Xmx6G
+
     -XX:+UseG1GC
+
     -XX:G1HeapRegionSize=32M
+
     -XX:+UseGCOverheadLimit
+
     -XX:+ExplicitGCInvokesConcurrent
+
     -XX:+HeapDumpOnOutOfMemoryError
+
     -XX:+ExitOnOutOfMemoryError
+
     -Djdk.attach.allowAttachSelf=true
-  node.properties: |
-    node.environment=production
+
+    '
+  node.properties: 'node.environment=production
+
     node.data-dir=/data/trino
+
+    '
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -244,25 +306,41 @@ metadata:
   name: trino-worker-config
   namespace: middleware
 data:
-  config.properties: |
-    coordinator=false
+  config.properties: 'coordinator=false
+
     http-server.http.port=8080
+
     query.max-memory=5GB
+
     query.max-memory-per-node=1GB
+
     discovery.uri=http://trino:8080
-  jvm.config: |
-    -server
+
+    '
+  jvm.config: '-server
+
     -Xmx6G
+
     -XX:+UseG1GC
+
     -XX:G1HeapRegionSize=32M
+
     -XX:+UseGCOverheadLimit
+
     -XX:+ExplicitGCInvokesConcurrent
+
     -XX:+HeapDumpOnOutOfMemoryError
+
     -XX:+ExitOnOutOfMemoryError
+
     -Djdk.attach.allowAttachSelf=true
-  node.properties: |
-    node.environment=production
+
+    '
+  node.properties: 'node.environment=production
+
     node.data-dir=/data/trino
+
+    '
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -270,13 +348,21 @@ metadata:
   name: trino-catalog
   namespace: middleware
 data:
-  iceberg.properties: |
-    connector.name=iceberg
+  iceberg.properties: 'connector.name=iceberg
+
     iceberg.catalog.type=rest
+
     iceberg.rest-catalog.uri=http://iceberg-rest:8181
+
     iceberg.rest-catalog.warehouse=insurance-lakehouse
-  postgresql.properties: |
-    connector.name=postgresql
+
+    '
+  postgresql.properties: 'connector.name=postgresql
+
     connection-url=jdbc:postgresql://postgresql-ha-pgpool.insurance-platform.svc.cluster.local:5432/insurance
+
     connection-user=${ENV:POSTGRES_USER}
+
     connection-password=${ENV:POSTGRES_PASSWORD}
+
+    '

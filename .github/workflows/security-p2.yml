@@ -4,8 +4,16 @@
 # Gate policy (dated, honest-baseline pattern — same as the ESLint ratchet):
 #   - Checkov BLOCKS on the W34/W35-hardened manifest dirs (k8s/security,
 #     k8s/policies, k8s/network-policies) — no regression into hardened dirs.
-#     The legacy k8s/ tree has 1,205 pre-existing findings; it runs
-#     report-only (SARIF still uploaded) until the legacy remediation wave.
+#     The legacy k8s/ tree had 1,399 pre-existing findings (measured by
+#     checkov 3.2.0, 2026-12-04). W36 remediation (scripts/security/
+#     hard_manifests.py) cut them to 361 measured; residual classes need
+#     per-service judgment and stay report-only: CKV_K8S_43 hostPath 110
+#     (daemonset-legit), CKV_K8S_14 image tags 88 (no fabricated digests),
+#     CKV_K8S_35 default SA 76, CKV_K8S_8/9 probes 39 (endpoint-specific),
+#     CKV_K8S_21 default namespace 18, plus ~24 false positives from
+#     k8s/security-context-patch.yaml (partial kustomize patch, not a full
+#     manifest). It runs report-only (SARIF still uploaded) until W37 flips
+#     it blocking after SA/probe/image pinning.
 #   - Grype BLOCKS on Critical; High findings upload SARIF for triage
 #     (first full-repo scan 2026-12-04 surfaced pre-existing Highs — they
 #     are tracked, not hidden: report-only-with-upload, tighten in W36).
@@ -58,17 +66,19 @@ jobs:
       - name: Syft SBOM (CycloneDX artifact)
         uses: anchore/sbom-action@v0.17.8
         with: { artifact-name: repo-sbom.cdx.json, format: cyclonedx-json }
-      # 2026-12-04: first full-repo scan surfaced pre-existing Criticals.
-      # Gate establishes a visible baseline first (SARIF uploaded to code
-      # scanning for triage with identities); fail-build flips to true on
-      # critical in W36 once the current set is remediated or suppressed
-      # with justification (same honest-baseline pattern as the lint ratchet).
-      # 2026-12-04: the action writes SARIF to a run-specific path exposed
-      # via the step's `sarif` output — upload THAT path, not a guess.
-      - name: "Grype vulnerability scan (baseline report + SARIF upload)"
+      # 2026-12-04 (W36): remediation COMPLETE — the W35 baseline scan found
+      # 683 fixed-available Criticals; W36 removed them to ZERO: 43 committed
+      # ELF service binaries deleted (built in Docker builder stages instead,
+      # .gitignored), all golang bases bumped to 1.26-alpine, 32 go.mod modules
+      # bumped (x/crypto >=0.52, x/net 0.60.0, pgx/v5 5.9.0, grpc 1.79.3),
+      # pillow 13.0.0, npm lockfile criticals patched with registry-verified
+      # integrity. Local `grype --fail-on critical` exit=0 at b0d8133+W36.
+      # Gate is now BLOCKING on Critical (fail-build: true). Any NEW critical
+      # with an available fix fails the build — no exceptions, no baseline.
+      - name: "Grype vulnerability scan (BLOCKING on critical)"
         id: grype
         uses: anchore/scan-action@v6.1.0
-        with: { path: ".", severity-cutoff: negligible, fail-build: false, only-fixed: true, output-format: sarif }
+        with: { path: ".", severity-cutoff: critical, fail-build: true, only-fixed: true, output-format: sarif }
       - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
         if: always()
         with:

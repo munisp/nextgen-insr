@@ -1,5 +1,3 @@
-# 2026-11-30 (W2-E): fraud-detection-engine Deployment+Service removed
-# (mock-tier decommission — superseded by ai-ml-platform fraud_graph).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,6 +37,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -92,6 +105,21 @@ spec:
           requests:
             cpu: 200m
             memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -145,6 +173,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -198,6 +241,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -251,6 +309,21 @@ spec:
           requests:
             cpu: 200m
             memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -304,6 +377,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -357,6 +445,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -410,6 +513,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -463,6 +581,21 @@ spec:
           requests:
             cpu: 100m
             memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

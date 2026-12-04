@@ -34,13 +34,13 @@ spec:
         args:
         - /conf/redis.conf
         - --cluster-enabled
-        - "yes"
+        - 'yes'
         - --cluster-config-file
         - /data/nodes.conf
         - --cluster-node-timeout
-        - "5000"
+        - '5000'
         - --appendonly
-        - "yes"
+        - 'yes'
         - --requirepass
         - $(REDIS_PASSWORD)
         - --masterauth
@@ -53,11 +53,11 @@ spec:
               key: password
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
         volumeMounts:
         - name: data
           mountPath: /data
@@ -81,15 +81,31 @@ spec:
             - ping
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: conf
         configMap:
           name: redis-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:
@@ -136,20 +152,33 @@ metadata:
   name: redis-config
   namespace: middleware
 data:
-  redis.conf: |
-    bind 0.0.0.0
+  redis.conf: 'bind 0.0.0.0
+
     port 6379
+
     cluster-enabled yes
+
     cluster-config-file nodes.conf
+
     cluster-node-timeout 5000
+
     appendonly yes
+
     appendfsync everysec
+
     maxmemory 512mb
+
     maxmemory-policy allkeys-lru
+
     tcp-keepalive 300
+
     timeout 0
+
     tcp-backlog 511
+
     loglevel notice
+
+    '
 ---
 apiVersion: v1
 kind: Secret
@@ -158,7 +187,7 @@ metadata:
   namespace: middleware
 type: Opaque
 stringData:
-  password: "CHANGE_ME_IN_PRODUCTION"
+  password: CHANGE_ME_IN_PRODUCTION
 ---
 apiVersion: batch/v1
 kind: Job
@@ -174,20 +203,37 @@ spec:
         command:
         - /bin/sh
         - -c
-        - |
-          sleep 30
-          redis-cli -a $REDIS_PASSWORD --cluster create \
-            redis-cluster-0.redis-cluster-headless:6379 \
-            redis-cluster-1.redis-cluster-headless:6379 \
-            redis-cluster-2.redis-cluster-headless:6379 \
-            redis-cluster-3.redis-cluster-headless:6379 \
-            redis-cluster-4.redis-cluster-headless:6379 \
-            redis-cluster-5.redis-cluster-headless:6379 \
-            --cluster-replicas 1 --cluster-yes
+        - "sleep 30\nredis-cli -a $REDIS_PASSWORD --cluster create \\\n  redis-cluster-0.redis-cluster-headless:6379\
+          \ \\\n  redis-cluster-1.redis-cluster-headless:6379 \\\n  redis-cluster-2.redis-cluster-headless:6379\
+          \ \\\n  redis-cluster-3.redis-cluster-headless:6379 \\\n  redis-cluster-4.redis-cluster-headless:6379\
+          \ \\\n  redis-cluster-5.redis-cluster-headless:6379 \\\n  --cluster-replicas\
+          \ 1 --cluster-yes\n"
         env:
         - name: REDIS_PASSWORD
           valueFrom:
             secretKeyRef:
               name: redis-credentials
               key: password
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        imagePullPolicy: Always
       restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false

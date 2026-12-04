@@ -26,18 +26,17 @@ spec:
         command:
         - /bin/sh
         - -c
-        - |
-          if [ ! -f /var/lib/tigerbeetle/0_0.tigerbeetle ]; then
-            tigerbeetle format --cluster=0 --replica=$((${HOSTNAME##*-})) --replica-count=3 /var/lib/tigerbeetle/0_0.tigerbeetle
-          fi
-          tigerbeetle start --addresses=tigerbeetle-0.tigerbeetle-headless:3000,tigerbeetle-1.tigerbeetle-headless:3000,tigerbeetle-2.tigerbeetle-headless:3000 /var/lib/tigerbeetle/0_0.tigerbeetle
+        - "if [ ! -f /var/lib/tigerbeetle/0_0.tigerbeetle ]; then\n  tigerbeetle format\
+          \ --cluster=0 --replica=$((${HOSTNAME##*-})) --replica-count=3 /var/lib/tigerbeetle/0_0.tigerbeetle\n\
+          fi\ntigerbeetle start --addresses=tigerbeetle-0.tigerbeetle-headless:3000,tigerbeetle-1.tigerbeetle-headless:3000,tigerbeetle-2.tigerbeetle-headless:3000\
+          \ /var/lib/tigerbeetle/0_0.tigerbeetle\n"
         resources:
           requests:
-            memory: "8Gi"
-            cpu: "4"
+            memory: 8Gi
+            cpu: '4'
           limits:
-            memory: "16Gi"
-            cpu: "8"
+            memory: 16Gi
+            cpu: '8'
         volumeMounts:
         - name: data
           mountPath: /var/lib/tigerbeetle
@@ -51,11 +50,27 @@ spec:
             port: 3000
           initialDelaySeconds: 30
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-high-iops
       resources:
         requests:

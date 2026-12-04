@@ -22,12 +22,13 @@ spec:
       containers:
       - name: fluvio-sc
         image: infinyon/fluvio:latest
-        command: ["fluvio-sc"]
+        command:
+        - fluvio-sc
         args:
-        - "--bind-public"
-        - "0.0.0.0:9003"
-        - "--bind-private"
-        - "0.0.0.0:9004"
+        - --bind-public
+        - 0.0.0.0:9003
+        - --bind-private
+        - 0.0.0.0:9004
         ports:
         - containerPort: 9003
           name: public
@@ -35,11 +36,11 @@ spec:
           name: private
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
         volumeMounts:
         - name: data
           mountPath: /var/lib/fluvio
@@ -53,11 +54,27 @@ spec:
             port: 9003
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:
@@ -87,14 +104,15 @@ spec:
       containers:
       - name: fluvio-spu
         image: infinyon/fluvio:latest
-        command: ["fluvio-spu"]
+        command:
+        - fluvio-spu
         args:
-        - "--sc-addr"
-        - "fluvio-sc:9004"
-        - "--bind-public"
-        - "0.0.0.0:9005"
-        - "--bind-private"
-        - "0.0.0.0:9006"
+        - --sc-addr
+        - fluvio-sc:9004
+        - --bind-public
+        - 0.0.0.0:9005
+        - --bind-private
+        - 0.0.0.0:9006
         ports:
         - containerPort: 9005
           name: public
@@ -102,11 +120,11 @@ spec:
           name: private
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "1"
+            memory: 2Gi
+            cpu: '1'
         volumeMounts:
         - name: data
           mountPath: /var/lib/fluvio
@@ -120,11 +138,27 @@ spec:
             port: 9005
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:

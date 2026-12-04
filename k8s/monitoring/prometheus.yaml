@@ -16,20 +16,30 @@ kind: ClusterRole
 metadata:
   name: prometheus
 rules:
-- apiGroups: [""]
+- apiGroups:
+  - ''
   resources:
   - nodes
   - nodes/proxy
   - services
   - endpoints
   - pods
-  verbs: ["get", "list", "watch"]
-- apiGroups: ["extensions"]
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - extensions
   resources:
   - ingresses
-  verbs: ["get", "list", "watch"]
-- nonResourceURLs: ["/metrics"]
-  verbs: ["get"]
+  verbs:
+  - get
+  - list
+  - watch
+- nonResourceURLs:
+  - /metrics
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -67,21 +77,21 @@ spec:
       - name: prometheus
         image: prom/prometheus:v2.48.0
         args:
-        - "--config.file=/etc/prometheus/prometheus.yml"
-        - "--storage.tsdb.path=/prometheus"
-        - "--storage.tsdb.retention.time=30d"
-        - "--web.enable-lifecycle"
-        - "--web.enable-admin-api"
+        - --config.file=/etc/prometheus/prometheus.yml
+        - --storage.tsdb.path=/prometheus
+        - --storage.tsdb.retention.time=30d
+        - --web.enable-lifecycle
+        - --web.enable-admin-api
         ports:
         - containerPort: 9090
           name: http
         resources:
           requests:
-            memory: "2Gi"
-            cpu: "500m"
+            memory: 2Gi
+            cpu: 500m
           limits:
-            memory: "4Gi"
-            cpu: "1"
+            memory: 4Gi
+            cpu: '1'
         volumeMounts:
         - name: config
           mountPath: /etc/prometheus
@@ -99,15 +109,31 @@ spec:
             port: 9090
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: config
         configMap:
           name: prometheus-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
   volumeClaimTemplates:
   - metadata:
       name: data
     spec:
-      accessModes: ["ReadWriteOnce"]
+      accessModes:
+      - ReadWriteOnce
       storageClassName: cinder-ssd
       resources:
         requests:
@@ -133,215 +159,73 @@ metadata:
   name: prometheus-config
   namespace: monitoring
 data:
-  prometheus.yml: |
-    global:
-      scrape_interval: 15s
-      evaluation_interval: 15s
-
-    alerting:
-      alertmanagers:
-      - static_configs:
-        - targets:
-          - alertmanager:9093
-
-    rule_files:
-    - /etc/prometheus/rules/*.yml
-    - /etc/prometheus/rules/alert-rules.yml
-
-    scrape_configs:
-    - job_name: 'prometheus'
-      static_configs:
-      - targets: ['localhost:9090']
-
-    - job_name: 'kubernetes-apiservers'
-      kubernetes_sd_configs:
-      - role: endpoints
-      scheme: https
-      tls_config:
-        ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
-        action: keep
-        regex: default;kubernetes;https
-
-    - job_name: 'kubernetes-nodes'
-      kubernetes_sd_configs:
-      - role: node
-      scheme: https
-      tls_config:
-        ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-      bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
-      relabel_configs:
-      - action: labelmap
-        regex: __meta_kubernetes_node_label_(.+)
-
-    - job_name: 'kubernetes-pods'
-      kubernetes_sd_configs:
-      - role: pod
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
-        action: keep
-        regex: true
-      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
-        action: replace
-        target_label: __metrics_path__
-        regex: (.+)
-      - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
-        action: replace
-        regex: ([^:]+)(?::\d+)?;(\d+)
-        replacement: $1:$2
-        target_label: __address__
-      - action: labelmap
-        regex: __meta_kubernetes_pod_label_(.+)
-      - source_labels: [__meta_kubernetes_namespace]
-        action: replace
-        target_label: kubernetes_namespace
-      - source_labels: [__meta_kubernetes_pod_name]
-        action: replace
-        target_label: kubernetes_pod_name
-
-    - job_name: 'kubernetes-services'
-      kubernetes_sd_configs:
-      - role: service
-      metrics_path: /metrics
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
-        action: keep
-        regex: true
-      - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
-        action: replace
-        target_label: __metrics_path__
-        regex: (.+)
-      - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
-        action: replace
-        target_label: __address__
-        regex: ([^:]+)(?::\d+)?;(\d+)
-        replacement: $1:$2
-      - action: labelmap
-        regex: __meta_kubernetes_service_label_(.+)
-      - source_labels: [__meta_kubernetes_namespace]
-        action: replace
-        target_label: kubernetes_namespace
-      - source_labels: [__meta_kubernetes_service_name]
-        action: replace
-        target_label: kubernetes_name
-
-    - job_name: 'insurance-platform'
-      kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names:
-          - insurance-platform
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_container_port_name]
-        action: keep
-        regex: metrics
-      - action: labelmap
-        regex: __meta_kubernetes_pod_label_(.+)
-      - source_labels: [__meta_kubernetes_namespace]
-        action: replace
-        target_label: namespace
-      - source_labels: [__meta_kubernetes_pod_name]
-        action: replace
-        target_label: pod
-
-    - job_name: 'kafka'
-      kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names:
-          - kafka
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_label_strimzi_io_kind]
-        action: keep
-        regex: Kafka
-      - source_labels: [__meta_kubernetes_pod_container_port_name]
-        action: keep
-        regex: tcp-prometheus
-
-    - job_name: 'redis'
-      kubernetes_sd_configs:
-      - role: pod
-        namespaces:
-          names:
-          - middleware
-      relabel_configs:
-      - source_labels: [__meta_kubernetes_pod_label_app]
-        action: keep
-        regex: redis-cluster
-    - job_name: 'insureportal-app'
-      static_configs:
-      - targets: ['insureportal-app:3000']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'fraud-gate'
-      static_configs:
-      - targets: ['fraud-gate:8090']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'ml-fraud-scoring'
-      static_configs:
-      - targets: ['ml-fraud-scoring:8001']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'kyc-verification'
-      static_configs:
-      - targets: ['kyc-verification:8002']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'float-reconciler'
-      static_configs:
-      - targets: ['float-reconciler:8100']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'health-worker'
-      static_configs:
-      - targets: ['health-worker:8101']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'slo-engine'
-      static_configs:
-      - targets: ['slo-engine:8200']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'tb-sidecar'
-      static_configs:
-      - targets: ['tb-sidecar:7070']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'temporal'
-      static_configs:
-      - targets: ['temporal:7233']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'keycloak'
-      static_configs:
-      - targets: ['keycloak:8080']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'permify'
-      static_configs:
-      - targets: ['permify:3476']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'fluvio'
-      static_configs:
-      - targets: ['fluvio:9003']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'dapr'
-      static_configs:
-      - targets: ['dapr:3500']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'apisix'
-      static_configs:
-      - targets: ['apisix:9091']
-      metrics_path: /metrics
-      scrape_interval: 30s
-    - job_name: 'openappsec'
-      static_configs:
-      - targets: ['openappsec:7777']
-      metrics_path: /metrics
-      scrape_interval: 30s
+  prometheus.yml: "global:\n  scrape_interval: 15s\n  evaluation_interval: 15s\n\n\
+    alerting:\n  alertmanagers:\n  - static_configs:\n    - targets:\n      - alertmanager:9093\n\
+    \nrule_files:\n- /etc/prometheus/rules/*.yml\n- /etc/prometheus/rules/alert-rules.yml\n\
+    \nscrape_configs:\n- job_name: 'prometheus'\n  static_configs:\n  - targets: ['localhost:9090']\n\
+    \n- job_name: 'kubernetes-apiservers'\n  kubernetes_sd_configs:\n  - role: endpoints\n\
+    \  scheme: https\n  tls_config:\n    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\
+    \  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n  relabel_configs:\n\
+    \  - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_service_name,\
+    \ __meta_kubernetes_endpoint_port_name]\n    action: keep\n    regex: default;kubernetes;https\n\
+    \n- job_name: 'kubernetes-nodes'\n  kubernetes_sd_configs:\n  - role: node\n \
+    \ scheme: https\n  tls_config:\n    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\
+    \  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token\n  relabel_configs:\n\
+    \  - action: labelmap\n    regex: __meta_kubernetes_node_label_(.+)\n\n- job_name:\
+    \ 'kubernetes-pods'\n  kubernetes_sd_configs:\n  - role: pod\n  relabel_configs:\n\
+    \  - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]\n\
+    \    action: keep\n    regex: true\n  - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]\n\
+    \    action: replace\n    target_label: __metrics_path__\n    regex: (.+)\n  -\
+    \ source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]\n\
+    \    action: replace\n    regex: ([^:]+)(?::\\d+)?;(\\d+)\n    replacement: $1:$2\n\
+    \    target_label: __address__\n  - action: labelmap\n    regex: __meta_kubernetes_pod_label_(.+)\n\
+    \  - source_labels: [__meta_kubernetes_namespace]\n    action: replace\n    target_label:\
+    \ kubernetes_namespace\n  - source_labels: [__meta_kubernetes_pod_name]\n    action:\
+    \ replace\n    target_label: kubernetes_pod_name\n\n- job_name: 'kubernetes-services'\n\
+    \  kubernetes_sd_configs:\n  - role: service\n  metrics_path: /metrics\n  relabel_configs:\n\
+    \  - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]\n\
+    \    action: keep\n    regex: true\n  - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]\n\
+    \    action: replace\n    target_label: __metrics_path__\n    regex: (.+)\n  -\
+    \ source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]\n\
+    \    action: replace\n    target_label: __address__\n    regex: ([^:]+)(?::\\\
+    d+)?;(\\d+)\n    replacement: $1:$2\n  - action: labelmap\n    regex: __meta_kubernetes_service_label_(.+)\n\
+    \  - source_labels: [__meta_kubernetes_namespace]\n    action: replace\n    target_label:\
+    \ kubernetes_namespace\n  - source_labels: [__meta_kubernetes_service_name]\n\
+    \    action: replace\n    target_label: kubernetes_name\n\n- job_name: 'insurance-platform'\n\
+    \  kubernetes_sd_configs:\n  - role: pod\n    namespaces:\n      names:\n    \
+    \  - insurance-platform\n  relabel_configs:\n  - source_labels: [__meta_kubernetes_pod_container_port_name]\n\
+    \    action: keep\n    regex: metrics\n  - action: labelmap\n    regex: __meta_kubernetes_pod_label_(.+)\n\
+    \  - source_labels: [__meta_kubernetes_namespace]\n    action: replace\n    target_label:\
+    \ namespace\n  - source_labels: [__meta_kubernetes_pod_name]\n    action: replace\n\
+    \    target_label: pod\n\n- job_name: 'kafka'\n  kubernetes_sd_configs:\n  - role:\
+    \ pod\n    namespaces:\n      names:\n      - kafka\n  relabel_configs:\n  - source_labels:\
+    \ [__meta_kubernetes_pod_label_strimzi_io_kind]\n    action: keep\n    regex:\
+    \ Kafka\n  - source_labels: [__meta_kubernetes_pod_container_port_name]\n    action:\
+    \ keep\n    regex: tcp-prometheus\n\n- job_name: 'redis'\n  kubernetes_sd_configs:\n\
+    \  - role: pod\n    namespaces:\n      names:\n      - middleware\n  relabel_configs:\n\
+    \  - source_labels: [__meta_kubernetes_pod_label_app]\n    action: keep\n    regex:\
+    \ redis-cluster\n- job_name: 'insureportal-app'\n  static_configs:\n  - targets:\
+    \ ['insureportal-app:3000']\n  metrics_path: /metrics\n  scrape_interval: 30s\n\
+    - job_name: 'fraud-gate'\n  static_configs:\n  - targets: ['fraud-gate:8090']\n\
+    \  metrics_path: /metrics\n  scrape_interval: 30s\n- job_name: 'ml-fraud-scoring'\n\
+    \  static_configs:\n  - targets: ['ml-fraud-scoring:8001']\n  metrics_path: /metrics\n\
+    \  scrape_interval: 30s\n- job_name: 'kyc-verification'\n  static_configs:\n \
+    \ - targets: ['kyc-verification:8002']\n  metrics_path: /metrics\n  scrape_interval:\
+    \ 30s\n- job_name: 'float-reconciler'\n  static_configs:\n  - targets: ['float-reconciler:8100']\n\
+    \  metrics_path: /metrics\n  scrape_interval: 30s\n- job_name: 'health-worker'\n\
+    \  static_configs:\n  - targets: ['health-worker:8101']\n  metrics_path: /metrics\n\
+    \  scrape_interval: 30s\n- job_name: 'slo-engine'\n  static_configs:\n  - targets:\
+    \ ['slo-engine:8200']\n  metrics_path: /metrics\n  scrape_interval: 30s\n- job_name:\
+    \ 'tb-sidecar'\n  static_configs:\n  - targets: ['tb-sidecar:7070']\n  metrics_path:\
+    \ /metrics\n  scrape_interval: 30s\n- job_name: 'temporal'\n  static_configs:\n\
+    \  - targets: ['temporal:7233']\n  metrics_path: /metrics\n  scrape_interval:\
+    \ 30s\n- job_name: 'keycloak'\n  static_configs:\n  - targets: ['keycloak:8080']\n\
+    \  metrics_path: /metrics\n  scrape_interval: 30s\n- job_name: 'permify'\n  static_configs:\n\
+    \  - targets: ['permify:3476']\n  metrics_path: /metrics\n  scrape_interval: 30s\n\
+    - job_name: 'fluvio'\n  static_configs:\n  - targets: ['fluvio:9003']\n  metrics_path:\
+    \ /metrics\n  scrape_interval: 30s\n- job_name: 'dapr'\n  static_configs:\n  -\
+    \ targets: ['dapr:3500']\n  metrics_path: /metrics\n  scrape_interval: 30s\n-\
+    \ job_name: 'apisix'\n  static_configs:\n  - targets: ['apisix:9091']\n  metrics_path:\
+    \ /metrics\n  scrape_interval: 30s\n- job_name: 'openappsec'\n  static_configs:\n\
+    \  - targets: ['openappsec:7777']\n  metrics_path: /metrics\n  scrape_interval:\
+    \ 30s\n"

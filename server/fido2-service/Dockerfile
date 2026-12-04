@@ -2,7 +2,7 @@
 # 2026-10-02 (C2-fido2-fix): base image bumped golang:1.22 → 1.25 to match
 # go.mod (go 1.25.0); duplicate CMD and malformed HEALTHCHECK fixed; env var
 # renamed FIDO2_ORIGIN → FIDO2_RP_ORIGIN (what the code actually reads).
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

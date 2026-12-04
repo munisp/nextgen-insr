@@ -17,9 +17,9 @@ spec:
         app: broker-api
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "broker-api"
-        dapr.io/app-port: "8025"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: broker-api
+        dapr.io/app-port: '8025'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -39,14 +39,14 @@ spec:
             name: jwt-secret
         env:
         - name: SERVICE_PORT
-          value: "8025"
+          value: '8025'
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: 256Mi
+            cpu: 100m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         livenessProbe:
           httpGet:
             path: /health
@@ -59,8 +59,23 @@ spec:
             port: 8025
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service

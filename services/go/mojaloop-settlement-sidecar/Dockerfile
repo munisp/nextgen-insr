@@ -1,6 +1,6 @@
 # mojaloop-settlement-sidecar — multi-stage (T-W1-1, 2026-11-30).
 # stdlib-only → fully static binary on distroless static (non-root).
-FROM golang:1.22-bookworm AS build
+FROM golang:1.26-bookworm AS build
 WORKDIR /src
 COPY go.mod ./
 COPY . .

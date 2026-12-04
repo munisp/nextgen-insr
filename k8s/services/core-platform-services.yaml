@@ -1,12 +1,3 @@
----
-# ══════════════════════════════════════════════════════════════════════════════
-# InsurePortal — Core Platform Services K8s Manifests
-# Covers: tb-sidecar, fraud-gate, ml-fraud-scoring, kyc-verification,
-#         float-reconciler, health-worker, ollama, openappsec, apisix,
-#         permify, keycloak
-# ══════════════════════════════════════════════════════════════════════════════
-
-# ── Namespace ─────────────────────────────────────────────────────────────────
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -14,9 +5,7 @@ metadata:
   labels:
     app.kubernetes.io/name: insurance-platform
     istio-injection: enabled
-
 ---
-# ── TigerBeetle Go Sidecar ────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,11 +30,11 @@ spec:
         app: tb-sidecar
         tier: ledger
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "tb-sidecar"
-        dapr.io/app-port: "7070"
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: tb-sidecar
+        dapr.io/app-port: '7070'
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
       serviceAccountName: insurance-platform
       terminationGracePeriodSeconds: 60
@@ -62,7 +51,7 @@ spec:
           protocol: TCP
         env:
         - name: TB_ADDRESSES
-          value: "tigerbeetle-0.tigerbeetle-headless.middleware:3000,tigerbeetle-1.tigerbeetle-headless.middleware:3000,tigerbeetle-2.tigerbeetle-headless.middleware:3000"
+          value: tigerbeetle-0.tigerbeetle-headless.middleware:3000,tigerbeetle-1.tigerbeetle-headless.middleware:3000,tigerbeetle-2.tigerbeetle-headless.middleware:3000
         - name: DATABASE_URL
           valueFrom:
             secretKeyRef:
@@ -74,14 +63,14 @@ spec:
               name: insureportal-secrets
               key: redis-url
         - name: PORT
-          value: "7070"
+          value: '7070'
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "250m"
+            memory: 256Mi
+            cpu: 250m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         readinessProbe:
           httpGet:
             path: /health
@@ -99,9 +88,23 @@ spec:
         volumeMounts:
         - name: tb-data
           mountPath: /var/lib/tb-sidecar
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
       volumes:
       - name: tb-data
         emptyDir: {}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -151,9 +154,7 @@ spec:
       target:
         type: Utilization
         averageUtilization: 70
-
 ---
-# ── Rust Fraud Gate ───────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -178,11 +179,11 @@ spec:
         app: fraud-gate
         tier: security
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "fraud-gate"
-        dapr.io/app-port: "8090"
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9091"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: fraud-gate
+        dapr.io/app-port: '8090'
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9091'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -211,14 +212,14 @@ spec:
               name: insureportal-config
               key: allowed-origins
         - name: PORT
-          value: "8090"
+          value: '8090'
         resources:
           requests:
-            memory: "128Mi"
-            cpu: "200m"
+            memory: 128Mi
+            cpu: 200m
           limits:
-            memory: "256Mi"
-            cpu: "500m"
+            memory: 256Mi
+            cpu: 500m
         readinessProbe:
           httpGet:
             path: /health
@@ -231,6 +232,20 @@ spec:
             port: 8090
           initialDelaySeconds: 15
           periodSeconds: 10
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -275,9 +290,7 @@ spec:
       target:
         type: Utilization
         averageUtilization: 65
-
 ---
-# ── Python ML Fraud Scoring ───────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -297,21 +310,39 @@ spec:
         app: ml-fraud-scoring
         tier: ai
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "ml-fraud-scoring"
-        dapr.io/app-port: "8001"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: ml-fraud-scoring
+        dapr.io/app-port: '8001'
     spec:
       serviceAccountName: insurance-platform
       initContainers:
       - name: wait-for-db
         image: postgres:16-alpine
-        command: ['sh', '-c', 'until pg_isready -h $DB_HOST -p 5432; do sleep 2; done']
+        command:
+        - sh
+        - -c
+        - until pg_isready -h $DB_HOST -p 5432; do sleep 2; done
         env:
         - name: DB_HOST
           valueFrom:
             configMapKeyRef:
               name: insureportal-config
               key: db-host
+        imagePullPolicy: Always
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 25m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
       containers:
       - name: ml-fraud-scoring
         image: registry.insureportal.ng/ml-fraud-scoring:latest
@@ -326,16 +357,16 @@ spec:
               name: insureportal-secrets
               key: database-url
         - name: MODEL_RETRAIN_INTERVAL_HOURS
-          value: "24"
+          value: '24'
         - name: MIN_TRAINING_SAMPLES
-          value: "1000"
+          value: '1000'
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "2"
+            memory: 2Gi
+            cpu: '2'
         readinessProbe:
           httpGet:
             path: /health
@@ -353,10 +384,24 @@ spec:
         volumeMounts:
         - name: model-storage
           mountPath: /app/models
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
       volumes:
       - name: model-storage
         persistentVolumeClaim:
           claimName: ml-model-storage
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -383,9 +428,7 @@ spec:
     requests:
       storage: 5Gi
   storageClassName: fast-ssd
-
 ---
-# ── Python KYC Verification ───────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -405,9 +448,9 @@ spec:
         app: kyc-verification
         tier: compliance
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "kyc-verification"
-        dapr.io/app-port: "8002"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: kyc-verification
+        dapr.io/app-port: '8002'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -440,11 +483,11 @@ spec:
               key: kyc-documents-bucket
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1"
+            memory: 1Gi
+            cpu: '1'
         readinessProbe:
           httpGet:
             path: /health
@@ -457,6 +500,20 @@ spec:
             port: 8002
           initialDelaySeconds: 30
           periodSeconds: 10
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -470,9 +527,7 @@ spec:
   - name: http
     port: 8002
     targetPort: 8002
-
 ---
-# ── Go Float Reconciler ───────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -492,8 +547,8 @@ spec:
         app: float-reconciler
         tier: finance
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9092"
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9092'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -512,24 +567,38 @@ spec:
               name: insureportal-secrets
               key: database-url
         - name: TB_SIDECAR_URL
-          value: "http://tb-sidecar.insurance-platform:7070"
+          value: http://tb-sidecar.insurance-platform:7070
         - name: RECONCILE_INTERVAL_SECONDS
-          value: "300"
+          value: '300'
         - name: DISCREPANCY_THRESHOLD_KOBO
-          value: "10000"
+          value: '10000'
         resources:
           requests:
-            memory: "128Mi"
-            cpu: "100m"
+            memory: 128Mi
+            cpu: 100m
           limits:
-            memory: "256Mi"
-            cpu: "500m"
+            memory: 256Mi
+            cpu: 500m
         readinessProbe:
           httpGet:
             path: /health
             port: 8100
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -543,9 +612,7 @@ spec:
   - name: http
     port: 8100
     targetPort: 8100
-
 ---
-# ── Go Health Worker ──────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -580,7 +647,7 @@ spec:
               name: insureportal-secrets
               key: database-url
         - name: PROBE_INTERVAL_SECONDS
-          value: "30"
+          value: '30'
         - name: SLACK_WEBHOOK_URL
           valueFrom:
             secretKeyRef:
@@ -588,17 +655,31 @@ spec:
               key: slack-webhook-url
         resources:
           requests:
-            memory: "64Mi"
-            cpu: "50m"
+            memory: 64Mi
+            cpu: 50m
           limits:
-            memory: "128Mi"
-            cpu: "200m"
+            memory: 128Mi
+            cpu: 200m
         readinessProbe:
           httpGet:
             path: /health
             port: 8101
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -612,9 +693,7 @@ spec:
   - name: http
     port: 8101
     targetPort: 8101
-
 ---
-# ── Ollama LLM Inference ──────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -641,22 +720,35 @@ spec:
         command:
         - /bin/sh
         - -c
-        - |
-          ollama serve &
+        - 'ollama serve &
+
           sleep 5
+
           ollama pull llama3.2:3b
+
           ollama pull mistral:7b
+
           kill %1
+
+          '
         volumeMounts:
         - name: ollama-data
           mountPath: /root/.ollama
         resources:
           requests:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
           limits:
-            memory: "8Gi"
-            cpu: "4"
+            memory: 8Gi
+            cpu: '4'
+        imagePullPolicy: Always
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
       containers:
       - name: ollama
         image: ollama/ollama:latest
@@ -666,18 +758,18 @@ spec:
           name: http
         env:
         - name: OLLAMA_HOST
-          value: "0.0.0.0"
+          value: 0.0.0.0
         - name: OLLAMA_NUM_PARALLEL
-          value: "4"
+          value: '4'
         - name: OLLAMA_MAX_LOADED_MODELS
-          value: "2"
+          value: '2'
         resources:
           requests:
-            memory: "4Gi"
-            cpu: "4"
+            memory: 4Gi
+            cpu: '4'
           limits:
-            memory: "8Gi"
-            cpu: "8"
+            memory: 8Gi
+            cpu: '8'
         readinessProbe:
           httpGet:
             path: /api/tags
@@ -695,10 +787,24 @@ spec:
         volumeMounts:
         - name: ollama-data
           mountPath: /root/.ollama
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
       volumes:
       - name: ollama-data
         persistentVolumeClaim:
           claimName: ollama-model-storage
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -725,9 +831,7 @@ spec:
     requests:
       storage: 20Gi
   storageClassName: fast-ssd
-
 ---
-# ── OpenAppSec WAF ────────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -762,22 +866,36 @@ spec:
               name: insureportal-secrets
               key: openappsec-token
         - name: OPENAPPSEC_PROFILE
-          value: "prevent"
+          value: prevent
         - name: OPENAPPSEC_LOG_LEVEL
-          value: "info"
+          value: info
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "200m"
+            memory: 256Mi
+            cpu: 200m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         readinessProbe:
           httpGet:
             path: /health-check
             port: 7777
           initialDelaySeconds: 10
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -791,9 +909,7 @@ spec:
   - name: http
     port: 7777
     targetPort: 7777
-
 ---
-# ── APISIX API Gateway ────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -832,14 +948,14 @@ spec:
           name: admin
         env:
         - name: APISIX_STAND_ALONE
-          value: "false"
+          value: 'false'
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "250m"
+            memory: 256Mi
+            cpu: 250m
           limits:
-            memory: "512Mi"
-            cpu: "1"
+            memory: 512Mi
+            cpu: '1'
         readinessProbe:
           httpGet:
             path: /apisix/status
@@ -856,10 +972,24 @@ spec:
         - name: apisix-config
           mountPath: /usr/local/apisix/conf/config.yaml
           subPath: config.yaml
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
       volumes:
       - name: apisix-config
         configMap:
           name: apisix-config
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -888,9 +1018,7 @@ spec:
   selector:
     matchLabels:
       app: apisix
-
 ---
-# ── Permify Authorization ─────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -924,25 +1052,25 @@ spec:
         - serve
         env:
         - name: PERMIFY_DATABASE_ENGINE
-          value: "postgres"
+          value: postgres
         - name: PERMIFY_DATABASE_URI
           valueFrom:
             secretKeyRef:
               name: insureportal-secrets
               key: permify-database-url
         - name: PERMIFY_DATABASE_MAX_OPEN_CONNECTIONS
-          value: "20"
+          value: '20'
         - name: PERMIFY_SERVER_RATE_LIMIT
-          value: "1000"
+          value: '1000'
         - name: PERMIFY_LOG_LEVEL
-          value: "info"
+          value: info
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "200m"
+            memory: 256Mi
+            cpu: 200m
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
         readinessProbe:
           httpGet:
             path: /healthz
@@ -955,6 +1083,20 @@ spec:
             port: 3476
           initialDelaySeconds: 20
           periodSeconds: 10
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -982,9 +1124,7 @@ spec:
   selector:
     matchLabels:
       app: permify
-
 ---
-# ── Keycloak Identity Provider ────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1046,9 +1186,9 @@ spec:
               name: insureportal-config
               key: keycloak-hostname
         - name: KC_HOSTNAME_STRICT
-          value: "false"
+          value: 'false'
         - name: KC_HTTP_ENABLED
-          value: "true"
+          value: 'true'
         - name: KC_PROXY
           value: edge
         - name: KC_CACHE
@@ -1066,14 +1206,14 @@ spec:
               name: insureportal-secrets
               key: keycloak-admin-password
         - name: JAVA_OPTS_APPEND
-          value: "-Djgroups.dns.query=keycloak-headless.insurance-platform.svc.cluster.local"
+          value: -Djgroups.dns.query=keycloak-headless.insurance-platform.svc.cluster.local
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "500m"
+            memory: 1Gi
+            cpu: 500m
           limits:
-            memory: "2Gi"
-            cpu: "2"
+            memory: 2Gi
+            cpu: '2'
         readinessProbe:
           httpGet:
             path: /realms/master
@@ -1088,6 +1228,20 @@ spec:
           initialDelaySeconds: 120
           periodSeconds: 30
           failureThreshold: 3
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -1126,9 +1280,7 @@ spec:
   selector:
     matchLabels:
       app: keycloak
-
 ---
-# ── Main InsurePortal App Server ──────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1153,11 +1305,11 @@ spec:
         app: insureportal-app
         tier: api
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "insureportal-app"
-        dapr.io/app-port: "3000"
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: insureportal-app
+        dapr.io/app-port: '3000'
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '9090'
     spec:
       serviceAccountName: insurance-platform
       terminationGracePeriodSeconds: 30
@@ -1180,35 +1332,34 @@ spec:
               name: insureportal-secrets
               key: redis-url
         - name: TB_SIDECAR_URL
-          value: "http://tb-sidecar.insurance-platform:7070"
+          value: http://tb-sidecar.insurance-platform:7070
         - name: TEMPORAL_ADDRESS
-          value: "temporal-frontend.middleware:7233"
+          value: temporal-frontend.middleware:7233
         - name: KEYCLOAK_URL
-          value: "http://keycloak.insurance-platform:8080"
+          value: http://keycloak.insurance-platform:8080
         - name: PERMIFY_URL
-          value: "http://permify.insurance-platform:3476"
+          value: http://permify.insurance-platform:3476
         - name: FRAUD_GATE_URL
-          value: "http://fraud-gate.insurance-platform:8090"
+          value: http://fraud-gate.insurance-platform:8090
         - name: ML_FRAUD_URL
-          value: "http://ml-fraud-scoring.insurance-platform:8001"
+          value: http://ml-fraud-scoring.insurance-platform:8001
         - name: KYC_SERVICE_URL
-          value: "http://kyc-verification.insurance-platform:8002"
+          value: http://kyc-verification.insurance-platform:8002
         - name: OLLAMA_URL
-          value: "http://ollama.insurance-platform:11434"
+          value: http://ollama.insurance-platform:11434
         - name: FLUVIO_ADDR
-          value: "fluvio-sc.middleware:9003"
+          value: fluvio-sc.middleware:9003
         - name: NODE_ENV
-          value: "production"
-        # V8 memory tuning — Sprint 128 (121.6% throughput, 75.2% p99 reduction)
+          value: production
         - name: NODE_OPTIONS
-          value: "--max-old-space-size=4096 --max-semi-space-size=64 --gc-interval=100"
+          value: --max-old-space-size=4096 --max-semi-space-size=64 --gc-interval=100
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: 512Mi
+            cpu: 500m
           limits:
-            memory: "4Gi"
-            cpu: "2"
+            memory: 4Gi
+            cpu: '2'
         readinessProbe:
           httpGet:
             path: /ready
@@ -1223,6 +1374,20 @@ spec:
           initialDelaySeconds: 30
           periodSeconds: 10
           failureThreshold: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -1273,90 +1438,57 @@ spec:
       target:
         type: Utilization
         averageUtilization: 80
-
 ---
-# ── Secrets Template (values must be set via CI/CD) ───────────────────────────
 apiVersion: v1
 kind: Secret
 metadata:
   name: insureportal-secrets
   namespace: insurance-platform
   annotations:
-    # Use external-secrets-operator or Vault in production
-    # This is a template — never commit real values
-    kubernetes.io/description: "InsurePortal production secrets — populate via CI/CD"
+    kubernetes.io/description: "InsurePortal production secrets \u2014 populate via\
+      \ CI/CD"
 type: Opaque
 stringData:
-  database-url: "postgresql://insureportal:CHANGE_ME@postgresql.middleware:5432/insureportal"
-  redis-url: "redis://:CHANGE_ME@redis-cluster.middleware:6379"
-  keycloak-database-url: "postgresql://keycloak:CHANGE_ME@postgresql.middleware:5432/keycloak"
-  keycloak-db-user: "keycloak"
-  keycloak-db-password: "CHANGE_ME"
-  keycloak-admin-user: "admin"
-  keycloak-admin-password: "CHANGE_ME"
-  permify-database-url: "postgresql://permify:CHANGE_ME@postgresql.middleware:5432/permify"
-  nibss-api-key: "CHANGE_ME"
-  openappsec-token: "CHANGE_ME"
-  slack-webhook-url: "CHANGE_ME"
-
+  database-url: postgresql://insureportal:CHANGE_ME@postgresql.middleware:5432/insureportal
+  redis-url: redis://:CHANGE_ME@redis-cluster.middleware:6379
+  keycloak-database-url: postgresql://keycloak:CHANGE_ME@postgresql.middleware:5432/keycloak
+  keycloak-db-user: keycloak
+  keycloak-db-password: CHANGE_ME
+  keycloak-admin-user: admin
+  keycloak-admin-password: CHANGE_ME
+  permify-database-url: postgresql://permify:CHANGE_ME@postgresql.middleware:5432/permify
+  nibss-api-key: CHANGE_ME
+  openappsec-token: CHANGE_ME
+  slack-webhook-url: CHANGE_ME
 ---
-# ── ConfigMap ─────────────────────────────────────────────────────────────────
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: insureportal-config
   namespace: insurance-platform
 data:
-  allowed-origins: "https://app.insureportal.ng,https://admin.insureportal.ng"
-  keycloak-hostname: "auth.insureportal.ng"
-  nibss-base-url: "https://api.nibss-plc.com.ng"
-  kyc-documents-bucket: "insureportal-kyc-documents"
-  db-host: "postgresql.middleware"
-  environment: "production"
-  log-level: "info"
-
+  allowed-origins: https://app.insureportal.ng,https://admin.insureportal.ng
+  keycloak-hostname: auth.insureportal.ng
+  nibss-base-url: https://api.nibss-plc.com.ng
+  kyc-documents-bucket: insureportal-kyc-documents
+  db-host: postgresql.middleware
+  environment: production
+  log-level: info
 ---
-# ── APISIX ConfigMap ──────────────────────────────────────────────────────────
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: apisix-config
   namespace: insurance-platform
 data:
-  config.yaml: |
-    apisix:
-      node_listen: 9080
-      enable_ipv6: false
-      enable_admin: true
-      admin_listen:
-        ip: 0.0.0.0
-        port: 9092
-    nginx_config:
-      worker_processes: auto
-      worker_connections: 10240
-    deployment:
-      role: traditional
-      role_traditional:
-        config_provider: etcd
-      etcd:
-        host:
-          - "http://etcd.middleware:2379"
-        prefix: "/apisix"
-        timeout: 30
-    plugin_attr:
-      prometheus:
-        export_uri: /apisix/prometheus/metrics
-        enable_export_server: true
-        export_addr:
-          ip: "0.0.0.0"
-          port: 9091
+  config.yaml: "apisix:\n  node_listen: 9080\n  enable_ipv6: false\n  enable_admin:\
+    \ true\n  admin_listen:\n    ip: 0.0.0.0\n    port: 9092\nnginx_config:\n  worker_processes:\
+    \ auto\n  worker_connections: 10240\ndeployment:\n  role: traditional\n  role_traditional:\n\
+    \    config_provider: etcd\n  etcd:\n    host:\n      - \"http://etcd.middleware:2379\"\
+    \n    prefix: \"/apisix\"\n    timeout: 30\nplugin_attr:\n  prometheus:\n    export_uri:\
+    \ /apisix/prometheus/metrics\n    enable_export_server: true\n    export_addr:\n\
+    \      ip: \"0.0.0.0\"\n      port: 9091\n"
 ---
-# 2026-11-30 (W4-B item 1): ledger-gateway — Go autobatching TigerBeetle
-# gateway. The platform routes through it ONLY when TB_GATEWAY_URL is set
-# on the API pods (server/tbClient.ts, default unchanged). The image is
-# built from ledger-gateway/Dockerfile (CI publish step ticketed — wire
-# ghcr.io/munisp/ledger-gateway tags there); tigerbeetle-go v0.17 needs a
-# TB >= 0.17 cluster (see docker-compose.yml dated note).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1374,44 +1506,56 @@ spec:
       labels:
         app: ledger-gateway
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "3101"
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '3101'
         prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
       containers:
-        - name: ledger-gateway
-          image: ghcr.io/munisp/ledger-gateway:0.1.0
-          ports:
-            - containerPort: 3101
-              name: http
-          env:
-            - name: TB_ADDRESSES
-              value: "tigerbeetle.insurance-platform:3000"
-            - name: TB_CLUSTER_ID
-              value: "0"
-            - name: PORT
-              value: "3101"
-            - name: GATEWAY_MAX_BATCH
-              value: "1024"
-            - name: GATEWAY_LINGER_MS
-              value: "2"
-            # SHARD_MAP_JSON: unset = single-shard (docs/tb-sharding.md)
-          readinessProbe:
-            httpGet:
-              path: /health
-              port: http
-            initialDelaySeconds: 3
-            periodSeconds: 10
-          resources:
-            requests:
-              memory: "128Mi"
-              cpu: "100m"
-            limits:
-              memory: "512Mi"
-              cpu: "500m"
+      - name: ledger-gateway
+        image: ghcr.io/munisp/ledger-gateway:0.1.0
+        ports:
+        - containerPort: 3101
+          name: http
+        env:
+        - name: TB_ADDRESSES
+          value: tigerbeetle.insurance-platform:3000
+        - name: TB_CLUSTER_ID
+          value: '0'
+        - name: PORT
+          value: '3101'
+        - name: GATEWAY_MAX_BATCH
+          value: '1024'
+        - name: GATEWAY_LINGER_MS
+          value: '2'
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 3
+          periodSeconds: 10
+        resources:
+          requests:
+            memory: 128Mi
+            cpu: 100m
+          limits:
+            memory: 512Mi
+            cpu: 500m
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -1424,6 +1568,6 @@ spec:
   selector:
     app: ledger-gateway
   ports:
-    - name: http
-      port: 3101
-      targetPort: http
+  - name: http
+    port: 3101
+    targetPort: http

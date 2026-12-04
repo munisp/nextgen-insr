@@ -17,9 +17,9 @@ spec:
         app: fraud-detection
         tier: backend
       annotations:
-        dapr.io/enabled: "true"
-        dapr.io/app-id: "fraud-detection"
-        dapr.io/app-port: "8007"
+        dapr.io/enabled: 'true'
+        dapr.io/app-id: fraud-detection
+        dapr.io/app-port: '8007'
     spec:
       serviceAccountName: insurance-platform
       containers:
@@ -37,18 +37,18 @@ spec:
             name: db-credentials
         env:
         - name: SERVICE_PORT
-          value: "8007"
+          value: '8007'
         - name: GNN_MODEL_PATH
-          value: "/app/models/gnn"
+          value: /app/models/gnn
         - name: MCMC_ENABLED
-          value: "true"
+          value: 'true'
         resources:
           requests:
-            memory: "2Gi"
-            cpu: "1000m"
+            memory: 2Gi
+            cpu: 1000m
           limits:
-            memory: "4Gi"
-            cpu: "2000m"
+            memory: 4Gi
+            cpu: 2000m
         livenessProbe:
           httpGet:
             path: /health
@@ -64,12 +64,27 @@ spec:
         volumeMounts:
         - name: fraud-models
           mountPath: /app/models
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       volumes:
       - name: fraud-models
         persistentVolumeClaim:
           claimName: fraud-ml-models
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
@@ -134,11 +149,11 @@ spec:
             name: db-credentials
         resources:
           requests:
-            memory: "512Mi"
-            cpu: "250m"
+            memory: 512Mi
+            cpu: 250m
           limits:
-            memory: "1Gi"
-            cpu: "1000m"
+            memory: 1Gi
+            cpu: 1000m
         livenessProbe:
           httpGet:
             path: /health
@@ -151,8 +166,23 @@ spec:
             port: 8017
           initialDelaySeconds: 5
           periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          privileged: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        imagePullPolicy: Always
       imagePullSecrets:
       - name: registry-credentials
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        seccompProfile:
+          type: RuntimeDefault
+        automountServiceAccountToken: false
+      automountServiceAccountToken: false
 ---
 apiVersion: v1
 kind: Service
