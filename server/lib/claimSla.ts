@@ -27,6 +27,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { auditLog, claims, claimWorkflowEvents } from "../../drizzle/schema";
 import type { getDb } from "../db";
+import { logger } from "../_core/logger";
 
 type SlaDb = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -220,6 +221,23 @@ export async function sweepClaimSlaBreaches(
     // breach + ESCALATE (real 'escalated' transition, guarded so a
     // concurrently decided claim is never regressed).
     if (now > deadlines.settlementDeadlineAt) {
+      // 2026-12-04 (W35, Premiere C4): the promise has a price — accrue the
+      // published ₦5,000/working-day penalty on EVERY sweep while the breach
+      // stays open (not only on first detection). Fail-soft on accrual
+      // errors: the breach/escalation record is the primary artifact.
+      try {
+        const breachRow = await db.execute(sql`
+          SELECT id FROM claim_sla_breaches
+           WHERE claim_id = ${claimId} AND sla_type = 'settlement' LIMIT 1
+        `);
+        const breachId = Number((breachRow.rows[0] as Record<string, unknown> | undefined)?.id);
+        if (Number.isFinite(breachId) && breachId > 0) {
+          const { accrueSlaPenalty } = await import("./claimSlaPenalty");
+          await accrueSlaPenalty(db, claimId, breachId, deadlines.settlementDeadlineAt, now);
+        }
+      } catch (penErr) {
+        logger.error({ err: (penErr as Error).message, claimId }, "[ClaimSla] penalty accrual failed");
+      }
       if (await recordBreach("settlement", deadlines.settlementDeadlineAt, true)) {
         result.settlementBreaches++;
         if (status !== "escalated") {

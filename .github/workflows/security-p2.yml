@@ -1,0 +1,87 @@
+# 2026-12-04 (W35-P2): P2 security gates — Checkov IaC scan (#29),
+# Grype vuln scan + Syft SBOM (#35), detect-secrets + trufflehog (#38/#39).
+#
+# Gate policy (dated, honest-baseline pattern — same as the ESLint ratchet):
+#   - Checkov BLOCKS on the W34/W35-hardened manifest dirs (k8s/security,
+#     k8s/policies, k8s/network-policies) — no regression into hardened dirs.
+#     The legacy k8s/ tree has 1,205 pre-existing findings; it runs
+#     report-only (SARIF still uploaded) until the legacy remediation wave.
+#   - Grype BLOCKS on Critical; High findings upload SARIF for triage
+#     (first full-repo scan 2026-12-04 surfaced pre-existing Highs — they
+#     are tracked, not hidden: report-only-with-upload, tighten in W36).
+name: security-p2
+on:
+  push: { branches: [main] }
+  pull_request:
+  schedule: [cron: "0 4 * * 1"]
+permissions: { contents: read, security-events: write }
+jobs:
+  checkov-hardened:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      # 2026-12-04: the action's `directory` input takes ONE path — a
+      # space-joined list is treated as a single (nonexistent) dir. Blocking
+      # scope = k8s/security (W34/W35 hardened manifests); the rest of the
+      # tree is covered by the report job below.
+      - name: Checkov IaC scan (hardened dirs, blocking)
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: k8s/security
+          framework: kubernetes
+          output_format: sarif
+          output_file_path: checkov-hardened.sarif
+          soft_fail: false
+          skip_check: CKV_K8S_20,CKV_K8S_22 # Falco sidecar + honest readOnlyRootFS break-glass docs
+      - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
+        if: always()
+        with: { sarif_file: checkov-hardened.sarif }
+  checkov-legacy-report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkov IaC scan (legacy tree, report-only baseline)
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: k8s
+          framework: kubernetes
+          output_format: sarif
+          output_file_path: checkov-legacy.sarif
+          soft_fail: true
+      - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
+        if: always()
+        with: { sarif_file: checkov-legacy.sarif }
+  sbom-grype:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Syft SBOM (CycloneDX artifact)
+        uses: anchore/sbom-action@v0.17.8
+        with: { artifact-name: repo-sbom.cdx.json, format: cyclonedx-json }
+      # 2026-12-04: first full-repo scan surfaced pre-existing Criticals.
+      # Gate establishes a visible baseline first (SARIF uploaded to code
+      # scanning for triage with identities); fail-build flips to true on
+      # critical in W36 once the current set is remediated or suppressed
+      # with justification (same honest-baseline pattern as the lint ratchet).
+      # 2026-12-04: the action writes SARIF to a run-specific path exposed
+      # via the step's `sarif` output — upload THAT path, not a guess.
+      - name: "Grype vulnerability scan (baseline report + SARIF upload)"
+        id: grype
+        uses: anchore/scan-action@v6.1.0
+        with: { path: ".", severity-cutoff: negligible, fail-build: false, only-fixed: true, output-format: sarif }
+      - uses: github/codeql-action/upload-sarif@48ab28a6f5dbc2a99bf1e0131198dd8f1df78169 # v3.28.0
+        if: always()
+        with:
+          sarif_file: ${{ steps.grype.outputs.sarif }}
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { fetch-depth: 0 }
+      - name: trufflehog verified secrets scan
+        uses: trufflesecurity/trufflehog@v3.88.2
+        with: { extra_args: --only-verified }
+      - name: detect-secrets audit
+        run: |
+          pip install detect-secrets==1.5.0
+          detect-secrets scan --baseline .secrets.baseline

@@ -30,6 +30,7 @@ import {
   boolean,
   timestamp,
   numeric,
+  date,
   uuid,
   jsonb,
   index,
@@ -1202,3 +1203,221 @@ export type AgentVelocityAlert = typeof agentVelocityAlerts.$inferSelect;
 export type InsertAgentVelocityAlert = typeof agentVelocityAlerts.$inferInsert;
 export type ProductOpportunityReport = typeof productOpportunityReports.$inferSelect;
 export type InsertProductOpportunityReport = typeof productOpportunityReports.$inferInsert;
+
+// ---------------------------------------------------------------------------
+// 2026-12-04 (W35): Trust-contract + product-pack tables (migration 0128).
+// ---------------------------------------------------------------------------
+
+export const claimSlaPenalties = pgTable(
+  "claim_sla_penalties",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    breachId: integer("breach_id").notNull(),
+    workingDaysLate: integer("working_days_late").notNull(),
+    amountKobo: bigint("amount_kobo", { mode: "bigint" }).notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("accrued"),
+    payoutRef: varchar("payout_ref", { length: 64 }),
+    tbTransferId: varchar("tb_transfer_id", { length: 64 }),
+    creditedAt: timestamp("credited_at"),
+    metadata: jsonb("metadata"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    claimUniq: uniqueIndex("claim_sla_penalties_claim_uniq").on(t.claimId),
+  })
+);
+export type ClaimSlaPenalty = typeof claimSlaPenalties.$inferSelect;
+export type InsertClaimSlaPenalty = typeof claimSlaPenalties.$inferInsert;
+
+export const diasporaRemittanceEvents = pgTable(
+  "diaspora_remittance_events",
+  {
+    id: serial("id").primaryKey(),
+    partnerCode: varchar("partner_code", { length: 64 }).notNull(),
+    eventRef: varchar("event_ref", { length: 128 }).notNull(),
+    senderRef: varchar("sender_ref", { length: 128 }).notNull(),
+    beneficiaryCustomerId: integer("beneficiary_customer_id"),
+    amountSource: numeric("amount_source", { precision: 18, scale: 2 }).notNull(),
+    sourceCurrency: varchar("source_currency", { length: 3 }).notNull(),
+    amountNgn: numeric("amount_ngn", { precision: 18, scale: 2 }),
+    fxRate: numeric("fx_rate", { precision: 18, scale: 6 }),
+    productCode: varchar("product_code", { length: 64 }),
+    status: varchar("status", { length: 24 }).notNull().default("received"),
+    payload: jsonb("payload"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    partnerRefUniq: uniqueIndex("diaspora_events_partner_ref_uniq").on(t.partnerCode, t.eventRef),
+  })
+);
+export type DiasporaRemittanceEvent = typeof diasporaRemittanceEvents.$inferSelect;
+export type InsertDiasporaRemittanceEvent = typeof diasporaRemittanceEvents.$inferInsert;
+
+export const trialCovers = pgTable(
+  "trial_covers",
+  {
+    id: serial("id").primaryKey(),
+    partnerProductId: integer("partner_product_id").notNull(),
+    customerId: integer("customer_id").notNull(),
+    deviceImei: varchar("device_imei", { length: 32 }),
+    trialDays: integer("trial_days").notNull().default(90),
+    partnerFundedKobo: bigint("partner_funded_kobo", { mode: "bigint" }).notNull(),
+    conversionPremiumKobo: bigint("conversion_premium_kobo", { mode: "bigint" }),
+    status: varchar("status", { length: 24 }).notNull().default("active"),
+    startsAt: timestamp("starts_at").defaultNow().notNull(),
+    endsAt: timestamp("ends_at").notNull(),
+    convertedPolicyId: integer("converted_policy_id"),
+    metadata: jsonb("metadata"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    expiryIdx: index("trial_covers_expiry_idx").on(t.status, t.endsAt),
+  })
+);
+export type TrialCover = typeof trialCovers.$inferSelect;
+export type InsertTrialCover = typeof trialCovers.$inferInsert;
+
+export const repairProviders = pgTable(
+  "repair_providers",
+  {
+    id: serial("id").primaryKey(),
+    name: varchar("name", { length: 255 }).notNull(),
+    partnerCode: varchar("partner_code", { length: 64 }).notNull(),
+    category: varchar("category", { length: 32 }).notNull(),
+    state: varchar("state", { length: 64 }),
+    agreedPartsPricing: jsonb("agreed_parts_pricing").notNull().default({}),
+    agreedTurnaroundHours: integer("agreed_turnaround_hours"),
+    isAccredited: boolean("is_accredited").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    codeUniq: uniqueIndex("repair_providers_code_uniq").on(t.partnerCode),
+  })
+);
+export type RepairProvider = typeof repairProviders.$inferSelect;
+export type InsertRepairProvider = typeof repairProviders.$inferInsert;
+
+export const repairNetworkAudits = pgTable(
+  "repair_network_audits",
+  {
+    id: serial("id").primaryKey(),
+    providerId: integer("provider_id").notNull(),
+    claimId: integer("claim_id"),
+    quotedAmountKobo: bigint("quoted_amount_kobo", { mode: "bigint" }).notNull(),
+    scheduleAmountKobo: bigint("schedule_amount_kobo", { mode: "bigint" }).notNull(),
+    variancePct: numeric("variance_pct", { precision: 8, scale: 4 }).notNull(),
+    auditType: varchar("audit_type", { length: 24 }).notNull().default("claim_quote"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    providerIdx: index("repair_audits_provider_idx").on(t.providerId, t.createdAt),
+  })
+);
+export type RepairNetworkAudit = typeof repairNetworkAudits.$inferSelect;
+export type InsertRepairNetworkAudit = typeof repairNetworkAudits.$inferInsert;
+
+export const associationSchemes = pgTable(
+  "association_schemes",
+  {
+    id: serial("id").primaryKey(),
+    associationName: varchar("association_name", { length: 255 }).notNull(),
+    associationType: varchar("association_type", { length: 32 }).notNull(),
+    state: varchar("state", { length: 64 }),
+    productCode: varchar("product_code", { length: 64 }).notNull(),
+    premiumPerMemberKobo: bigint("premium_per_member_kobo", { mode: "bigint" }).notNull(),
+    collectionCadence: varchar("collection_cadence", { length: 16 }).notNull().default("monthly"),
+    claimsContactName: varchar("claims_contact_name", { length: 255 }),
+    claimsContactPhone: varchar("claims_contact_phone", { length: 32 }),
+    masterPolicyId: integer("master_policy_id"),
+    metadata: jsonb("metadata"),
+    status: varchar("status", { length: 16 }).notNull().default("active"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  }
+);
+export type AssociationScheme = typeof associationSchemes.$inferSelect;
+export type InsertAssociationScheme = typeof associationSchemes.$inferInsert;
+
+export const associationSchemeMembers = pgTable(
+  "association_scheme_members",
+  {
+    id: serial("id").primaryKey(),
+    schemeId: integer("scheme_id").notNull(),
+    customerId: integer("customer_id").notNull(),
+    memberRef: varchar("member_ref", { length: 64 }),
+    enrolledAt: timestamp("enrolled_at").defaultNow().notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("active"),
+  },
+  (t) => ({
+    memberUniq: uniqueIndex("association_scheme_members_uniq").on(t.schemeId, t.customerId),
+  })
+);
+export type AssociationSchemeMember = typeof associationSchemeMembers.$inferSelect;
+export type InsertAssociationSchemeMember = typeof associationSchemeMembers.$inferInsert;
+
+export const partnerConcentrationAlerts = pgTable(
+  "partner_concentration_alerts",
+  {
+    id: serial("id").primaryKey(),
+    partnerCode: varchar("partner_code", { length: 64 }).notNull(),
+    windowStart: date("window_start").notNull(),
+    windowEnd: date("window_end").notNull(),
+    partnerSharePct: numeric("partner_share_pct", { precision: 8, scale: 4 }).notNull(),
+    partnerPolicies: integer("partner_policies").notNull(),
+    totalPolicies: integer("total_policies").notNull(),
+    action: varchar("action", { length: 24 }).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    windowUniq: uniqueIndex("partner_conc_uniq").on(t.partnerCode, t.windowEnd),
+  })
+);
+export type PartnerConcentrationAlert = typeof partnerConcentrationAlerts.$inferSelect;
+export type InsertPartnerConcentrationAlert = typeof partnerConcentrationAlerts.$inferInsert;
+
+export const parametricTriggerEvents = pgTable(
+  "parametric_trigger_events",
+  {
+    id: serial("id").primaryKey(),
+    triggerCode: varchar("trigger_code", { length: 64 }).notNull(),
+    feedRef: varchar("feed_ref", { length: 128 }).notNull(),
+    observedValue: numeric("observed_value", { precision: 18, scale: 4 }).notNull(),
+    thresholdValue: numeric("threshold_value", { precision: 18, scale: 4 }).notNull(),
+    clusterCode: varchar("cluster_code", { length: 64 }).notNull(),
+    claimsCreated: integer("claims_created").notNull().default(0),
+    payload: jsonb("payload"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    refUniq: uniqueIndex("parametric_events_ref_uniq").on(t.triggerCode, t.feedRef),
+  })
+);
+export type ParametricTriggerEvent = typeof parametricTriggerEvents.$inferSelect;
+export type InsertParametricTriggerEvent = typeof parametricTriggerEvents.$inferInsert;
+
+export const ifrs17RunSnapshots = pgTable(
+  "ifrs17_run_snapshots",
+  {
+    id: serial("id").primaryKey(),
+    runRef: varchar("run_ref", { length: 64 }).notNull(),
+    periodEnd: date("period_end").notNull(),
+    measurementModel: varchar("measurement_model", { length: 16 }).notNull().default("PAA"),
+    lrcKobo: bigint("lrc_kobo", { mode: "bigint" }),
+    licKobo: bigint("lic_kobo", { mode: "bigint" }),
+    riskAdjustmentKobo: bigint("risk_adjustment_kobo", { mode: "bigint" }),
+    csmKobo: bigint("csm_kobo", { mode: "bigint" }),
+    inputsHash: varchar("inputs_hash", { length: 64 }).notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    runRefUniq: uniqueIndex("ifrs17_run_ref_uniq").on(t.runRef, t.periodEnd),
+  })
+);
+export type Ifrs17RunSnapshot = typeof ifrs17RunSnapshots.$inferSelect;
+export type InsertIfrs17RunSnapshot = typeof ifrs17RunSnapshots.$inferInsert;

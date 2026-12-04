@@ -485,7 +485,19 @@ describe("Sprint 46: Data Integrity", () => {
     // 2026-12-04 (W33): 389 + 3 = 392 — pre_bind_verifications,
     // agent_velocity_alerts, product_opportunity_reports (migration 0126).
     // Honest-count drift, not a weakening; measured via information_schema at runtime.
-    expect(stats.totalTables).toBe(392);
+    // 2026-12-04 (W35): 392 + 10 = 402 — claim_sla_penalties,
+    // diaspora_remittance_events, trial_covers, repair_providers,
+    // repair_network_audits, association_schemes, association_scheme_members,
+    // partner_concentration_alerts, parametric_trigger_events,
+    // ifrs17_run_snapshots (migration 0128).
+    // NOTE (2026-12-04): first push measured 400 — the W35 draft reused the
+    // names group_schemes/group_scheme_members which W19 (migration 0118)
+    // already owns with a different shape (partner schemes, msisdnHash PII
+    // design). Renamed the W35 tables to association_schemes/
+    // association_scheme_members so 0128 creates 10 genuinely new tables;
+    // the W19 tables are untouched. Honest-count drift, not a weakening.
+    // Honest-count drift, not a weakening; measured via information_schema at runtime.
+    expect(stats.totalTables).toBe(402);
     // F-12 (round 74): totalRows 2450000 and uptime "99.97%" were fixtures —
     // no DB-telemetry store is delivered, so the proc returns honest nulls.
     expect(stats.totalRows).toBeNull();

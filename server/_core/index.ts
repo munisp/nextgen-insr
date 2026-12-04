@@ -1001,6 +1001,64 @@ async function startServer() {
       )
     );
   }); // Every 15 min
+  // 2026-12-04 (W35): trial-cover conversion/expiry sweep (hourly) and
+  // parametric trigger sweep (daily 05:30, after the Open-Meteo observation
+  // settles). Both idempotent (metadata watermark / (trigger,feed_ref)
+  // unique); DB resolved inside the sweeps so boot never blocks.
+  scheduleCron("23 * * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) return;
+      const { sweepTrialCovers } = await import("../lib/trialCover");
+      await sweepTrialCovers(db);
+    })().catch(err =>
+      logger.error(
+        `[Cron] trialCoverSweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Hourly at :23
+  scheduleCron("30 5 * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) return;
+      const { sweepParametricTriggers } = await import("../lib/parametricTriggers");
+      await sweepParametricTriggers(db);
+    })().catch(err =>
+      logger.error(
+        `[Cron] parametricTriggerSweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Daily 05:30
+  // 2026-12-04 (W35-P2 #31/#34): admin anomaly detection (hourly) + API-key
+  // rotation sweep (daily 04:45). Idempotent; DB resolved inside.
+  scheduleCron("41 * * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) return;
+      const { detectAdminAnomalies } = await import("../lib/adminAnomaly");
+      await detectAdminAnomalies(db);
+    })().catch(err =>
+      logger.error(
+        `[Cron] adminAnomalySweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Hourly at :41
+  scheduleCron("45 4 * * *", () => {
+    (async () => {
+      const { getDb } = await import("../db");
+      const db = await getDb();
+      if (!db) return;
+      const { sweepApiKeyRotation } = await import("../lib/apiKeyRotation");
+      await sweepApiKeyRotation(db);
+    })().catch(err =>
+      logger.error(
+        `[Cron] apiKeyRotationSweep rejected: ${err instanceof Error ? err.message : String(err)}`
+      )
+    );
+  }); // Daily 04:45
   // 2026-12-01 (W7-C item 2, lead merge-time registration): event-based KYC
   // revalidation sweep — PII-change regression + 24h sanctions re-screen.
   // Idempotent (kyc_revalidation_tracker watermarks); an outage defers a

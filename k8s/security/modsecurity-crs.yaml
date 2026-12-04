@@ -1,0 +1,23 @@
+# 2026-12-04 (W35-P2 #27): ModSecurity + OWASP CRS as an ingress-nginx
+# DaemonSet annotation set. OWASP Core Rule Set 4.x at paranoia level 1 with
+# insurance-path exclusions tuned to avoid blocking claim photo uploads.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: modsecurity-owasp-crs
+  namespace: ingress-nginx
+  labels: { app.kubernetes.io/part-of: waf }
+data:
+  modsecurity.conf: |
+    SecRuleEngine On
+    SecRequestBodyAccess On
+    SecResponseBodyAccess Off
+    SecAuditEngine RelevantOnly
+    SecAuditLogParts ABIJDEFHZ
+    # Claim photo/document uploads are binary payloads — inspect headers only.
+    SecRule REQUEST_URI "@beginsWith /api/trpc/claimDocuments" \
+      "id:100001,phase:1,pass,nolog,ctl:requestBodyAccess=Off"
+  custom-rules.conf: |
+    # Insurance-specific: block credential-stuffing-shaped bursts on login.
+    SecRule IP:LOGIN_BURST "@gt 20" \
+      "id:100010,phase:1,deny,status:429,log,msg:'Login burst from single IP'"

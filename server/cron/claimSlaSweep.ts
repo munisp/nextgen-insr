@@ -29,6 +29,15 @@ export async function runClaimSlaSweep() {
 
   try {
     const result = await sweepClaimSlaBreaches(db);
+    // 2026-12-04 (W35, Premiere C4): credit accrued SLA penalties — the
+    // ₦5,000/working-day promise is paid automatically, without the customer
+    // asking. Fail-loud per penalty inside the credit engine; the sweep
+    // itself reports aggregate counts.
+    const { creditSlaPenalties } = await import("../lib/claimSlaPenalty");
+    const penalties = await creditSlaPenalties(db).catch((e: Error) => {
+      logger.error({ err: e.message }, "[Cron] SLA penalty credit pass failed");
+      return { attempted: 0, credited: 0, failed: 0 };
+    });
     logger.info(
       {
         checked: result.checked,
@@ -36,10 +45,12 @@ export async function runClaimSlaSweep() {
         firstResponseBreaches: result.firstResponseBreaches,
         settlementBreaches: result.settlementBreaches,
         escalated: result.escalated,
+        penaltyCredited: penalties.credited,
+        penaltyFailed: penalties.failed,
       },
       "[Cron] Claims SLA sweep complete",
     );
-    return result;
+    return { ...result, penalties };
   } catch (err) {
     // Fail-loud at the ops surface: a misconfigured/unreadable targets table
     // must page, not silently skip (the engine itself is fail-closed).

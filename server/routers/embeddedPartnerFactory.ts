@@ -663,6 +663,12 @@ export const embeddedPartnerFactoryRouter = router({
         coverageType: embedProduct?.coverageType ?? "micro",
       });
 
+      // 2026-12-04 (W35, Trust Dividend risk 2): partner concentration cap —
+      // any single partner is capped at 25% of trailing-30d new embedded
+      // business; over-cap binds REFER (fail-closed) with an alert row.
+      const { assertPartnerUnderConcentrationCap } = await import("../lib/partnerConcentration");
+      await assertPartnerUnderConcentrationCap(db, partnerProduct.partnerCode);
+
       const startDate = new Date(input.startDate);
       if (Number.isNaN(startDate.getTime())) {
         throw new TRPCError({ code: "BAD_REQUEST", message: "Invalid startDate" });

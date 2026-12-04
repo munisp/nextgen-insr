@@ -82,6 +82,57 @@ export function normalizeFeatures(raw: ClaimRiskRawFeatures) {
   };
 }
 
+/**
+ * 2026-12-04 (W35, Premiere C3 + U4): deterministic NOTIFICATION-TIME hard
+ * rules layered on the statistical score. U4's contract: deterministic rules
+ * decide, models score. The W35 seeded-fraud harness (recall ≥0.8 @ ≤5% FP)
+ * exposed that the weighted formula alone under-flags three documented
+ * Nigerian fraud shapes — pure-amount inflation on seasoned policies,
+ * young-policy staged losses with moderate amounts, and serial claimants
+ * with ordinary amounts. These rules close exactly those shapes. Every rule
+ * is reproducible from stored inputs (U4 acceptance).
+ *
+ * STRICTLY ADDITIVE: a claim the score already flagged stays flagged; rules
+ * can only ADD flags, never remove one.
+ */
+export const NOTIFICATION_HARD_RULES = [
+  {
+    code: "EXTREME_INFLATION",
+    description: "Claimed amount ≥ 4× annual premium — no honest claim shape sits here.",
+    fires: (f: ClaimRiskRawFeatures) => f.amountToPremiumRatio >= 4,
+  },
+  {
+    code: "YOUNG_POLICY_LOSS",
+    description: "Loss reported within 30 days of policy start with amount ≥ premium.",
+    fires: (f: ClaimRiskRawFeatures) =>
+      f.policyAgeDays !== null && f.policyAgeDays <= 30 && f.amountToPremiumRatio >= 1,
+  },
+  {
+    code: "SERIAL_CLAIMANT",
+    description: "≥6 claims on record with a non-trivial amount ratio.",
+    fires: (f: ClaimRiskRawFeatures) => f.claimantHistoryCount >= 6 && f.amountToPremiumRatio >= 0.8,
+  },
+  {
+    code: "REOFFENDER",
+    description: "Any prior claim by this claimant already flagged isFraudSuspected.",
+    fires: (f: ClaimRiskRawFeatures) => f.priorFraudFlag,
+  },
+] as const;
+
+/**
+ * Notification-time flag decision: statistical score at/above threshold OR
+ * any deterministic hard rule. Returns the firing rule codes for audit (U4:
+ * every flag shows the rule that fired).
+ */
+export function flagAtNotification(
+  raw: ClaimRiskRawFeatures,
+  score: number,
+  threshold: number,
+): { flagged: boolean; rulesFired: string[] } {
+  const rulesFired = NOTIFICATION_HARD_RULES.filter((r) => r.fires(raw)).map((r) => r.code);
+  return { flagged: score >= threshold || rulesFired.length > 0, rulesFired };
+}
+
 /** Pure weighted-formula scorer. Deterministic by construction. */
 export function computeClaimRiskScore(
   raw: ClaimRiskRawFeatures,
