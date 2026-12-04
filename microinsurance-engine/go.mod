@@ -3,7 +3,7 @@ module github.com/insureportal/microinsurance-engine
 go 1.26.0
 
 require (
-	github.com/go-chi/chi/v5 v5.0.12
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-chi/cors v1.2.1
 	github.com/jackc/pgx/v5 v5.9.0
 	github.com/lib/pq v1.12.3
