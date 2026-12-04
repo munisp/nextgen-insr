@@ -3,7 +3,7 @@ module github.com/munisp/insuretech/services/parametric-evaluator
 go 1.25
 
 require (
-	github.com/go-chi/chi/v5 v5.0.12
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/lib/pq v1.10.9
 	github.com/redis/go-redis/v9 v9.4.0
 	github.com/segmentio/kafka-go v0.4.47
