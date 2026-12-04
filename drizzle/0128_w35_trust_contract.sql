@@ -90,7 +90,7 @@ CREATE INDEX IF NOT EXISTS repair_audits_provider_idx ON repair_network_audits (
 
 -- 6+7. Group/association schemes: one invoice, one member register, dues-cycle
 --      collection, one claims contact.
-CREATE TABLE IF NOT EXISTS group_schemes (
+CREATE TABLE IF NOT EXISTS association_schemes (
   id                  serial PRIMARY KEY,
   association_name    varchar(255) NOT NULL,
   association_type    varchar(32) NOT NULL, -- market|transport|cooperative|faith|campus
@@ -107,15 +107,15 @@ CREATE TABLE IF NOT EXISTS group_schemes (
   updated_at          timestamp NOT NULL DEFAULT now()
 );
 
-CREATE TABLE IF NOT EXISTS group_scheme_members (
+CREATE TABLE IF NOT EXISTS association_scheme_members (
   id                  serial PRIMARY KEY,
-  scheme_id           integer NOT NULL REFERENCES group_schemes(id),
+  scheme_id           integer NOT NULL REFERENCES association_schemes(id),
   customer_id         integer NOT NULL,
   member_ref          varchar(64),
   enrolled_at         timestamp NOT NULL DEFAULT now(),
   status              varchar(16) NOT NULL DEFAULT 'active'
 );
-CREATE UNIQUE INDEX IF NOT EXISTS group_scheme_members_uniq ON group_scheme_members (scheme_id, customer_id);
+CREATE UNIQUE INDEX IF NOT EXISTS association_scheme_members_uniq ON association_scheme_members (scheme_id, customer_id);
 
 -- 8. Partner concentration cap alerts (25% of new business per partner).
 CREATE TABLE IF NOT EXISTS partner_concentration_alerts (

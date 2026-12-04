@@ -63,7 +63,7 @@ export async function computeIsspMetrics(db: IsspDb, now: Date = new Date()): Pr
   // MSME cover: active group schemes' member count + business coverageType policies.
   const msmeRow = await db.execute(sql`
     SELECT
-      (SELECT count(*)::int FROM group_scheme_members WHERE status = 'active') AS scheme_members,
+      (SELECT count(*)::int FROM association_scheme_members WHERE status = 'active') AS scheme_members,
       (SELECT count(DISTINCT "customerId")::int FROM policies
         WHERE status IN ('active','bound') AND "coverageType" IN ('business','msme','micro')) AS business_policies
   `).catch(() => ({ rows: [] as Record<string, unknown>[] }));

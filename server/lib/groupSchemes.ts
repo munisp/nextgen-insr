@@ -28,7 +28,7 @@ export interface CreateSchemeInput {
 
 export async function createGroupScheme(db: SchemeDb, input: CreateSchemeInput): Promise<number> {
   const ins = await db.execute(sql`
-    INSERT INTO group_schemes
+    INSERT INTO association_schemes
       (association_name, association_type, state, product_code,
        premium_per_member_kobo, collection_cadence,
        claims_contact_name, claims_contact_phone, status)
@@ -50,7 +50,7 @@ export async function enrollSchemeMember(
   memberRef?: string,
 ): Promise<{ enrolled: boolean }> {
   const ins = await db.execute(sql`
-    INSERT INTO group_scheme_members (scheme_id, customer_id, member_ref, status)
+    INSERT INTO association_scheme_members (scheme_id, customer_id, member_ref, status)
     VALUES (${schemeId}, ${customerId}, ${memberRef ?? null}, 'active')
     ON CONFLICT (scheme_id, customer_id) DO NOTHING
     RETURNING id
@@ -79,12 +79,12 @@ export async function collectSchemeDues(
   now: Date = new Date(),
 ): Promise<DuesCollectionResult> {
   const scheme = await db.execute(sql`
-    SELECT premium_per_member_kobo FROM group_schemes WHERE id = ${schemeId} AND status = 'active' LIMIT 1
+    SELECT premium_per_member_kobo FROM association_schemes WHERE id = ${schemeId} AND status = 'active' LIMIT 1
   `);
   const perMember = BigInt(String((scheme.rows[0] as Record<string, unknown> | undefined)?.premium_per_member_kobo ?? "0"));
   if (perMember <= 0n) throw new Error(`Scheme ${schemeId} not found or inactive`);
   const members = await db.execute(sql`
-    SELECT count(*)::int AS n FROM group_scheme_members WHERE scheme_id = ${schemeId} AND status = 'active'
+    SELECT count(*)::int AS n FROM association_scheme_members WHERE scheme_id = ${schemeId} AND status = 'active'
   `);
   const memberCount = Number((members.rows[0] as Record<string, unknown>).n ?? 0);
   const totalKobo = perMember * BigInt(memberCount);
@@ -92,7 +92,7 @@ export async function collectSchemeDues(
 
   const ref = `DUES-${schemeId}-${period}`;
   const claim = await db.execute(sql`
-    UPDATE group_schemes
+    UPDATE association_schemes
        SET metadata = COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify({ lastDuesPeriod: period })}::jsonb,
            updated_at = ${now}
      WHERE id = ${schemeId}

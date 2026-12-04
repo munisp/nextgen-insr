@@ -1321,8 +1321,8 @@ export const repairNetworkAudits = pgTable(
 export type RepairNetworkAudit = typeof repairNetworkAudits.$inferSelect;
 export type InsertRepairNetworkAudit = typeof repairNetworkAudits.$inferInsert;
 
-export const groupSchemes = pgTable(
-  "group_schemes",
+export const associationSchemes = pgTable(
+  "association_schemes",
   {
     id: serial("id").primaryKey(),
     associationName: varchar("association_name", { length: 255 }).notNull(),
@@ -1340,11 +1340,11 @@ export const groupSchemes = pgTable(
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   }
 );
-export type GroupScheme = typeof groupSchemes.$inferSelect;
-export type InsertGroupScheme = typeof groupSchemes.$inferInsert;
+export type AssociationScheme = typeof associationSchemes.$inferSelect;
+export type InsertAssociationScheme = typeof associationSchemes.$inferInsert;
 
-export const groupSchemeMembers = pgTable(
-  "group_scheme_members",
+export const associationSchemeMembers = pgTable(
+  "association_scheme_members",
   {
     id: serial("id").primaryKey(),
     schemeId: integer("scheme_id").notNull(),
@@ -1354,11 +1354,11 @@ export const groupSchemeMembers = pgTable(
     status: varchar("status", { length: 16 }).notNull().default("active"),
   },
   (t) => ({
-    memberUniq: uniqueIndex("group_scheme_members_uniq").on(t.schemeId, t.customerId),
+    memberUniq: uniqueIndex("association_scheme_members_uniq").on(t.schemeId, t.customerId),
   })
 );
-export type GroupSchemeMember = typeof groupSchemeMembers.$inferSelect;
-export type InsertGroupSchemeMember = typeof groupSchemeMembers.$inferInsert;
+export type AssociationSchemeMember = typeof associationSchemeMembers.$inferSelect;
+export type InsertAssociationSchemeMember = typeof associationSchemeMembers.$inferInsert;
 
 export const partnerConcentrationAlerts = pgTable(
   "partner_concentration_alerts",
