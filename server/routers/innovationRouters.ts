@@ -26,7 +26,7 @@ import { TRPCError } from "@trpc/server";
 import { eq, desc, and, or, gte, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { customers, policies, claims, agents, auditLog, claimDocumentFraudVerdicts } from "../../drizzle/schema";
+import { customers, policies, claims, agents, auditLog, claimDocumentFraudVerdicts, insuranceProducts } from "../../drizzle/schema";
 import {
   telematicsEvents, wearableReadings, p2pPools, p2pPoolMembers, p2pPoolClaims,
   parametricTriggers, parametricPayouts, nhiaEnrollments, nhiaClaims,
@@ -2913,13 +2913,14 @@ export const usageCoverRouter = router({
    * expires at the trip end + a 2h grace. Fail-closed: no DB → error, never
    * a phantom "active" cover.
    *
-   * PREMIUM DISCLOSURE (strengthened 2026-09-26, verify-a finding #11b):
-   * premiumAmount is RECORDED, NEVER COLLECTED at this write path. No funds
-   * move here — no TigerBeetle transfer, no payment-provider call; the amount
-   * is a caller-declared estimate persisted for later collection via the
-   * standard premium-collection rails (collectPremium / mobile-money). It is
-   * validated for shape only (non-negative, bounded) and MUST NOT be treated
-   * as received funds by any downstream consumer.
+   * PREMIUM DISCLOSURE (strengthened 2026-09-26, verify-a finding #11b;
+   * UPDATED 2026-12-04 W37): the premium is now COMPUTED SERVER-SIDE from
+   * the product's real annual rating table (per-day = annual/365, trips
+   * priced as whole days; server/lib/usageCoverPricing.ts). premiumAmount
+   * in the request is a confirmation value only and must match the rated
+   * amount within ₦0.01 or the activation is rejected. Funds still do NOT
+   * move here — collection happens via the standard premium-collection
+   * rails (collectPremium / mobile-money).
    *
    * DOUBLE-COVER GUARD (2026-09-26, verify-a finding #11a): a new activation
    * whose window [now, expiresAt] overlaps an existing active/pending
@@ -2948,7 +2949,8 @@ export const usageCoverRouter = router({
       // activate cover on a policy they OWN (staff admin/supervisor may act
       // for any policy). Fail-closed and non-enumerating: unknown or
       // foreign-owned policy → NOT_FOUND so existence is never leaked.
-      const [policy] = await db.select({ id: policies.id, customerId: policies.customerId })
+      // W37: also fetch productId + sumInsured for server-side pricing below.
+      const [policy] = await db.select({ id: policies.id, customerId: policies.customerId, productId: policies.productId, sumInsured: policies.sumInsured, coverageType: policies.coverageType })
         .from(policies).where(eq(policies.id, input.policyId)).limit(1);
       const isStaff = ctx.user.role === "admin" || ctx.user.role === "supervisor";
       if (!policy || (policy.customerId !== ctx.user.id && !isStaff)) {
@@ -2972,6 +2974,7 @@ export const usageCoverRouter = router({
 
       let expiresAt: Date;
       let tripId: number | null = null;
+      let tripWindow: { startedAt: Date; endedAt: Date } | null = null;
       if (input.coverType === "day") {
         if (!input.days) {
           throw new TRPCError({ code: "BAD_REQUEST", message: "days is required for per-day cover" });
@@ -2988,8 +2991,38 @@ export const usageCoverRouter = router({
           throw new TRPCError({ code: "BAD_REQUEST", message: "Trip does not belong to this policy" });
         }
         tripId = trip.id;
+        tripWindow = { startedAt: new Date(trip.startedAt), endedAt: new Date(trip.endedAt) };
         expiresAt = new Date(new Date(trip.endedAt).getTime() + 2 * 3600 * 1000);
       }
+
+      // ── W37 (2026-12-04): sachet premium is PRICED SERVER-SIDE ──────────
+      // The premium comes from the product's real annual rating table via
+      // resolvePremium (per-day = annual/365; a trip prices as ceil(days)).
+      // premiumAmount in the request is now a CONFIRMATION value: when
+      // supplied it must match the computed amount within one kobo, else the
+      // activation is rejected — the client shows a price it cannot invent.
+      const [product] = await db.select({ productCode: insuranceProducts.productCode })
+        .from(insuranceProducts).where(eq(insuranceProducts.id, policy.productId)).limit(1);
+      if (!product) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Policy product missing" });
+      }
+      const { resolveRating } = await import("../lib/ratingEngine");
+      const { priceDayCover, priceTripCover, premiumMatchesCaller } = await import("../lib/usageCoverPricing");
+      const annualRating = await resolveRating(db, {
+        productCode: product.productCode,
+        coverageClass: policy.coverageType ?? "motor",
+        sumInsured: Number(policy.sumInsured),
+      });
+      const priced = input.coverType === "day"
+        ? priceDayCover(annualRating, input.days!)
+        : priceTripCover(annualRating, tripWindow!.startedAt, tripWindow!.endedAt);
+      if (!premiumMatchesCaller(priced.premiumKobo, input.premiumAmount)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Quoted premium does not match the rated premium (₦${(priced.premiumKobo / 100).toFixed(2)}) — re-quote and retry`,
+        });
+      }
+      const pricedPremiumNgn = (priced.premiumKobo / 100).toFixed(2);
 
       // Double-cover guard (see docstring): reject when an existing active or
       // pending activation for this policy overlaps the new window
@@ -3039,7 +3072,8 @@ export const usageCoverRouter = router({
           clientActivationId: input.clientActivationId,
           tripId,
           days: input.coverType === "day" ? input.days! : null,
-          premiumAmount: input.premiumAmount?.toString() ?? null,
+          // W37: server-computed sachet premium (never caller-invented).
+          premiumAmount: pricedPremiumNgn,
           status: "active",
           expiresAt,
         }).returning();
@@ -3084,6 +3118,9 @@ export const usageCoverRouter = router({
       return {
         success: true as const, idempotent: false as const,
         activationId: inserted.id, status: "active", expiresAt,
+        // W37: the server-computed sachet premium + provenance.
+        premiumNGN: pricedPremiumNgn,
+        ratingTableVersion: priced.ratingTableVersion,
       };
     }),
 

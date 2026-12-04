@@ -28,6 +28,7 @@ import { z } from "zod";
 
 import { insuranceWorkflowsRouter } from "./insuranceWorkflows";
 import { memberPaymentsRouter } from "./memberPayments";
+import { usageCoverRouter } from "./innovationRouters";
 import { claims, customers, kycSessions, policies, premiums, users } from "../../drizzle/schema";
 import type { TrpcContext } from "../_core/context";
 import { publicProcedure, router } from "../_core/trpc";
@@ -327,6 +328,47 @@ export const ussdChannelRouter = router({
         claimNumber: result.claimNumber ?? null,
         status: "submitted",
         idempotent: false,
+      };
+    }),
+
+  /**
+   * W37 (2026-12-04): pay-per-day sachet cover activation over USSD.
+   * Delegates to usageCover.activateCover (W37: server-side sachet pricing
+   * from the real rating table, ownership + double-cover guard enforced
+   * there). idempotencyKey = USSD session id, so telco retries return the
+   * SAME activation and never double-activate.
+   */
+  activateUsageCover: ussdServiceProcedure
+    .input(
+      z.object({
+        phoneNumber: z.string().min(7).max(20),
+        policyNumber: z.string().min(3).max(64),
+        days: z.number().int().min(1).max(30),
+        idempotencyKey: z.string().min(8).max(128),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      }
+      const member = await resolveMemberByPhone(d, input.phoneNumber);
+      const policy = await resolveOwnedPolicy(d, member, input.policyNumber);
+      const caller = usageCoverRouter.createCaller(asMemberCtx(ctx, member));
+      const result = await caller.activateCover({
+        policyId: policy.id,
+        coverType: "day",
+        clientActivationId: input.idempotencyKey,
+        days: input.days,
+      });
+      return {
+        activationId: result.activationId,
+        status: result.status,
+        expiresAt: result.expiresAt,
+        idempotent: result.idempotent === true,
+        // Present on fresh activations (priced server-side in W37); absent
+        // on idempotent replays — the caller shows it only when present.
+        premiumNGN: "premiumNGN" in result ? result.premiumNGN : null,
       };
     }),
 });
