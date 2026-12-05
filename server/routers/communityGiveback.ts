@@ -16,10 +16,8 @@ import { TRPCError } from "@trpc/server";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { claimReserves } from "../../drizzle/schema";
+import { auditLog, claimReserves, systemConfig } from "../../drizzle/schema";
 import { claimsPayments, premiums } from "../../drizzle/schema.additions";
-import { systemConfig } from "../../drizzle/schema";
-import { auditLog } from "../../drizzle/schema";
 import { adminProcedure, router } from "../_core/trpc";
 import { getDb } from "../db";
 import { computeGiveback, GIVEBACK_MAX_EXPENSE_RATIO_BPS } from "../lib/communityGiveback";
