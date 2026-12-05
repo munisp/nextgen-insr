@@ -3,11 +3,76 @@ import { eq, desc, and, sql, count } from "drizzle-orm";
 import { z } from "zod";
 
 import { chatSessions, chatMessages, auditLog } from "../../drizzle/schema";
+import { supportIntakeEvents } from "../../drizzle/schema.w10a";
 import { router, protectedProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 
 
 export const helpDeskRouter = router({
+  /**
+   * W46 (2026-12-05): unified case timeline — one ticket's full story
+   * across every channel. Combines the chat message thread with the
+   * omnichannel intake events (support_intake_events) that opened or
+   * threaded the case, ordered by time. A WhatsApp message, an SMS and a
+   * voice transcript on the same phone appear in ONE timeline — the case
+   * management view the support desk works from. Read-only; returns null
+   * for a nonexistent ticket (same contract as getTicket).
+   */
+  caseTimeline: protectedProcedure
+    .input(z.object({ id: z.number() }))
+    .query(async ({ input }) => {
+      const db = (await getDb())!;
+      const [ticket] = await db
+        .select()
+        .from(chatSessions)
+        .where(eq(chatSessions.id, input.id))
+        .limit(1);
+      if (!ticket) return null;
+      const messages = await db
+        .select({
+          id: chatMessages.id,
+          senderType: chatMessages.senderType,
+          senderName: chatMessages.senderName,
+          content: chatMessages.content,
+          createdAt: chatMessages.createdAt,
+        })
+        .from(chatMessages)
+        .where(eq(chatMessages.sessionId, input.id))
+        .orderBy(chatMessages.createdAt)
+        .limit(200);
+      const intake = await db
+        .select({
+          id: supportIntakeEvents.id,
+          channel: supportIntakeEvents.channel,
+          phone: supportIntakeEvents.phone,
+          senderName: supportIntakeEvents.senderName,
+          status: supportIntakeEvents.status,
+          createdAt: supportIntakeEvents.createdAt,
+        })
+        .from(supportIntakeEvents)
+        .where(eq(supportIntakeEvents.sessionId, input.id))
+        .orderBy(supportIntakeEvents.createdAt)
+        .limit(200);
+      const timeline = [
+        ...messages.map((m) => ({
+          kind: "message" as const,
+          at: m.createdAt,
+          senderType: m.senderType,
+          senderName: m.senderName,
+          content: m.content,
+        })),
+        ...intake.map((e) => ({
+          kind: "intake" as const,
+          at: e.createdAt,
+          channel: e.channel,
+          phone: e.phone,
+          senderName: e.senderName,
+          status: e.status,
+        })),
+      ].sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+      return { ticket, timeline, intakeCount: intake.length, messageCount: messages.length };
+    }),
+
   listTickets: protectedProcedure
     .input(
       z

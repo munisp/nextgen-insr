@@ -214,3 +214,27 @@ export const providerBillingAlerts = pgTable(
 );
 export type ProviderBillingAlertRow = typeof providerBillingAlerts.$inferSelect;
 export type InsertProviderBillingAlertRow = typeof providerBillingAlerts.$inferInsert;
+
+// ─── W46 (2026-12-05): support intake events — omnichannel dedupe ledger ───
+export const supportIntakeEvents = pgTable(
+  "support_intake_events",
+  {
+    id: serial("id").primaryKey(),
+    channel: varchar("channel", { length: 16 }).notNull(), // whatsapp | sms | voice | ussd | web
+    externalRef: varchar("external_ref", { length: 128 }).notNull(),
+    dedupeRef: varchar("dedupe_ref", { length: 160 }).notNull(),
+    phone: varchar("phone", { length: 32 }).notNull(),
+    senderName: varchar("sender_name", { length: 128 }),
+    content: text("content").notNull(),
+    sessionId: integer("session_id").notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("received"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => ({
+    sessionIdx: index("sie_session_idx").on(t.sessionId),
+    phoneIdx: index("sie_phone_idx").on(t.phone, t.createdAt),
+    channelIdx: index("sie_channel_idx").on(t.channel, t.createdAt),
+  })
+);
+export type SupportIntakeEventRow = typeof supportIntakeEvents.$inferSelect;
+export type InsertSupportIntakeEventRow = typeof supportIntakeEvents.$inferInsert;
