@@ -277,9 +277,15 @@ export const customer360Router = router({
       const ticketCount = await cnt(
         db.select({ value: count() }).from(chatSessions).where(eq(chatSessions.agentId, input.customerId)) as never
       );
-      const disputeCount = await cnt(
-        db.select({ value: count() }).from(disputes).where(eq(disputes.customerId, input.customerId)) as never
-      );
+      // Engagement: tickets + disputes. disputes keys the raiser as
+      // agentId (user-space id), so we scope by the users-side identity
+      // when it exists; null identity → 0 disputes rather than a wrong join.
+      const disputeCount =
+        userId == null
+          ? 0
+          : await cnt(
+              db.select({ value: count() }).from(disputes).where(eq(disputes.agentId, userId)) as never
+            );
 
       // Beneficiaries across the customer's policies.
       const beneficiaryCount = policyIds.length > 0
