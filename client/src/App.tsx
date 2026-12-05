@@ -519,6 +519,9 @@ const Partner360DeepProfilePage = lazy(
   () => import("./pages/Partner360DeepProfilePage")
 );
 const CaseTimelinePage = lazy(() => import("./pages/CaseTimelinePage"));
+const MediaEvidenceAdminPage = lazy(
+  () => import("./pages/MediaEvidenceAdminPage")
+);
 const RealtimeNotificationsPage = lazy(
   () => import("./pages/RealtimeNotificationsPage")
 );
@@ -1798,6 +1801,10 @@ function AuthenticatedApp() {
           component={Partner360DeepProfilePage}
         />
         <Route path="/support/case-timeline" component={CaseTimelinePage} />
+        <Route
+          path="/admin/media-evidence"
+          component={MediaEvidenceAdminPage}
+        />
         {/* Sprint 34: Final Comprehensive Production */}
         <Route
           path="/realtime-notifications"
