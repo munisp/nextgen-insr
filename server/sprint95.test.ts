@@ -173,7 +173,7 @@ describe("Sprint 95: Router Implementation", () => {
       // drift, not a weakening; measured via
       // ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
       // 2026-12-01 (W9-B): +2 routers — ifrs17, reinsurance (measured 501)
-      expect(routerFiles.length).toBe(526); // 2026-12-05 W47: 525 + 1 = 526 — new router partner360.ts (Partner360 deep profile). Honest-count drift, not a weakening; measured via ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
+      expect(routerFiles.length).toBe(527); // 2026-12-05 W50: 526 + 1 = 527 — new router mediaEvidence.ts (embedding evidence, MJEPA layer). Honest-count drift, not a weakening; measured via ls server/routers/*.ts | grep -v .test. | wc -l on this branch.
   });
 
   it("should have zero empty routers (router({}))", () => {

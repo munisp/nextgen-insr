@@ -106,11 +106,17 @@ describe("Sprint 63: Live Chat Support Widget & Admin Inbox", () => {
         ),
         "utf-8"
       );
-      expect(content).toContain("ADMIN_CANNED");
-      expect(content).toContain("Greeting");
-      expect(content).toContain("Investigating");
-      expect(content).toContain("Escalating");
-      expect(content).toContain("Resolved");
+      // 2026-12-05 (W49): honest-contract rewrite. The page previously pinned
+      // HARDCODED canned replies (fabricated "Greeting"/"Investigating" text —
+      // mockware). W49 moved the library to the DB-backed procs; this test now
+      // pins the strictly-stronger contract: canned replies come ONLY from
+      // chat.adminCannedResponses / chat.adminCreateCannedResponse, and no
+      // hardcoded fabricated reply text remains in the page.
+      expect(content).toContain("adminCannedResponses");
+      expect(content).toContain("adminCreateCannedResponse");
+      expect(content).not.toContain("Greeting");
+      expect(content).not.toContain("Investigating");
+      expect(content).not.toContain("ADMIN_CANNED");
     });
 
     it("should have session status filters", async () => {
@@ -140,7 +146,12 @@ describe("Sprint 63: Live Chat Support Widget & Admin Inbox", () => {
       );
       expect(content).toContain("showAssignDialog");
       expect(content).toContain("showEscalateDialog");
-      expect(content).toContain("SUPPORT_AGENTS");
+      // 2026-12-05 (W49): honest-contract rewrite — the fabricated hardcoded
+      // staff roster (SUPPORT_AGENTS with invented names) was removed; the
+      // assign dialog is now a free-text staff name input. Strictly stronger:
+      // pins the input placeholder and the ABSENCE of the fabricated roster.
+      expect(content).toContain("Enter staff name");
+      expect(content).not.toContain("SUPPORT_AGENTS");
       expect(content).toContain("escalateReason");
     });
   });

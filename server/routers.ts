@@ -601,6 +601,7 @@ import { supportIntakeRouter } from "./routers/supportIntake";
 import { partnerNetworkRouter } from "./routers/partnerNetwork";
 import { partnerApiRouter } from "./routers/partnerApi";
 import { medicalExamsRouter } from "./routers/medicalExams";
+import { mediaEvidenceRouter } from "./routers/mediaEvidence";
 // 2026-12-02 (W10-C lead merge): digital-first self-service + expert routing
 import { expertRoutingRouter } from "./routers/expertRouting";
 // 2026-12-02 (W10-A lead merge): product rollout governance + cyber risk
@@ -1417,6 +1418,8 @@ export const appRouter = router({
   partnerNetwork: partnerNetworkRouter,
   partnerApi: partnerApiRouter,
   medicalExams: medicalExamsRouter,
+  // 2026-12-05 (W50): embedding evidence — duplicate/consistency scoring.
+  mediaEvidence: mediaEvidenceRouter,
   // 2026-12-02 (W10-C lead merge): expert task routing, triage, capacity.
   expertRouting: expertRoutingRouter,
   // 2026-12-02 (W10-A lead merge): rollout state machine + NIIRA filing gate,

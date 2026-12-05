@@ -238,3 +238,40 @@ export const supportIntakeEvents = pgTable(
 );
 export type SupportIntakeEventRow = typeof supportIntakeEvents.$inferSelect;
 export type InsertSupportIntakeEventRow = typeof supportIntakeEvents.$inferInsert;
+
+// ─── W49 (2026-12-05): chat canned responses — staff reply library ───────────
+export const chatCannedResponses = pgTable(
+  "chat_canned_responses",
+  {
+    id: serial("id").primaryKey(),
+    title: varchar("title", { length: 128 }).notNull(),
+    content: text("content").notNull(),
+    createdBy: varchar("created_by", { length: 64 }),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    titleIdx: index("ccr_title_idx").on(t.title),
+  })
+);
+export type ChatCannedResponseRow = typeof chatCannedResponses.$inferSelect;
+export type InsertChatCannedResponseRow = typeof chatCannedResponses.$inferInsert;
+
+// ─── W50 (2026-12-05): media evidence embeddings — stored embeddings ─────────
+export const mediaEvidenceEmbeddings = pgTable(
+  "media_evidence_embeddings",
+  {
+    id: serial("id").primaryKey(),
+    claimId: integer("claim_id").notNull(),
+    kind: varchar("kind", { length: 8 }).notNull(), // audio | video
+    embedding: jsonb("embedding").notNull(),
+    dim: integer("dim").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (t) => ({
+    claimIdx: index("mee_claim_idx").on(t.claimId, t.kind),
+    createdIdx: index("mee_created_idx").on(t.createdAt),
+  })
+);
+export type MediaEvidenceEmbeddingRow = typeof mediaEvidenceEmbeddings.$inferSelect;
+export type InsertMediaEvidenceEmbeddingRow = typeof mediaEvidenceEmbeddings.$inferInsert;

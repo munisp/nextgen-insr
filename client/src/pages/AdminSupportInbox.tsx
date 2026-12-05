@@ -24,7 +24,6 @@ import { toast } from "sonner";
 import {
   MessageCircle,
   Send,
-  Users,
   AlertTriangle,
   CheckCircle,
   Clock,
@@ -66,46 +65,22 @@ interface ChatMessage {
 }
 
 // ─── Canned Admin Responses ─────────────────────────────────────────────────
-const ADMIN_CANNED = [
-  {
-    label: "Greeting",
-    text: "Hello! Thank you for contacting InsurePortal support. I'm reviewing your issue now.",
-  },
-  {
-    label: "Investigating",
-    text: "I'm looking into this for you. Please give me a moment to check the details.",
-  },
-  {
-    label: "Escalating",
-    text: "I'm escalating this to our senior support team for faster resolution. You'll hear back shortly.",
-  },
-  {
-    label: "Float Top-up",
-    text: "Your float top-up request has been processed. Please check your balance in 2-5 minutes.",
-  },
-  {
-    label: "Transaction Fix",
-    text: "I've identified the issue with your transaction. A reversal has been initiated and should reflect within 24 hours.",
-  },
-  {
-    label: "KYC Update",
-    text: "Your KYC documents have been received and are under review. Expected processing time is 24-48 hours.",
-  },
-  {
-    label: "Resolved",
-    text: "Your issue has been resolved. Is there anything else I can help you with?",
-  },
-];
+// 2026-12-05 (W49): hardcoded canned replies REMOVED (mockware). The composer
+// renders the DB-backed library via chat.adminCannedResponses; an empty
+// library renders an honest "no canned replies saved" state.
 
-const SUPPORT_AGENTS = [
-  "Amaka Okonkwo",
-  "Chidi Nwosu",
-  "Fatima Bello",
-  "Emeka Eze",
-  "Ngozi Adeyemi",
-  "Ibrahim Musa",
-  "Blessing Okoro",
-];
+// 2026-12-05 (W49): hardcoded staff roster REMOVED (mockware) — assignment
+// is now a free-text staff name, not fabricated names.
+// W49: channel values mirror server INTAKE_CHANNELS (omnichannelIntake.ts).
+const CHANNEL_FILTERS = [
+  "whatsapp",
+  "sms",
+  "voice",
+  "email",
+  "chatwoot",
+  "ussd",
+  "web",
+] as const;
 
 const STATUS_CONFIG: Record<
   string,
@@ -223,6 +198,44 @@ export default function AdminSupportInbox() {
     onError: () => toast.error("Failed to delete session"),
   });
 
+  // ── W49 (2026-12-05): SLA config/breaches + DB canned replies ──────────
+  // @ts-ignore W49 — new procs may not be in generated client types yet
+  const slaConfigQuery = trpc.chat.adminSlaConfig.useQuery(undefined, {
+    retry: false,
+  });
+  // @ts-ignore W49
+  const slaBreachesQuery = trpc.chat.adminSlaBreaches.useQuery(undefined, {
+    refetchInterval: 30000,
+    retry: false,
+  });
+  // @ts-ignore W49
+  const cannedQuery = trpc.chat.adminCannedResponses.useQuery(undefined, {
+    retry: false,
+  });
+  // @ts-ignore W49
+  const cannedCreateMutation = trpc.chat.adminCreateCannedResponse.useMutation({
+    onSuccess: () => {
+      setCannedTitle("");
+      setCannedText("");
+      cannedQuery.refetch();
+      toast.success("Canned reply saved");
+    },
+    onError: (e: any) =>
+      toast.error(e?.message ?? "Failed to save canned reply"),
+  });
+  // @ts-ignore W49
+  const chatwootMutation = trpc.chat.chatwootSend.useMutation({
+    onSuccess: () => toast.success("Message sent to Chatwoot"),
+    onError: (e: any) =>
+      toast.error(e?.message ?? "Chatwoot send failed"),
+  });
+
+  // W49: channel filter + canned-create + chatwoot send-back state
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+  const [cannedTitle, setCannedTitle] = useState("");
+  const [cannedText, setCannedText] = useState("");
+  const [chatwootConvId, setChatwootConvId] = useState("");
+
   // ── Auto-scroll ─────────────────────────────────────────────────────────
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -247,6 +260,8 @@ export default function AdminSupportInbox() {
   // ── Filter sessions ─────────────────────────────────────────────────────
   const filteredSessions = (sessionsQuery.data?.sessions ?? []).filter(
     (s: ChatSession) => {
+      // W49: channel filter — category stores the intake channel.
+      if (channelFilter != null && s.category !== channelFilter) return false;
       if (!searchQuery) return true;
       const q = searchQuery.toLowerCase();
       return (
@@ -372,6 +387,34 @@ export default function AdminSupportInbox() {
                   </button>
                 ))}
               </div>
+              {/* W49: channel filter chips (category stores intake channel) */}
+              <div className="flex gap-1 flex-wrap">
+                <button
+                  onClick={() => setChannelFilter(null)}
+                  className={cn(
+                    "px-2.5 py-1 rounded-md text-xs font-medium transition-colors capitalize",
+                    channelFilter === null
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-muted text-muted-foreground hover:bg-accent"
+                  )}
+                >
+                  all channels
+                </button>
+                {CHANNEL_FILTERS.map(ch => (
+                  <button
+                    key={ch}
+                    onClick={() => setChannelFilter(ch)}
+                    className={cn(
+                      "px-2.5 py-1 rounded-md text-xs font-medium transition-colors capitalize",
+                      channelFilter === ch
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground hover:bg-accent"
+                    )}
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Session List */}
@@ -422,6 +465,30 @@ export default function AdminSupportInbox() {
                                 <StatusIcon className="h-2.5 w-2.5 mr-1" />
                                 {statusCfg.label}
                               </Badge>
+                              {/* W49: channel badge (category = intake channel) */}
+                              {session.category &&
+                                (CHANNEL_FILTERS as readonly string[]).includes(
+                                  session.category
+                                ) && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] px-1.5 py-0 border text-cyan-400 bg-cyan-400/10 border-cyan-400/20"
+                                  >
+                                    {session.category}
+                                  </Badge>
+                                )}
+                              {/* W49: SLA breach badge (unanswered beyond SLA) */}
+                              {/* @ts-ignore W49 */}
+                              {(slaBreachesQuery.data?.breachedSessionIds ?? []).includes(
+                                session.id
+                              ) && (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[10px] px-1.5 py-0 border text-red-400 bg-red-400/10 border-red-400/20"
+                                >
+                                  SLA
+                                </Badge>
+                              )}
                               {session.supportAgentName && (
                                 <span className="truncate">
                                   {session.supportAgentName}
@@ -589,18 +656,60 @@ export default function AdminSupportInbox() {
                   </div>
                 </ScrollArea>
 
-                {/* Canned Responses */}
+                {/* W49: Canned Responses — DB-backed library (real staff content) */}
                 {selectedSession.status !== "resolved" && (
-                  <div className="border-t border-border px-4 py-2 flex gap-1.5 overflow-x-auto">
-                    {ADMIN_CANNED.map((canned: any) => (
-                      <button
-                        key={canned.label}
-                        onClick={() => setReplyText(canned.text)}
-                        className="text-[10px] bg-muted hover:bg-accent px-2 py-1 rounded-full whitespace-nowrap transition-colors text-muted-foreground"
+                  <div className="border-t border-border px-4 py-2 space-y-2">
+                    {/* @ts-ignore W49 */}
+                    {(cannedQuery.data ?? []).length > 0 ? (
+                      <div className="flex gap-1.5 overflow-x-auto">
+                        {/* @ts-ignore W49 */}
+                        {(cannedQuery.data ?? []).map((canned: any) => (
+                          <button
+                            key={canned.id}
+                            onClick={() => setReplyText(canned.content)}
+                            className="text-[10px] bg-muted hover:bg-accent px-2 py-1 rounded-full whitespace-nowrap transition-colors text-muted-foreground"
+                          >
+                            {canned.title}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-muted-foreground">
+                        No canned replies saved yet — add one below.
+                      </p>
+                    )}
+                    <div className="flex gap-1.5 items-center">
+                      <Input
+                        placeholder="Canned title"
+                        value={cannedTitle}
+                        onChange={(e: any) => setCannedTitle(e.target.value)}
+                        className="h-7 text-xs w-32"
+                      />
+                      <Input
+                        placeholder="Canned reply text"
+                        value={cannedText}
+                        onChange={(e: any) => setCannedText(e.target.value)}
+                        className="h-7 text-xs flex-1"
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        disabled={
+                          !cannedTitle.trim() ||
+                          !cannedText.trim() ||
+                          cannedCreateMutation.isPending
+                        }
+                        onClick={() =>
+                          cannedCreateMutation.mutate({
+                            title: cannedTitle.trim(),
+                            content: cannedText.trim(),
+                          })
+                        }
                       >
-                        {canned.label}
-                      </button>
-                    ))}
+                        Save
+                      </Button>
+                    </div>
                   </div>
                 )}
 
@@ -630,6 +739,39 @@ export default function AdminSupportInbox() {
                         )}
                       </Button>
                     </div>
+                    {/* W49: Chatwoot send-back (inbound-only W46 gap). The
+                        conversation id is entered manually — the intake event
+                        stores the message ref, not the conversation id, so
+                        nothing is fabricated. */}
+                    {selectedSession.category === "chatwoot" && (
+                      <div className="flex gap-2 items-center mt-2">
+                        <Input
+                          placeholder="Chatwoot conversation ID"
+                          value={chatwootConvId}
+                          onChange={(e: any) => setChatwootConvId(e.target.value)}
+                          className="h-8 text-xs w-48"
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs"
+                          disabled={
+                            !chatwootConvId.trim() ||
+                            !replyText.trim() ||
+                            chatwootMutation.isPending
+                          }
+                          onClick={() =>
+                            chatwootMutation.mutate({
+                              conversationId: Number(chatwootConvId),
+                              content: replyText.trim(),
+                              sessionId: selectedSession.id,
+                            })
+                          }
+                        >
+                          Send to Chatwoot
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>
@@ -650,22 +792,14 @@ export default function AdminSupportInbox() {
               <h3 className="text-sm font-semibold mb-4">
                 Assign Support Agent
               </h3>
-              <div className="space-y-2 mb-4">
-                {SUPPORT_AGENTS.map((agent: any) => (
-                  <button
-                    key={agent}
-                    onClick={() => setAssignAgent(agent)}
-                    className={cn(
-                      "w-full text-left px-3 py-2 rounded-lg text-sm transition-colors",
-                      assignAgent === agent
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-muted hover:bg-accent text-foreground"
-                    )}
-                  >
-                    <Users className="h-3.5 w-3.5 inline mr-2" />
-                    {agent}
-                  </button>
-                ))}
+              {/* W49: free-text staff name — no fabricated roster. */}
+              <div className="mb-4">
+                <Input
+                  placeholder="Enter staff name"
+                  value={assignAgent}
+                  onChange={(e: any) => setAssignAgent(e.target.value)}
+                  className="text-sm"
+                />
               </div>
               <div className="flex gap-2 justify-end">
                 <Button

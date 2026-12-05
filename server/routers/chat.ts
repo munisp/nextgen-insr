@@ -2,7 +2,14 @@ import { TRPCError } from "@trpc/server";
 import { eq, desc, and, sql, count } from "drizzle-orm";
 import { z } from "zod";
 
-import { chatSessions, chatMessages, auditLog } from "../../drizzle/schema";
+import { chatSessions, chatMessages, auditLog, systemConfig } from "../../drizzle/schema";
+import { chatCannedResponses } from "../../drizzle/schema.w10a";
+import {
+  loadChatwootConfig,
+  postChatwootMessage,
+  ChatwootNotConfiguredError,
+  ChatwootSendError,
+} from "../lib/chatwootOutbound";
 import { router, protectedProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 import { getIO } from "../socketSingleton";
@@ -272,5 +279,144 @@ export const chatRouter = router({
         .set({ status: "resolved" })
         .where(eq(chatSessions.id, input.sessionId));
       return { success: true };
+    }),
+
+  // ── W49 (2026-12-05): Chatwoot-parity inbox gaps ────────────────────────
+
+  /**
+   * SLA config: first-response SLA in minutes from system_config key
+   * chat.firstResponseSlaMinutes. Default 60 when the key is absent;
+   * malformed value fails LOUD (never silently assume).
+   */
+  adminSlaConfig: protectedProcedure.query(async () => {
+    const db = (await getDb())!;
+    const [row] = await db
+      .select({ value: systemConfig.value })
+      .from(systemConfig)
+      .where(eq(systemConfig.key, "chat.firstResponseSlaMinutes"))
+      .limit(1);
+    if (!row) return { slaMinutes: 60, source: "default" as const };
+    const n = Number(row.value);
+    if (!Number.isFinite(n) || n <= 0 || n > 43200) {
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message: `chat.firstResponseSlaMinutes malformed: ${row.value}`,
+      });
+    }
+    return { slaMinutes: n, source: "config" as const };
+  }),
+
+  /**
+   * SLA breaches: OPEN sessions older than the SLA with NO staff reply
+   * (no chat_messages row with senderType='support') — the "unanswered
+   * beyond SLA" definition. Honest: assigned-but-unanswered counts too.
+   */
+  adminSlaBreaches: protectedProcedure.query(async () => {
+    const db = (await getDb())!;
+    const [row] = await db
+      .select({ value: systemConfig.value })
+      .from(systemConfig)
+      .where(eq(systemConfig.key, "chat.firstResponseSlaMinutes"))
+      .limit(1);
+    let slaMinutes = 60;
+    if (row) {
+      const n = Number(row.value);
+      if (!Number.isFinite(n) || n <= 0 || n > 43200) {
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: `chat.firstResponseSlaMinutes malformed: ${row.value}`,
+        });
+      }
+      slaMinutes = n;
+    }
+    const cutoff = new Date(Date.now() - slaMinutes * 60 * 1000);
+    const openOld = await db
+      .select({ id: chatSessions.id })
+      .from(chatSessions)
+      .where(and(eq(chatSessions.status, "open"), sql`${chatSessions.createdAt} < ${cutoff}`))
+      .limit(500);
+    const breached: number[] = [];
+    for (const s of openOld) {
+      const [reply] = await db
+        .select({ id: chatMessages.id })
+        .from(chatMessages)
+        .where(and(eq(chatMessages.sessionId, s.id), eq(chatMessages.senderType, "support")))
+        .limit(1);
+      if (!reply) breached.push(s.id);
+    }
+    return { slaMinutes, breachedSessionIds: breached, count: breached.length };
+  }),
+
+  /** Canned response library (real staff content — seeded empty). */
+  adminCannedResponses: protectedProcedure.query(async () => {
+    const db = (await getDb())!;
+    const rows = await db
+      .select()
+      .from(chatCannedResponses)
+      .orderBy(desc(chatCannedResponses.id))
+      .limit(200);
+    return rows;
+  }),
+
+  adminCreateCannedResponse: protectedProcedure
+    .input(z.object({ title: z.string().min(1).max(128), content: z.string().min(1).max(2000) }))
+    .mutation(async ({ input, ctx }) => {
+      const db = (await getDb())!;
+      const [row] = await db
+        .insert(chatCannedResponses)
+        .values({ title: input.title, content: input.content, createdBy: ctx.user?.name ?? null })
+        .returning();
+      await db.insert(auditLog).values({
+        action: "chat_canned_response_created",
+        resource: "chat_canned_responses",
+        resourceId: String(row.id),
+        status: "success",
+        metadata: { title: input.title },
+      } as any);
+      return row;
+    }),
+
+  /**
+   * Outbound Chatwoot sync: post a staff message BACK to a Chatwoot
+   * conversation (W46 inbound-only gap). conversationId must be the REAL
+   * Chatwoot conversation id; fail-closed when unconfigured; audit row on
+   * success; provider errors propagate (never fabricated success).
+   */
+  chatwootSend: protectedProcedure
+    .input(
+      z.object({
+        conversationId: z.number().int().positive(),
+        content: z.string().min(1).max(4000),
+        sessionId: z.number().int().positive().optional(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      let config;
+      try {
+        config = loadChatwootConfig(process.env);
+      } catch (err) {
+        if (err instanceof ChatwootNotConfiguredError) {
+          throw new TRPCError({ code: "PRECONDITION_FAILED", message: err.message });
+        }
+        throw err;
+      }
+      let result;
+      try {
+        result = await postChatwootMessage(config, input.conversationId, input.content);
+      } catch (err) {
+        if (err instanceof ChatwootSendError) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: err.message });
+        }
+        throw err;
+      }
+      const db = (await getDb())!;
+      await db.insert(auditLog).values({
+        action: "chatwoot_outbound_sent",
+        resource: "chatwoot_conversations",
+        resourceId: String(input.conversationId),
+        status: "success",
+        metadata: { providerMessageId: result.providerMessageId, sessionId: input.sessionId ?? null },
+      } as any);
+      return result;
     }),
 });
