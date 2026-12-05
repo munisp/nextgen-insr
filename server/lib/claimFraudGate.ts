@@ -28,11 +28,16 @@
  * claim to 'investigation' with a workflow event + audit row.
  */
 import { TRPCError } from "@trpc/server";
-import { and, count, desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, sql } from "drizzle-orm";
 import { nairaToKobo } from "./moneyKobo";
 
 import { claims, fraudAssessments, policies, systemConfig } from "../../drizzle/schema";
-import { cyberRiskAssessments, cyberSurfaceScans } from "../../drizzle/schema.w10a";
+import { cyberRiskAssessments, cyberSurfaceScans, mediaEvidenceEmbeddings } from "../../drizzle/schema.w10a";
+import {
+  loadMediaEvidenceUrl,
+  MediaEvidenceNotConfiguredError,
+  postMediaEvidence,
+} from "./mediaEvidenceClient";
 import type { getDb } from "../db";
 import {
   computeClaimRiskScore,
@@ -82,6 +87,112 @@ export const SETTLE_FRAUD_THRESHOLD_CONFIG_KEY = "claims.fraud.settleBlockThresh
 export const FRAUD_GRAPH_REQUIRED_CAP_KOBO = Number(
   process.env.FRAUD_GRAPH_REQUIRED_CAP_KOBO ?? 100_000_000
 );
+
+/**
+ * 2026-12-05 (W51): media-evidence duplicate screen. When a claim carries
+ * audio/video evidence embeddings (W50 media_evidence_embeddings), every one
+ * is scored for duplication against OTHER claims' stored embeddings via the
+ * real embedding service (cosine similarity). A hit ≥ threshold against a
+ * DIFFERENT claim blocks the settlement for human review — re-used media
+ * evidence across claims is a structural fraud signal.
+ *
+ * Fail-closed contract (money path, never pay what we cannot screen):
+ *   - claim has NO embeddings → branch skips (documented; embeddings are
+ *     recorded only via mediaEvidence.embedAndStore);
+ *   - embeddings exist but MEDIA_EVIDENCE_URL is unconfigured → BLOCKED
+ *     (evidence was recorded but cannot be screened);
+ *   - service error → BLOCKED (media_evidence_screen_failed);
+ *   - NO other-claim embeddings to compare → skips honestly (nothing to
+ *     duplicate against), never fabricates a screen.
+ */
+export const MEDIA_DUP_BLOCK_SIMILARITY = Number(
+  process.env.MEDIA_DUP_BLOCK_SIMILARITY ?? 0.98
+);
+
+async function assessMediaEvidenceDuplication(
+  db: GateDb,
+  claim: typeof claims.$inferSelect,
+): Promise<ClaimFraudAssessment | null> {
+  const block = async (reason: string): Promise<ClaimFraudAssessment> => {
+    await db.insert(fraudAssessments).values({
+      claimId: claim.id,
+      policyId: claim.policyId,
+      score: "1.00000",
+      riskBand: "high",
+      modelVersion: "media-evidence-v1",
+      features: { mediaEvidenceBlock: true, reason },
+    });
+    await emitFraudDecisionLogged(db, {
+      claimId: claim.id,
+      score: 1,
+      threshold: MEDIA_DUP_BLOCK_SIMILARITY,
+      decision: "blocked",
+      modelVersion: "media-evidence-v1",
+      features: { mediaEvidenceBlock: true, reason },
+    });
+    return {
+      decision: "blocked",
+      reason,
+      score: 1,
+      riskBand: "high",
+      threshold: MEDIA_DUP_BLOCK_SIMILARITY,
+      modelType: "media-evidence-v1",
+    };
+  };
+
+  const own = await db
+    .select({ id: mediaEvidenceEmbeddings.id, kind: mediaEvidenceEmbeddings.kind, embedding: mediaEvidenceEmbeddings.embedding })
+    .from(mediaEvidenceEmbeddings)
+    .where(eq(mediaEvidenceEmbeddings.claimId, claim.id))
+    .limit(50);
+  if (own.length === 0) return null; // no media evidence recorded — skip honestly
+
+  const others = await db
+    .select({ id: mediaEvidenceEmbeddings.id, claimId: mediaEvidenceEmbeddings.claimId, embedding: mediaEvidenceEmbeddings.embedding })
+    .from(mediaEvidenceEmbeddings)
+    .where(sql`${mediaEvidenceEmbeddings.claimId} <> ${claim.id}`)
+    .orderBy(desc(mediaEvidenceEmbeddings.id))
+    .limit(500);
+  if (others.length === 0) return null; // nothing to duplicate against — honest skip
+
+  let baseUrl: string;
+  try {
+    baseUrl = loadMediaEvidenceUrl(process.env);
+  } catch (err) {
+    if (err instanceof MediaEvidenceNotConfiguredError) {
+      return block(
+        `media_evidence_unscreenable: claim has ${own.length} evidence embedding(s) but the embedding ` +
+          "service is not configured (MEDIA_EVIDENCE_URL) — settlement refuses to proceed (fail-closed)"
+      );
+    }
+    throw err;
+  }
+
+  const candidates = others.map((o) => o.embedding as number[]);
+  for (const e of own) {
+    let scored: { hits: Array<{ index: number; similarity: number }> };
+    try {
+      scored = await postMediaEvidence<{ hits: Array<{ index: number; similarity: number }> }>(
+        baseUrl,
+        "/score/duplicate",
+        { query: e.embedding as number[], candidates, top_k: 5 }
+      );
+    } catch (err) {
+      return block(
+        `media_evidence_screen_failed: ${(err as Error).message} — settlement blocked for human review (fail-closed)`
+      );
+    }
+    const hit = scored.hits.find((h) => h.similarity >= MEDIA_DUP_BLOCK_SIMILARITY);
+    if (hit) {
+      const dup = others[hit.index];
+      return block(
+        `duplicate media evidence: claim's ${e.kind} embedding matches claim ${dup.claimId} ` +
+          `at similarity ${hit.similarity.toFixed(4)} ≥ ${MEDIA_DUP_BLOCK_SIMILARITY}`
+      );
+    }
+  }
+  return null;
+}
 export const FRAUD_GRAPH_BLOCK_SCORE = Number(
   process.env.FRAUD_GRAPH_BLOCK_SCORE ?? 0.8
 );
@@ -435,6 +546,14 @@ export async function assessClaimForSettlement(
       };
     }
   }
+
+  // ── W51 (2026-12-05): media-evidence duplicate screen — coverage-agnostic,
+  // runs for ANY claim that carries W50 evidence embeddings. Blocks when the
+  // claim's media evidence duplicates another claim's evidence (fail-closed
+  // when the screen cannot run). See assessMediaEvidenceDuplication for the
+  // full contract.
+  const mediaBlock = await assessMediaEvidenceDuplication(db, claim);
+  if (mediaBlock != null) return mediaBlock;
 
   // Real ledger write (migration 0098) — one row per gate evaluation.
   await db.insert(fraudAssessments).values({
