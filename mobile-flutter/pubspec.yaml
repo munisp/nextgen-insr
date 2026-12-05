@@ -35,6 +35,7 @@ dependencies:
   sqflite: ^2.3.2
 
   # QR / NFC
+  file_picker: ^8.1.2
   mobile_scanner: ^4.0.1
   nfc_manager: ^3.3.0
 

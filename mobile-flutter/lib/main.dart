@@ -6,6 +6,7 @@ import 'screens/claims_screen.dart';
 import 'screens/payments_screen.dart';
 import 'screens/kyc_screen.dart';
 import 'screens/agent_screen.dart';
+import 'screens/media_evidence_screen.dart';
 import 'screens/login_screen.dart';
 import 'services/auth_service.dart';
 
@@ -50,6 +51,7 @@ class InsurePortalApp extends ConsumerWidget {
         '/payments': (ctx) => const PaymentsScreen(),
         '/kyc': (ctx) => const KYCScreen(),
         '/agent': (ctx) => const AgentScreen(),
+        '/media-evidence': (ctx) => const MediaEvidenceScreen(),
       },
     );
   }
