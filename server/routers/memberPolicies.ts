@@ -46,6 +46,9 @@ import {
   resolveRating,
   type RatingResult,
 } from "../lib/ratingEngine";
+// 2026-12-05 (W44a): deterministic plain-language summary renderer —
+// always available, unlike the sidecar-backed explainMyPolicy.
+import { renderPlainPolicy } from "../lib/plainLanguagePolicy";
 
 const policyStatusInput = z.enum([
   "draft",
@@ -314,6 +317,65 @@ export const memberPoliciesRouter = router({
         },
         validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
+    }),
+
+  /**
+   * W44a (2026-12-05): plain-language policy summary rendered
+   * DETERMINISTICALLY from the structured product + policy rows — always
+   * available, no sidecar, no stored document required. Unknown fields are
+   * returned explicitly in `notRecorded` (never silently omitted or
+   * guessed). Ownership gate identical to explainMyPolicy/myPolicy
+   * (dual-space customerIds, NOT_FOUND non-enumerating).
+   */
+  plainSummary: protectedProcedure
+    .input(z.object({ policyId: z.number() }))
+    .query(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+
+      const customerIds: number[] = [ctx.user.id];
+      const [customer] = await db
+        .select({ id: customers.id })
+        .from(customers)
+        .where(eq(customers.keycloakSub, String(ctx.user.id)))
+        .limit(1);
+      if (customer) customerIds.push(customer.id);
+
+      const [row] = await db
+        .select({
+          id: policies.id,
+          policyNumber: policies.policyNumber,
+          status: policies.status,
+          coverageType: policies.coverageType,
+          sumInsured: policies.sumInsured,
+          annualPremium: policies.annualPremium,
+          startDate: policies.startDate,
+          endDate: policies.endDate,
+          productName: insuranceProducts.name,
+          productDescription: insuranceProducts.description,
+          waitingPeriodDays: insuranceProducts.waitingPeriodDays,
+          policyTermMonths: insuranceProducts.policyTermMonths,
+        })
+        .from(policies)
+        .innerJoin(insuranceProducts, eq(insuranceProducts.id, policies.productId))
+        .where(and(eq(policies.id, input.policyId), or(...customerIds.map((id) => eq(policies.customerId, id)))))
+        .limit(1);
+      if (!row) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Policy not found" });
+      }
+      return renderPlainPolicy({
+        productName: row.productName,
+        productDescription: row.productDescription,
+        coverageType: row.coverageType,
+        policyNumber: row.policyNumber,
+        status: row.status,
+        sumInsured: row.sumInsured,
+        annualPremium: row.annualPremium,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        waitingPeriodDays: row.waitingPeriodDays,
+        policyTermMonths: row.policyTermMonths,
+      });
     }),
 
   /** Explain my policy — plain-language summary via the policy-summarizer

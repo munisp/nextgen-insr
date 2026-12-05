@@ -33,6 +33,7 @@ import { z } from "zod";
 
 import {
   claimDocuments,
+  claimWorkflowEvents,
   claims,
   customers,
   insuranceProducts,
@@ -43,6 +44,9 @@ import { getDb } from "../db";
 import { insuranceWorkflowsRouter } from "./insuranceWorkflows";
 import { resolveMemberCustomer } from "../lib/memberFunds";
 import { assertPolicyOwnershipDual } from "../lib/memberGuards";
+// 2026-12-05 (W44b): plain-language claim status tracker over the real
+// claim_workflow_events audit trail.
+import { buildClaimTimeline } from "../lib/claimStatusTracker";
 // 2026-12-02 W18: photo metadata recording delegated to memberClaimsAi.attachClaimPhoto
 // (W15, canonical, tenant-scoped). Presigned uploads use the existing
 // documentManagement.requestUploadUrl (purpose "claim_document"). No redundant
@@ -176,6 +180,44 @@ export const memberClaimsRouter = router({
         .limit(100);
 
       return { claim, documents: docs };
+    }),
+
+  /**
+   * W44b (2026-12-05): plain-language claim status tracker. Reads the real
+   * claim_workflow_events audit trail for a caller-OWNED claim and maps
+   * each event into a member-friendly step (label + plain description),
+   * plus the claim's current position in the canonical journey. Ownership
+   * scope identical to myClaim (claims.claimantId = ctx.user.id, NOT_FOUND
+   * non-enumerating). Honesty: only real event rows render; unknown event
+   * types are labeled "Other update", never dropped; the current stage is
+   * derived from the LIVE claims.status column (authoritative), not from
+   * replaying events.
+   */
+  statusTimeline: protectedProcedure
+    .input(z.object({ id: z.number().int().positive() }))
+    .query(async ({ input, ctx }) => {
+      const d = await db();
+      const [claim] = await d
+        .select({ id: claims.id, status: claims.status })
+        .from(claims)
+        .where(and(eq(claims.id, input.id), eq(claims.claimantId, ctx.user.id)))
+        .limit(1);
+      if (!claim) throw new TRPCError({ code: "NOT_FOUND", message: "Claim not found" });
+
+      const events = await d
+        .select({
+          eventType: claimWorkflowEvents.eventType,
+          fromStatus: claimWorkflowEvents.fromStatus,
+          toStatus: claimWorkflowEvents.toStatus,
+          notes: claimWorkflowEvents.notes,
+          createdAt: claimWorkflowEvents.createdAt,
+        })
+        .from(claimWorkflowEvents)
+        .where(eq(claimWorkflowEvents.claimId, claim.id))
+        .orderBy(claimWorkflowEvents.id)
+        .limit(200);
+
+      return buildClaimTimeline(claim.status, events);
     }),
 
   /**
