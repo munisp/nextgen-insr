@@ -22,6 +22,7 @@ import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import {
   auditLog,
   fluvioEventLog,
+  reinsuranceCessions,
   reinsuranceTreaties,
   type ReinsuranceTreaty,
 } from "../../drizzle/schema";
@@ -31,6 +32,11 @@ import {
   calculateReinsuranceCession,
   transferReinsurancePremium,
 } from "../journey-activities";
+// 2026-12-05 (W45a): quota-share cession + treaty capacity check.
+import {
+  checkTreatyCapacity,
+  computeQuotaShareCession,
+} from "./quotaShareCession";
 
 type Db = NonNullable<Awaited<ReturnType<typeof getDb>>>;
 
@@ -206,6 +212,97 @@ export async function triggerAutoCessionForApproval(
     if (!treaty) {
       return { ceded: false, reason: "no active treaty covers this class — no treaty retention to test" };
     }
+
+    // 2026-12-05 (W45a): QUOTA-SHARE treaties cede a FIXED percentage of
+    // EVERY risk (not only the surplus above retention), and the cession
+    // must fit inside the treaty capacity (cessionLimit) — measured against
+    // real cumulative ceded sums (ri/reinsurance cessions rows + the
+    // pending/completed queue). Over-capacity → fail-loud referral, no
+    // cession row, never a silent over-commitment.
+    if (treaty.type === "quota_share") {
+      const pct = Number(treaty.cessionPercentage ?? NaN);
+      if (!(pct > 0 && pct <= 100)) {
+        return {
+          ceded: false,
+          reason: `treaty ${treaty.treatyNumber} is quota_share but has no valid cessionPercentage (${treaty.cessionPercentage}) — fail-loud`,
+        };
+      }
+      const premiumKobo = Math.round(app.premiumAmount * 100);
+      const sumInsuredKobo = Math.round(app.sumInsured * 100);
+      const split = computeQuotaShareCession({
+        premiumKobo,
+        sumInsuredKobo,
+        cessionPercentage: pct,
+      });
+      if (split.cededSumInsuredKobo <= 0) {
+        return { ceded: false, reason: "quota-share ceded amount rounds to zero" };
+      }
+      // Capacity: cumulative ceded sums from settled cessions + the queue.
+      const settled = await db
+        .select({ cededSumInsured: reinsuranceCessions.cededSumInsured })
+        .from(reinsuranceCessions)
+        .where(eq(reinsuranceCessions.treatyId, treaty.id));
+      const queuedRows = await db
+        .select({ cessionAmount: uwCessionQueue.cessionAmount })
+        .from(uwCessionQueue)
+        .where(
+          and(
+            eq(uwCessionQueue.treatyId, treaty.id),
+            inArray(uwCessionQueue.status, ["pending", "completed"])
+          )
+        );
+      const alreadyKobo =
+        settled.reduce((acc, r) => acc + Math.round(Number(r.cededSumInsured ?? 0) * 100), 0) +
+        queuedRows.reduce((acc, r) => acc + Math.round(Number(r.cessionAmount ?? 0) * 100), 0);
+      const capacity = checkTreatyCapacity({
+        cessionLimitKobo:
+          treaty.cessionLimit != null && Number(treaty.cessionLimit) > 0
+            ? Math.round(Number(treaty.cessionLimit) * 100)
+            : null,
+        alreadyCededKobo: alreadyKobo,
+        newCededKobo: split.cededSumInsuredKobo,
+      });
+      if (!capacity.fits) {
+        return {
+          ceded: false,
+          reason:
+            `treaty_capacity_exhausted: quota-share cession of ₦${(split.cededSumInsuredKobo / 100).toLocaleString()} ` +
+            `exceeds ${treaty.treatyNumber} capacity (headroom ₦${((capacity.headroomKobo ?? 0) / 100).toLocaleString()}) — ` +
+            `REFER for facultative placement; no cession recorded (fail-loud)`,
+        };
+      }
+      const cessionRef = `QSCESSION-UW-${app.id}-${treaty.id}`;
+      const [existingQs] = await db
+        .select()
+        .from(uwCessionQueue)
+        .where(eq(uwCessionQueue.cessionRef, cessionRef))
+        .limit(1);
+      if (existingQs) {
+        return { ceded: true, queueRowId: existingQs.id, cessionRef, status: existingQs.status as "completed" | "failed" };
+      }
+      const [queuedQs] = await db
+        .insert(uwCessionQueue)
+        .values({
+          cessionRef,
+          applicationId: app.id,
+          treatyId: treaty.id,
+          coverageType: app.coverageType,
+          sumInsured: String(app.sumInsured),
+          retentionLimit: treaty.retentionLimit != null ? String(treaty.retentionLimit) : "0",
+          cessionAmount: (split.cededSumInsuredKobo / 100).toFixed(2),
+          cessionPremium: (split.cededPremiumKobo / 100).toFixed(2),
+          cessionPercentage: String(pct),
+          status: "pending",
+        })
+        .returning();
+      const reinsurerRefQs = treaty.reinsurerId != null ? String(treaty.reinsurerId) : treaty.reinsurerName;
+      const outcomeQs = await attemptCessionTransfer(db, queuedQs, reinsurerRefQs);
+      if (!outcomeQs.ok) {
+        return { ceded: true, queueRowId: queuedQs.id, cessionRef, status: "failed", error: outcomeQs.error };
+      }
+      return { ceded: true, queueRowId: queuedQs.id, cessionRef, status: "completed" };
+    }
+
     const retentionLimit = Number(treaty.retentionLimit ?? 0);
     if (!(retentionLimit > 0)) {
       return { ceded: false, reason: `treaty ${treaty.treatyNumber} has no retention limit configured` };
