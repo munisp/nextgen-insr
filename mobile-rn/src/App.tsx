@@ -7,34 +7,26 @@
  *    (and its dependency tree) is evaluated on first navigation instead of
  *    during cold start. Previously ~40 screens + deps were imported eagerly
  *    at module load, dominating JS parse/exec time on mid-range devices.
- *  - PERF-BLOCKER: 25 of the routes referenced below import screens that DO
- *    NOT EXIST in mobile-rn/src/screens (LoginScreen, RegisterScreen,
- *    OnboardingScreen, DashboardScreen, WalletScreen, TransactionsScreen,
- *    TransactionDetailScreen, ProfileScreen, NotificationsScreen,
- *    HelpScreen, SupportScreen, ReceiveMoneyScreen, ExchangeRatesScreen,
- *    RateCalculatorScreen, BeneficiariesScreen, BeneficiaryListScreen,
- *    BeneficiaryManagementScreen, CardsScreen, KYCScreen,
- *    AgentPerformanceScreen, CustomerWalletScreen,
- *    NotificationPreferencesScreen, MultiCurrencyScreen,
- *    ComplianceSchedulingScreen, AuditExportScreen). Any reference to them —
+ *  - PERF-BLOCKER: some routes referenced below import screens that DO
+ *    NOT EXIST in mobile-rn/src/screens. Any reference to a missing module —
  *    even a lazy require — fails the Metro bundle, so those routes are NOT
- *    registered. They must be restored/implemented before this app can ship;
- *    until then the app boots into MissingModuleScreen (honest placeholder,
- *    not a fabricated feature). Only the 19 screens that exist are
- *    registered below.
+ *    registered. Only screens that exist on disk are registered below.
  *
- * 2026-10-01 (R1b audit re-verification): confirmed that NONE of the 25
- * missing-screen routes (LoginScreen, RegisterScreen, OnboardingScreen,
- * DashboardScreen, WalletScreen, TransactionsScreen, TransactionDetailScreen,
- * ProfileScreen, NotificationsScreen, HelpScreen, SupportScreen,
- * ReceiveMoneyScreen, ExchangeRatesScreen, RateCalculatorScreen,
- * BeneficiariesScreen, BeneficiaryListScreen, BeneficiaryManagementScreen,
- * CardsScreen, KYCScreen, AgentPerformanceScreen, CustomerWalletScreen,
- * NotificationPreferencesScreen, MultiCurrencyScreen,
- * ComplianceSchedulingScreen, AuditExportScreen) are registered — any
- * reference, even a lazy require, fails the Metro bundle. Only the 19
- * existing screens (+ the honest Boot/MissingModuleScreen placeholder) are
- * registered. Do NOT re-add routes until the screen files actually exist.
+ * 2026-12-06 (W53 tranche 1): OnboardingScreen, LoginScreen, RegisterScreen,
+ *  DashboardScreen and WalletScreen now EXIST and are registered; the app
+ *  boots Onboarding -> Login/Register -> Dashboard instead of the honest
+ *  MissingModuleScreen placeholder. STILL MISSING (20 screens, not
+ *  registered): TransactionsScreen, TransactionDetailScreen, ProfileScreen,
+ *  NotificationsScreen, HelpScreen, SupportScreen, ReceiveMoneyScreen,
+ *  ExchangeRatesScreen, RateCalculatorScreen, BeneficiariesScreen,
+ *  BeneficiaryListScreen, BeneficiaryManagementScreen, CardsScreen,
+ *  KYCScreen, AgentPerformanceScreen, CustomerWalletScreen,
+ *  NotificationPreferencesScreen, MultiCurrencyScreen,
+ *  ComplianceSchedulingScreen, AuditExportScreen.
+ *
+ * 2026-12-06 (W53): routes are added only when the screen file exists on
+ * disk. Tranche 1 (auth + home) registered below; the 20 still-missing
+ * screens stay unregistered until implemented.
  */
 import React, { useEffect, useState } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
@@ -106,9 +98,9 @@ function SplashScreen() {
   );
 }
 
-// ── Honest placeholder for the not-yet-implemented auth/dashboard flow ──────
-// The Login/Onboarding/Dashboard screens are absent from the repo (see the
-// PERF-BLOCKER note above); rather than fabricate them, the app says so.
+// ── Honest placeholder for still-missing modules ────────────────────────────
+// Kept as the Boot fallback route; the 20 not-yet-implemented screens (see
+// the W53 note above) must land before this app can ship complete.
 function MissingModuleScreen() {
   return (
     <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0f172a', padding: 32 }}>
@@ -116,9 +108,8 @@ function MissingModuleScreen() {
         InsurePortal Remittance
       </Text>
       <Text style={{ color: '#94a3b8', fontSize: 14, textAlign: 'center' }}>
-        This build is incomplete: the onboarding, login and dashboard modules
-        are missing from the repository. Please restore those screens before
-        shipping.
+        This build is incomplete: some modules are still missing from the
+        repository. Please restore those screens before shipping.
       </Text>
     </View>
   );
@@ -146,14 +137,13 @@ export default function App() {
 
   if (isLoading) return <SplashScreen />;
 
-  // The previous initial routes (Dashboard / Onboarding) reference screens
-  // that do not exist; authenticated users land on TransactionHistory (an
-  // existing screen) until the missing modules are restored.
+  // 2026-12-06 (W53): auth + home flow restored — authenticated users land
+  // on Dashboard, new users on Onboarding.
   return (
     <NavigationContainer>
       <StatusBar barStyle="light-content" backgroundColor="#0f172a" />
       <Stack.Navigator
-        initialRouteName={isAuthenticated ? 'TransactionHistory' : 'Boot'}
+        initialRouteName={isAuthenticated ? 'Dashboard' : 'Onboarding'}
         screenOptions={{
           headerStyle: { backgroundColor: '#0f172a' },
           headerTintColor: '#f8fafc',
@@ -162,6 +152,13 @@ export default function App() {
         }}
       >
         <Stack.Screen name="Boot" component={MissingModuleScreen} options={{ headerShown: false }} />
+
+        {/* ── W53 tranche 1: auth + home flow (files exist on disk) ── */}
+        <Stack.Screen name="Onboarding" getComponent={() => require('./screens/OnboardingScreen').default} options={{ headerShown: false }} />
+        <Stack.Screen name="Login" getComponent={() => require('./screens/LoginScreen').default} options={{ headerShown: false }} />
+        <Stack.Screen name="Register" getComponent={() => require('./screens/RegisterScreen').default} options={{ title: 'Register' }} />
+        <Stack.Screen name="Dashboard" getComponent={() => require('./screens/DashboardScreen').default} options={{ title: 'Home' }} />
+        <Stack.Screen name="Wallet" getComponent={() => require('./screens/WalletScreen').default} options={{ title: 'Wallet' }} />
 
         {/* ── Existing screens, lazily registered (module eval deferred) ── */}
         <Stack.Screen name="PinSetup" getComponent={() => require('./screens/PinSetupScreen').default} options={{ title: 'Set PIN' }} />
