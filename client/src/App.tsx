@@ -504,6 +504,21 @@ const ComplianceAutomationPage = lazy(
   () => import("./pages/ComplianceAutomationPage")
 );
 const Customer360Page = lazy(() => import("./pages/Customer360Page"));
+// 2026-12-05 (W48): frontend wiring for the W43-W47 feature waves.
+const PlainPolicySummaryPage = lazy(
+  () => import("./pages/PlainPolicySummaryPage")
+);
+const ClaimStatusTrackerPage = lazy(
+  () => import("./pages/ClaimStatusTrackerPage")
+);
+const GivebackPoolPage = lazy(() => import("./pages/GivebackPoolPage"));
+const Customer360DeepProfilePage = lazy(
+  () => import("./pages/Customer360DeepProfilePage")
+);
+const Partner360DeepProfilePage = lazy(
+  () => import("./pages/Partner360DeepProfilePage")
+);
+const CaseTimelinePage = lazy(() => import("./pages/CaseTimelinePage"));
 const RealtimeNotificationsPage = lazy(
   () => import("./pages/RealtimeNotificationsPage")
 );
@@ -1764,6 +1779,25 @@ function AuthenticatedApp() {
           component={ComplianceAutomationPage}
         />
         <Route path="/customer-360" component={Customer360Page} />
+        {/* 2026-12-05 (W48): W43-W47 feature UI surfaces */}
+        <Route
+          path="/member/policy-summary"
+          component={PlainPolicySummaryPage}
+        />
+        <Route
+          path="/member/claim-tracker"
+          component={ClaimStatusTrackerPage}
+        />
+        <Route path="/admin/giveback-pool" component={GivebackPoolPage} />
+        <Route
+          path="/customer-360/deep"
+          component={Customer360DeepProfilePage}
+        />
+        <Route
+          path="/admin/partners/360"
+          component={Partner360DeepProfilePage}
+        />
+        <Route path="/support/case-timeline" component={CaseTimelinePage} />
         {/* Sprint 34: Final Comprehensive Production */}
         <Route
           path="/realtime-notifications"
