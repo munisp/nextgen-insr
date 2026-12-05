@@ -99,6 +99,9 @@ export interface SettleClaimPaymentCoreResult {
   tbSyncStatus: string;
   payoutKobo: number;
   fraud: { score: number; riskBand: string };
+  // 2026-12-04 (W43a): green-lane instant-pay marker. Absent on idempotent
+  // replays (no fresh evaluation); present on live settlements.
+  greenLane?: { eligible: boolean; reasons: string[] };
 }
 
 /** Settleable decision states (mirrors SETTLEABLE_CLAIM_STATUSES). */
