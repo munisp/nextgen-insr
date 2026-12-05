@@ -12,13 +12,13 @@
  * All products are NAICOM-registered with valid product codes.
  */
 import { TRPCError } from "@trpc/server";
-import { eq, desc, count, sql, and, gte, ilike, or } from "drizzle-orm";
+import { eq, desc, count, sql, and, gte, ilike, or, max } from "drizzle-orm";
 import { z } from "zod";
 
-import { insuranceProducts, insuranceProductTypes, claims } from "../../drizzle/schema";
+import { insuranceProducts, insuranceProductTypes, claims, ratingTables, ratingFactors, auditLog } from "../../drizzle/schema";
 // Q-wave Q3 (2026-09-25): UBI rolling score for motor rating.
 import { telematicsScores } from "../../drizzle/schema.innovations";
-import { protectedProcedure, publicProcedure, router, serviceOrUserProcedure } from "../_core/trpc";
+import { adminProcedure, protectedProcedure, publicProcedure, router, serviceOrUserProcedure } from "../_core/trpc";
 import { getDb } from "../db";
 import { assertPolicyOwnership } from "../lib/memberGuards";
 // 2026-10-01 (A1b): filed rate-table resolver (stage A1) — fail-closed.
@@ -28,6 +28,15 @@ import {
   type DrizzleDb,
   type RatingResult,
 } from "../lib/ratingEngine";
+
+/**
+ * 2026-12-04 (W42): local fail-loud DB guard (same convention as
+ * cyberRisk.ts) — a missing DB is an internal error, never a silent skip.
+ */
+function requireDb<T>(db: T | null): T {
+  if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Database unavailable" });
+  return db;
+}
 
 /**
  * 2026-10-01 (A1b): the claims-loading input is ALWAYS the caller's real
@@ -265,4 +274,157 @@ export const insuranceProductCatalogRouter = router({
         validUntil: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
       };
     }),
+
+  /**
+   * 2026-12-04 (W42): seed the four product lines advertised on
+   * aginsuranceplc.com that had no platform product (Builders Liability,
+   * Marine Hull, Householder, Travel) plus the NAICOM-regulated ₦15,000
+   * MOT-TP third-party rating table. Idempotent per productCode. Rating
+   * tables are created in DRAFT status with disclosed placeholder rates —
+   * resolveRating fails closed on non-active tables, so nothing here is
+   * quotable until an actuary files and activates the table. Admin-only.
+   */
+  seedAgWebsiteProducts: adminProcedure.mutation(async ({ ctx }) => {
+    const db = requireDb(await getDb());
+    const userId = ctx.user?.id ?? null;
+    const {
+      AG_WEBSITE_PRODUCTS,
+      MOT_TP_PRODUCT_CODE,
+      MOT_TP_FLAT_PREMIUM_KOBO,
+      MOT_TP_NOMINAL_RATE,
+      validateAgProductSpecs,
+    } = await import("../lib/agWebsiteProducts");
+
+    const specErrors = validateAgProductSpecs(AG_WEBSITE_PRODUCTS);
+    if (specErrors.length > 0) {
+      throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: `AG product spec invalid: ${specErrors.join("; ")}` });
+    }
+
+    const results: Array<{ productCode: string; productCreated: boolean; ratingTableCreated: boolean; ratingTableId: number | null }> = [];
+
+    const seedOne = async (spec: {
+      productCode: string; name: string; description: string; coverageType: "liability" | "marine" | "property" | "travel" | "motor";
+      minPremiumKobo: number; maxCoverageKobo: number; policyTermMonths: number; naicomProductCode: string; baseRate: number;
+    }) => {
+      let productCreated = false;
+      const [existingProduct] = await db
+        .select()
+        .from(insuranceProducts)
+        .where(eq(insuranceProducts.productCode, spec.productCode))
+        .limit(1);
+      if (!existingProduct) {
+        await db.insert(insuranceProducts).values({
+          productCode: spec.productCode,
+          name: spec.name,
+          description: spec.description,
+          coverageType: spec.coverageType,
+          minPremium: String(spec.minPremiumKobo),
+          maxCoverageAmount: String(spec.maxCoverageKobo),
+          policyTermMonths: spec.policyTermMonths,
+          isActive: true,
+          naicomProductCode: spec.naicomProductCode,
+        });
+        productCreated = true;
+      }
+
+      // Rating table: skip if ANY table already exists for this productCode
+      // (a human may have started filing — never trample a manual version).
+      const [maxRow] = await db
+        .select({ v: max(ratingTables.version) })
+        .from(ratingTables)
+        .where(eq(ratingTables.productCode, spec.productCode));
+      let ratingTableCreated = false;
+      let ratingTableId: number | null = null;
+      if ((maxRow?.v ?? 0) === 0) {
+        const [table] = await db
+          .insert(ratingTables)
+          .values({
+            productCode: spec.productCode,
+            coverageClass: null,
+            effectiveFrom: new Date(),
+            status: "draft",
+            version: 1,
+            naicomFilingRef: null,
+          })
+          .returning();
+        ratingTableId = table.id;
+        await db.insert(ratingFactors).values([
+          {
+            tableId: table.id,
+            factorType: "base",
+            factorKey: "rate",
+            value: String(spec.baseRate),
+            sortOrder: 1,
+          },
+          {
+            tableId: table.id,
+            factorType: "base",
+            factorKey: "min_premium",
+            value: String(spec.minPremiumKobo),
+            sortOrder: 2,
+          },
+        ]);
+        ratingTableCreated = true;
+      }
+
+      try {
+        await db.insert(auditLog).values({
+          action: "ag_product.seeded",
+          resource: "insurance_products",
+          resourceId: spec.productCode,
+          agentId: userId,
+          metadata: {
+            productCode: spec.productCode,
+            productCreated,
+            ratingTableCreated,
+            ratingTableId,
+            notice: "ACTUARIAL PLACEHOLDER RATES — draft table requires filing/actuary sign-off before GA (W42)",
+          },
+          createdAt: new Date(),
+        });
+      } catch (e) {
+        console.error(`[ag-product-audit-LOUD] audit_log insert FAILED for ${spec.productCode}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return { productCode: spec.productCode, productCreated, ratingTableCreated, ratingTableId };
+    };
+
+    for (const spec of AG_WEBSITE_PRODUCTS) {
+      results.push(await seedOne(spec));
+    }
+
+    // MOT-TP: regulated flat tariff table (₦15,000 floor, nominal rate).
+    // The MOT-TP product itself is seeded by seed_v1; only the rating table
+    // is handled here. Skip if any table already exists (never trample).
+    const [tpMax] = await db
+      .select({ v: max(ratingTables.version) })
+      .from(ratingTables)
+      .where(eq(ratingTables.productCode, MOT_TP_PRODUCT_CODE));
+    let motTpTableCreated = false;
+    let motTpTableId: number | null = null;
+    if ((tpMax?.v ?? 0) === 0) {
+      const [table] = await db
+        .insert(ratingTables)
+        .values({
+          productCode: MOT_TP_PRODUCT_CODE,
+          coverageClass: null,
+          effectiveFrom: new Date(),
+          status: "draft",
+          version: 1,
+          naicomFilingRef: "NAICOM-TP-TARIFF-2023", // regulated tariff reference, not a platform filing
+        })
+        .returning();
+      motTpTableId = table.id;
+      await db.insert(ratingFactors).values([
+        { tableId: table.id, factorType: "base", factorKey: "rate", value: String(MOT_TP_NOMINAL_RATE), sortOrder: 1 },
+        { tableId: table.id, factorType: "base", factorKey: "min_premium", value: String(MOT_TP_FLAT_PREMIUM_KOBO), sortOrder: 2 },
+      ]);
+      motTpTableCreated = true;
+    }
+
+    return {
+      products: results,
+      motTp: { ratingTableCreated: motTpTableCreated, ratingTableId: motTpTableId, flatPremiumKobo: MOT_TP_FLAT_PREMIUM_KOBO },
+      notice: "ACTUARIAL PLACEHOLDER RATES — all tables are DRAFT; resolveRating fails closed until filed and activated. MOT-TP floor reflects the NAICOM 2023 regulated ₦15,000 tariff.",
+    };
+  }),
 });
