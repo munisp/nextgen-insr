@@ -332,6 +332,58 @@ export const ussdChannelRouter = router({
     }),
 
   /**
+   * W43 (2026-12-04): conversational FNOL terminal submit. The USSD/WhatsApp
+   * gateway drives the pure state machine in server/lib/conversationalFnol.ts
+   * turn-by-turn (policy → date → description → amount → confirm); when the
+   * member confirms with "1", the gateway calls this ONCE with the validated
+   * payload. Unlike fileClaimFnol, the incident date is the REAL
+   * member-entered date (validated: not future, ≤365d old) — closing the
+   * fileClaimFnol honest limitation.
+   *
+   * Idempotency: dedupKey derived from sessionId reuses the W15/W18 claims
+   * dedup — a telco retry of the terminal submit NEVER files twice. All
+   * filing gates (lifecycle window, waiting period, grace-hold, dedup,
+   * doc-hash) stay intact in insuranceWorkflows.fileClaim.
+   */
+  fnolSubmit: ussdServiceProcedure
+    .input(
+      z.object({
+        phoneNumber: z.string().min(7).max(20),
+        policyNumber: z.string().min(3).max(64),
+        claimType: z.string().min(2).max(64),
+        // ISO YYYY-MM-DD produced by conversationalFnol.parseIncidentDate.
+        incidentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        claimedAmount: z.number().positive().max(50_000_000_000),
+        incidentDescription: z.string().min(5).max(4000),
+        sessionId: z.string().min(4).max(128),
+      })
+    )
+    .mutation(async ({ input, ctx }) => {
+      const d = await getDb();
+      if (!d) {
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB unavailable" });
+      }
+      const member = await resolveMemberByPhone(d, input.phoneNumber);
+      const policy = await resolveOwnedPolicy(d, member, input.policyNumber);
+      const caller = insuranceWorkflowsRouter.createCaller(asMemberCtx(ctx, member));
+      // dedupKey needs ≥16 chars; pad short session ids deterministically.
+      const dedupKey = `fnol-${input.sessionId}`.padEnd(16, "0").slice(0, 64);
+      const result = await caller.fileClaim({
+        policyId: policy.id,
+        claimType: input.claimType,
+        incidentDate: input.incidentDate,
+        claimedAmount: input.claimedAmount,
+        incidentDescription: `[conversational FNOL ${input.sessionId}] ${input.incidentDescription}`,
+        dedupKey,
+      });
+      return {
+        claimId: result.claim?.id ?? null,
+        claimNumber: result.claimNumber ?? null,
+        status: "submitted",
+      };
+    }),
+
+  /**
    * W37 (2026-12-04): pay-per-day sachet cover activation over USSD.
    * Delegates to usageCover.activateCover (W37: server-side sachet pricing
    * from the real rating table, ownership + double-cover guard enforced
