@@ -32,8 +32,7 @@ import { and, count, desc, eq, sql } from "drizzle-orm";
 import { nairaToKobo } from "./moneyKobo";
 
 import { claims, fraudAssessments, policies, systemConfig } from "../../drizzle/schema";
-import { cyberRiskAssessments, cyberSurfaceScans } from "../../drizzle/schema.w10a";
-import { mediaEvidenceEmbeddings } from "../../drizzle/schema.w10a";
+import { cyberRiskAssessments, cyberSurfaceScans, mediaEvidenceEmbeddings } from "../../drizzle/schema.w10a";
 import {
   loadMediaEvidenceUrl,
   MediaEvidenceNotConfiguredError,
