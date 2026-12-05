@@ -592,6 +592,8 @@ import { ussdChannelRouter } from "./routers/ussdChannel";
 // 2026-12-01 (W9-B): ifrs17 (IFRS17 engine proxy) + reinsurance (treaty/cession CRUD, T-W8A-DECON-5)
 import { ifrs17Router } from "./routers/ifrs17";
 import { reinsuranceRouter } from "./routers/reinsurance";
+// 2026-12-05 (W45b): community giveback pool summary.
+import { communityGivebackRouter } from "./routers/communityGiveback";
 // 2026-12-02 (W10-B lead merge): partner network + partner API + medical exams
 import { partnerNetworkRouter } from "./routers/partnerNetwork";
 import { partnerApiRouter } from "./routers/partnerApi";
@@ -1308,6 +1310,8 @@ export const appRouter = router({
   memberPolicies: memberPoliciesRouter,
   memberTelematics: memberTelematicsRouter, // 2026-12-02 W9-C lead merge
   memberClaims: memberClaimsRouter,
+  // 2026-12-05 (W45b): community giveback pool summary.
+  communityGiveback: communityGivebackRouter,
   memberClaimsAi: memberClaimsAiRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,
