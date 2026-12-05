@@ -170,6 +170,7 @@ import { currencyHedgingRouter } from "./routers/currencyHedging";
 import { customerRouter } from "./routers/customer";
 import { customer360Router } from "./routers/customer360";
 import { customer360ViewRouter } from "./routers/customer360View";
+import { partner360Router } from "./routers/partner360";
 import { customerDatabaseRouter } from "./routers/customerDatabase";
 import { customerDisputePortalRouter } from "./routers/customerDisputePortal";
 import { customerFeedbackNpsRouter } from "./routers/customerFeedbackNps";
@@ -1316,6 +1317,8 @@ export const appRouter = router({
   communityGiveback: communityGivebackRouter,
   // 2026-12-05 (W46): omnichannel support intake.
   supportIntake: supportIntakeRouter,
+  // 2026-12-05 (W47b): Partner360 deep profile.
+  partner360: partner360Router,
   memberClaimsAi: memberClaimsAiRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,
