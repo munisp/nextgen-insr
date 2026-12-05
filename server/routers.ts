@@ -594,6 +594,8 @@ import { ifrs17Router } from "./routers/ifrs17";
 import { reinsuranceRouter } from "./routers/reinsurance";
 // 2026-12-05 (W45b): community giveback pool summary.
 import { communityGivebackRouter } from "./routers/communityGiveback";
+// 2026-12-05 (W46): omnichannel support intake (WhatsApp/SMS/voice/webhooks).
+import { supportIntakeRouter } from "./routers/supportIntake";
 // 2026-12-02 (W10-B lead merge): partner network + partner API + medical exams
 import { partnerNetworkRouter } from "./routers/partnerNetwork";
 import { partnerApiRouter } from "./routers/partnerApi";
@@ -1312,6 +1314,8 @@ export const appRouter = router({
   memberClaims: memberClaimsRouter,
   // 2026-12-05 (W45b): community giveback pool summary.
   communityGiveback: communityGivebackRouter,
+  // 2026-12-05 (W46): omnichannel support intake.
+  supportIntake: supportIntakeRouter,
   memberClaimsAi: memberClaimsAiRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,
