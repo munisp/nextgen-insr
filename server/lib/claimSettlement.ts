@@ -55,6 +55,7 @@ import { tbCreateTransfer, withTbCompensation } from "../tbClient";
 // clearance + ledger leg are verified as one invariant (./claimsTriLock.ts).
 import { assertSettlementLedgerLeg, assertSettlementPreTransferLocks } from "./claimsTriLock";
 import { assessClaimForSettlement } from "./claimFraudGate";
+import { evaluateGreenLane, loadGreenLaneCapKobo } from "./greenLaneClaims";
 import { enqueueGlPostingRaw } from "./glBridge";
 import { enqueueOutboxEvent, enqueueOutboxEventRaw } from "./outboxEmit";
 import { nairaToKobo, koboToNaira } from "./moneyKobo";
@@ -393,6 +394,19 @@ export async function settleClaimPaymentCore(
   if (!locked) throw new TRPCError({ code: "CONFLICT", message: "Settlement already in progress" });
 
   try {
+    // 2026-12-04 (W43a): GREEN LANE evaluation — no control skipped; the
+    // marker tells downstream consumers this payout passed every gate
+    // comfortably and is eligible for instant-pay UX. Fail-loud on
+    // malformed config; absent config = conservative ₦50k default cap.
+    const greenLaneCapKobo = await loadGreenLaneCapKobo(db);
+    const greenLane = evaluateGreenLane({
+      decision: fraudAssessment.decision,
+      score: fraudAssessment.score,
+      threshold: fraudAssessment.threshold,
+      amountKobo: payoutKobo,
+      capKobo: greenLaneCapKobo,
+    });
+
     // TigerBeetle: insurer-claims-pool → claimant (CLAIMS_PAYOUTS ledger, code 800)
     const tbReq = {
       debitAccountId: "insurer-claims-pool",
@@ -495,6 +509,9 @@ export async function settleClaimPaymentCore(
           deductibleApplied: Number(koboToNaira(deductibleKobo)),
           paymentRef: payRef,
           tigerBeetleRef: tbTransferId,
+          // 2026-12-04 (W43a): green-lane marker for instant-pay consumers.
+          greenLane: greenLane.eligible,
+          greenLaneReasons: greenLane.reasons,
         },
       });
       await client.query(
@@ -525,6 +542,9 @@ export async function settleClaimPaymentCore(
             // audit entry — every payout is provably adjudicated + screened.
             trilockEvidence: triLock.lock1AdjudicationEvidence,
             trilockFraudAssessmentId: triLock.lock2FraudAssessmentId,
+            greenLane: greenLane.eligible,
+            greenLaneReasons: greenLane.reasons,
+            greenLaneCapKobo: greenLane.capKobo,
             actor: input.actor.kind === "staff" ? `staff:${input.actor.userId}` : input.actor.label,
             source: input.source,
           }),
@@ -541,6 +561,9 @@ export async function settleClaimPaymentCore(
       tbSyncStatus: tbResult?.syncStatus ?? "pending",
       payoutKobo,
       fraud: { score: fraudAssessment.score, riskBand: fraudAssessment.riskBand },
+      // 2026-12-04 (W43a): green-lane marker — eligible payouts qualify for
+      // instant-pay UX; reasons are empty when eligible.
+      greenLane: { eligible: greenLane.eligible, reasons: greenLane.reasons },
     };
   } finally {
     await releaseLock(lockKey);
