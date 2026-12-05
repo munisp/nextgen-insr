@@ -396,6 +396,7 @@ import "./routers/actuaryRoleGuard";
 import { memberOnboardingRouter } from "./routers/memberOnboarding";
 import { memberFeedbackRouter } from "./routers/memberFeedback";
 import { memberPhoneRouter } from "./routers/memberPhone";
+import { partner360Router } from "./routers/partner360";
 import { partnerOnboardingRouter } from "./routers/partnerOnboarding";
 import { partnerRevenueSharingRouter } from "./routers/partnerRevenueSharing";
 import { partnerSelfServiceRouter } from "./routers/partnerSelfService";
@@ -1316,6 +1317,8 @@ export const appRouter = router({
   communityGiveback: communityGivebackRouter,
   // 2026-12-05 (W46): omnichannel support intake.
   supportIntake: supportIntakeRouter,
+  // 2026-12-05 (W47b): Partner360 deep profile.
+  partner360: partner360Router,
   memberClaimsAi: memberClaimsAiRouter,
   memberHelpDesk: memberHelpDeskRouter,
   memberLoyalty: memberLoyaltyRouter,
