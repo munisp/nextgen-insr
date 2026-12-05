@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "media-evidence-mjepa"
+version = "0.1.0"
+description = "Embedding evidence service (W50): fail-closed MJEPA-encoder CPU inference + probe scoring"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.121.3",
+    "uvicorn>=0.30",
+    "numpy>=2.0",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+# CPU-only torch; installed explicitly so the service never needs CUDA.
+cpu = ["torch>=2.4,<3"]
+test = ["pytest>=8", "httpx>=0.27"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
