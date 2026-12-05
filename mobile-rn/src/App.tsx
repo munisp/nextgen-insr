@@ -19,13 +19,15 @@
  *
  * 2026-12-06 (W54 tranche 2): ProfileScreen, NotificationsScreen,
  *  HelpScreen, SupportScreen, TransactionsScreen and
- *  TransactionDetailScreen now EXIST and are registered. STILL MISSING
- *  (14 screens, not registered): ReceiveMoneyScreen, ExchangeRatesScreen,
- *  RateCalculatorScreen, BeneficiariesScreen, BeneficiaryListScreen,
- *  BeneficiaryManagementScreen, CardsScreen, KYCScreen,
- *  AgentPerformanceScreen, CustomerWalletScreen,
- *  NotificationPreferencesScreen, MultiCurrencyScreen,
- *  ComplianceSchedulingScreen, AuditExportScreen.
+ *  TransactionDetailScreen now EXIST and are registered.
+ *
+ * 2026-12-06 (W55 tranche 3): the final 14 screens now EXIST and are
+ *  registered (ReceiveMoney, ExchangeRates, RateCalculator, Beneficiaries,
+ *  BeneficiaryList, BeneficiaryManagement, Cards, KYC, AgentPerformance,
+ *  CustomerWallet, NotificationPreferences, MultiCurrency,
+ *  ComplianceScheduling, AuditExport). ALL 25 originally-missing screens
+ *  are restored — the PERF-BLOCKER is closed. MissingModuleScreen remains
+ *  registered only as the Boot fallback route.
  *
  * 2026-12-06 (W53): routes are added only when the screen file exists on
  * disk. Tranche 1 (auth + home) registered below; the 20 still-missing
@@ -170,6 +172,22 @@ export default function App() {
         <Stack.Screen name="Support" getComponent={() => require('./screens/SupportScreen').default} options={{ title: 'Support' }} />
         <Stack.Screen name="Transactions" getComponent={() => require('./screens/TransactionsScreen').default} options={{ title: 'Transactions' }} />
         <Stack.Screen name="TransactionDetail" getComponent={() => require('./screens/TransactionDetailScreen').default} options={{ title: 'Transaction' }} />
+
+        {/* ── W55 tranche 3: final 14 screens — PERF-BLOCKER closed ── */}
+        <Stack.Screen name="ReceiveMoney" getComponent={() => require('./screens/ReceiveMoneyScreen').default} options={{ title: 'Receive Money' }} />
+        <Stack.Screen name="ExchangeRates" getComponent={() => require('./screens/ExchangeRatesScreen').default} options={{ title: 'Exchange Rates' }} />
+        <Stack.Screen name="RateCalculator" getComponent={() => require('./screens/RateCalculatorScreen').default} options={{ title: 'Rate Calculator' }} />
+        <Stack.Screen name="Beneficiaries" getComponent={() => require('./screens/BeneficiariesScreen').default} options={{ title: 'Beneficiaries' }} />
+        <Stack.Screen name="BeneficiaryList" getComponent={() => require('./screens/BeneficiaryListScreen').default} options={{ title: 'My Beneficiaries' }} />
+        <Stack.Screen name="BeneficiaryManagement" getComponent={() => require('./screens/BeneficiaryManagementScreen').default} options={{ title: 'Manage Beneficiary' }} />
+        <Stack.Screen name="Cards" getComponent={() => require('./screens/CardsScreen').default} options={{ title: 'Cards' }} />
+        <Stack.Screen name="KYC" getComponent={() => require('./screens/KYCScreen').default} options={{ title: 'KYC' }} />
+        <Stack.Screen name="AgentPerformance" getComponent={() => require('./screens/AgentPerformanceScreen').default} options={{ title: 'Agent Performance' }} />
+        <Stack.Screen name="CustomerWallet" getComponent={() => require('./screens/CustomerWalletScreen').default} options={{ title: 'Customer Wallet' }} />
+        <Stack.Screen name="NotificationPreferences" getComponent={() => require('./screens/NotificationPreferencesScreen').default} options={{ title: 'Notification Preferences' }} />
+        <Stack.Screen name="MultiCurrency" getComponent={() => require('./screens/MultiCurrencyScreen').default} options={{ title: 'Multi-Currency' }} />
+        <Stack.Screen name="ComplianceScheduling" getComponent={() => require('./screens/ComplianceSchedulingScreen').default} options={{ title: 'Compliance Schedules' }} />
+        <Stack.Screen name="AuditExport" getComponent={() => require('./screens/AuditExportScreen').default} options={{ title: 'Audit Export' }} />
 
         {/* ── Existing screens, lazily registered (module eval deferred) ── */}
         <Stack.Screen name="PinSetup" getComponent={() => require('./screens/PinSetupScreen').default} options={{ title: 'Set PIN' }} />

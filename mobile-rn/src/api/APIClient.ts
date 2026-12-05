@@ -224,6 +224,49 @@ export class POSInsurePortalAPIClient extends APIClient {
   async getReferralInfo() { return this.get('/referrals/info'); }
   async getReferralHistory() { return this.get('/referrals/history'); }
 
+  // ── W55 (2026-12-06): methods merged in from APIClient_additions.ts ────────
+  // (that file's header always said "merge these into the class"; it was
+  // never imported anywhere — dormant. Now wired for real; additions file
+  // deleted in the same wave.)
+
+  // Agent Performance
+  async getAgentLeaderboard(days = 30, sortBy = 'points', page = 1, limit = 20) {
+    return this.get(`/analytics/agent-leaderboard?days=${days}&sortBy=${sortBy}&page=${page}&limit=${limit}`);
+  }
+
+  // Customer Wallet
+  async getCustomerWallet() { return this.get('/customer/wallet'); }
+  async getCustomerTransactions(page = 1, limit = 20) {
+    return this.get(`/customer/transactions?page=${page}&limit=${limit}`);
+  }
+  async topUpCustomerWallet(amount: number) { return this.post('/customer/wallet/topup', { amount }); }
+  async freezeCustomerWallet() { return this.post('/customer/wallet/freeze', {}); }
+
+  // Notification Preferences
+  async getNotificationPreferences() { return this.get('/notifications/preferences'); }
+  async updateNotificationPreferences(data: any) { return this.put('/notifications/preferences', data); }
+  async sendTestNotification() { return this.post('/notifications/test', {}); }
+
+  // Multi-Currency
+  async getCurrencyRates(base = 'NGN') { return this.get(`/rates?base=${base}`); }
+  async convertCurrency(from: string, to: string, amount: number) {
+    return this.post('/rates/convert', { from, to, amount });
+  }
+
+  // Compliance Scheduling
+  async getComplianceSchedules() { return this.get('/compliance/schedules'); }
+  async createComplianceSchedule(data: any) { return this.post('/compliance/schedules', data); }
+  async updateComplianceSchedule(id: string, data: any) {
+    return this.put(`/compliance/schedules/${id}`, data);
+  }
+
+  // Audit Export
+  async getAuditExportPreview(filters: any) { return this.post('/audit/export-preview', filters); }
+  async exportAuditLog(format: string, filters: any) {
+    return this.post('/audit/export', { format, ...filters });
+  }
+  async getRecentExports() { return this.get('/audit/exports'); }
+
   // Support
   async createSupportTicket(data: { subject: string; message: string; category: string }) { return this.post('/support/tickets', data); }
   async getSupportTickets() { return this.get('/support/tickets'); }
